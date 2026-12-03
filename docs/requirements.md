@@ -6,7 +6,7 @@ The App is a local, chat-driven interface for Uniswap and portfolio management o
 
 The App does not include an agent of its own. Every conversation runs through an existing agent CLI (a Harness), which the App starts and connects to its tools. This lets the user bring the inference they already have:
 
-- a Claude, ChatGPT or Google subscription, signed into that vendor's own CLI;
+- a Claude or ChatGPT subscription, signed into that vendor's own CLI;
 - an Anthropic API key;
 - any OpenAI-compatible endpoint, including a local model such as Inkling 2 Mini on a consumer GPU.
 
@@ -21,7 +21,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 - **UI**: the App's interface, served on the loopback address or shown in a desktop window.
 - **CLI**: the App's command-line companion for owner actions such as unlocking.
 - **Owner Channel**: the UI and CLI functions reserved for the wallet's owner: unlocking, approving, and changing Policy. Agents cannot reach it.
-- **Harness**: an unmodified agent CLI that the App starts for a conversation. The supported Harnesses are Claude Code, OMP, Codex CLI and Antigravity CLI.
+- **Harness**: an unmodified agent CLI that the App starts for a conversation. The supported Harnesses are Claude Code, Codex CLI and OMP. Other agent CLIs, such as Antigravity CLI, are deferred until after the hackathon.
 - **Inference Source**: where a Harness gets its model. It is one of:
   - a **Subscription**: the user's own plan, signed into that vendor's CLI;
   - an **Anthropic Source**: an Anthropic API key, or Claude on a cloud provider that Claude Code supports;
@@ -126,14 +126,14 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 
 **User Story:** As a user, I want to use the inference I already have, whether a subscription, an API key or my own model server, so that I don't need a new account to use the App.
 
-*Priority: Must (Claude Code with a Subscription or Anthropic Source; OMP with an OpenAI-Compatible Source), Should (Codex CLI), Stretch (Antigravity CLI)*
+*Priority: Must (Claude Code, Codex CLI and OMP). Antigravity CLI is deferred: the design keeps room for it, but the hackathon build does not include it.*
 
 #### Acceptance Criteria
 
 1. THE App SHALL run every conversation through a Harness, and SHALL NOT contain its own agent loop.
 2. WHEN the Inference Source is a Claude Subscription or an Anthropic Source, THE App SHALL use Claude Code.
 3. WHEN the Inference Source is an OpenAI-Compatible Source, THE App SHALL use OMP.
-4. WHEN the Inference Source is a ChatGPT Subscription, THE App SHALL use Codex CLI. WHEN it is a Google Subscription, THE App SHALL use Antigravity CLI.
+4. WHEN the Inference Source is a ChatGPT Subscription, THE App SHALL use Codex CLI.
 5. An Anthropic Source SHALL accept only Anthropic's API or a cloud provider that Claude Code supports. THE App SHALL NOT route a non-Claude model to Claude Code.
 6. THE App SHALL be tested with Inkling 2 Mini served locally over an OpenAI-compatible endpoint.
 7. THE App SHALL let the user choose the Model Connection for each conversation.
@@ -194,11 +194,12 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 
 1. THE Daemon SHALL provide a portfolio Tool. It SHALL return the active account's native and ERC-20 balances on a chain, with USD values and a total.
 2. Every valuation SHALL state its price source and block number.
-3. THE Daemon SHALL provide a swap quote Tool. WHEN a Uniswap Trading API key is configured and the chain is supported, the Tool SHALL use the Trading API. Otherwise, it SHALL quote onchain against the Uniswap v3 and v4 pools listed in the Chain Profile.
-4. THE Daemon SHALL provide token lookup by symbol or address, and pool lookup for a token pair.
-5. THE Daemon SHALL provide price history for a token pair over a selectable window.
-6. *(Should)* THE Daemon SHALL list the account's Uniswap v3 and v4 liquidity positions with their in-range status and value.
-7. Read Tools SHALL NOT change chain state or Daemon state.
+3. THE Daemon SHALL provide a swap quote Tool that uses the Uniswap Trading API with the user's API key.
+4. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE swap quote Tool SHALL quote onchain against the Uniswap v3 and v4 pools listed in the Chain Profile.
+5. THE Daemon SHALL provide token lookup by symbol or address, and pool lookup for a token pair.
+6. THE Daemon SHALL provide price history for a token pair over a selectable window.
+7. *(Should)* THE Daemon SHALL list the account's Uniswap v3 and v4 liquidity positions with their in-range status and value.
+8. Read Tools SHALL NOT change chain state or Daemon state.
 
 ### Requirement 11: Prepare Tools
 
@@ -217,6 +218,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 3. A Pending Action SHALL always pay its output to the active account.
 4. A Pending Action SHALL expire after a set time, and SHALL NOT be signed after it expires.
 5. Prepare Tools SHALL NOT sign or broadcast.
+6. A Pending Action SHALL settle entirely onchain in the transactions it contains. Prepare Tools SHALL NOT create off-chain orders, such as signed intents that a third party fills later.
 
 ### Requirement 12: Approval and signing
 
@@ -330,7 +332,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 
 #### Acceptance Criteria
 
-1. THE repository SHALL be public and SHALL carry an open-source license.
+1. THE repository SHALL be public and SHALL carry an open-source license, chosen before submission.
 2. THE README SHALL cover:
    - setup;
    - architecture;
