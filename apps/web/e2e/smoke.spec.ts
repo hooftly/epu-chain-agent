@@ -1,5 +1,13 @@
 import { expect, test } from "@playwright/test";
-import { encodeAbiParameters, keccak256, numberToHex, parseUnits } from "viem";
+import {
+  encodeAbiParameters,
+  encodeFunctionData,
+  keccak256,
+  maxUint256,
+  numberToHex,
+  parseAbi,
+  parseUnits,
+} from "viem";
 
 // Must match PASSWORD in the daemon's test helpers.
 const PASSWORD = "owner password";
@@ -315,4 +323,123 @@ test("a saved recipient is labelled on the send card; an unsaved one is marked",
   await shot("13-send-unsaved");
   await unsaved.getByRole("button", { name: "Reject" }).click();
   await expect(unsaved.getByText("Rejected", { exact: true })).toBeVisible();
+});
+
+/** Call the fork's JSON-RPC and return the result, failing the test on an error. */
+async function forkRpc(method: string, params: unknown[]): Promise<unknown> {
+  const res = await fetch(forkUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const body = (await res.json()) as { result?: unknown; error?: unknown };
+  expect(body.error).toBeUndefined();
+  return body.result;
+}
+
+/** Send from an impersonated account on the fork and wait until it is mined. */
+async function forkSend(from: string, to: string, data: `0x${string}`) {
+  const hash = await forkRpc("eth_sendTransaction", [{ from, to, data }]);
+  for (let i = 0; i < 100; i++) {
+    const receipt = (await forkRpc("eth_getTransactionReceipt", [hash])) as {
+      status: string;
+    } | null;
+    if (receipt) {
+      expect(receipt.status).toBe("0x1");
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("transaction not mined");
+}
+
+test("the Portfolio page lists a liquidity position with its range", async ({ page }) => {
+  const shot = (name: string) =>
+    shots ? page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }) : undefined;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const status = (await (await page.request.get("/api/status")).json()) as {
+    account: `0x${string}`;
+  };
+
+  // An impersonated funder mints a v3 USDC/WETH 0.05% position to the account, ±600 ticks
+  // around the pool's tick.
+  const funder = "0x00000000000000000000000000000000000f0bde";
+  const [usdc, weth] = [FUNDS[1], FUNDS[0]];
+  const npm = "0xC36442b4a4522E871399CD717aBDD847Ab11FE88";
+  await forkRpc("anvil_impersonateAccount", [funder]);
+  await forkRpc("anvil_setBalance", [funder, numberToHex(10n ** 19n)]);
+  for (const t of [usdc, weth]) {
+    const key = keccak256(
+      encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [funder, t.slot]),
+    );
+    await forkRpc("anvil_setStorageAt", [
+      t.address,
+      key,
+      numberToHex(parseUnits("10000", t.decimals), { size: 32 }),
+    ]);
+    await forkSend(
+      funder,
+      t.address,
+      encodeFunctionData({
+        abi: parseAbi(["function approve(address, uint256) returns (bool)"]),
+        functionName: "approve",
+        args: [npm, maxUint256],
+      }),
+    );
+  }
+  const slot0 = (await forkRpc("eth_call", [
+    { to: "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640", data: "0x3850c7bd" },
+    "latest",
+  ])) as string;
+  // slot0's second word is the tick, an int24 sign-extended to 256 bits.
+  const tick = Number(BigInt.asIntN(256, BigInt(`0x${slot0.slice(66, 130)}`)));
+  const near = (t: number) => Math.round(t / 10) * 10;
+  await forkSend(
+    funder,
+    npm,
+    encodeFunctionData({
+      abi: parseAbi([
+        "struct MintParams { address token0; address token1; uint24 fee; int24 tickLower; int24 tickUpper; uint256 amount0Desired; uint256 amount1Desired; uint256 amount0Min; uint256 amount1Min; address recipient; uint256 deadline; }",
+        "function mint(MintParams params) payable returns (uint256, uint128, uint256, uint256)",
+      ]),
+      functionName: "mint",
+      args: [
+        {
+          token0: usdc.address,
+          token1: weth.address,
+          fee: 500,
+          tickLower: near(tick - 600),
+          tickUpper: near(tick + 600),
+          amount0Desired: parseUnits("3000", 6),
+          amount1Desired: parseUnits("1", 18),
+          amount0Min: 0n,
+          amount1Min: 0n,
+          recipient: status.account,
+          deadline: BigInt(Math.floor(Date.now() / 1000) + 3_600),
+        },
+      ],
+    }),
+  );
+
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Portfolio", exact: true })
+    .click();
+  const section = page.getByRole("region", { name: "Liquidity positions" });
+  const position = section.locator("li.position");
+  await expect(position).toHaveCount(1, { timeout: 30_000 });
+  await expect(position.locator("strong")).toHaveText("WETH/USDC");
+  await expect(position.getByText("in range", { exact: true })).toBeVisible();
+  await expect(position.getByText("0.05% fee")).toBeVisible();
+  await expect(position.getByRole("img", { name: /^Range .* USDC per WETH; now / })).toBeVisible();
+  await expect(page.getByText(/Wallet \$[\d,.]+ · Liquidity positions \$[\d,.]+/)).toBeVisible();
+  await shot("14-positions");
+
+  // A v4 position the account does not own is refused.
+  await section.getByPlaceholder("v4 position ID").fill("1");
+  await section.getByRole("button", { name: "Add" }).click();
+  await expect(section.getByText("this account does not own v4 position 1")).toBeVisible();
 });

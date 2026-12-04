@@ -150,7 +150,9 @@ export function PositionsSection({ data, reload }: { data: Positions; reload: ()
         </button>
       </form>
       <ErrorText error={error} />
-      <div className="chart-source">Prices: {data.priceSource}</div>
+      {data.positions.length ? (
+        <div className="chart-source">Position prices: {data.priceSource}</div>
+      ) : null}
     </section>
   );
 }
