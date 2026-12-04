@@ -81,15 +81,18 @@ async function tokenFor(app: App, profile: ChainProfile, address: string): Promi
 
 /**
  * The USD value an action counts toward the caps, at the 30-minute TWAP (Req 23.9): a swap's
- * input, a send's amount, or every outflow of a contract call. Zero for kinds that count nothing;
- * null when a counted outflow has no TWAP.
+ * input, a send's amount, or every outflow of a contract call. `usd` is what the Policy checks:
+ * zero for kinds that count nothing, null when a counted outflow has no TWAP. `known` is the part
+ * that could be valued, which is what a signed action adds to the day's spending, so an unpriced
+ * outflow does not hide the priced ones.
  */
 export async function capValueUsd(
   app: App,
   a: Pick<PendingAction, "kind" | "summary">,
   sim: SimResult,
-): Promise<number | null> {
-  if (!countsTowardCaps(a.kind)) return 0;
+): Promise<{ usd: number | null; known: number }> {
+  if (!countsTowardCaps(a.kind)) return { usd: 0, known: 0 };
+  const whole = (usd: number | null) => ({ usd, known: usd ?? 0 });
   const { client, profile } = await app.activeChain();
   const value = async (address: string, amount: bigint) => {
     const token = await tokenFor(app, profile, address).catch(() => null);
@@ -101,7 +104,7 @@ export async function capValueUsd(
     case "swap": {
       const s = a.summary as Extract<PendingAction, { kind: "swap" }>["summary"];
       const outflow = -delta(s.tokenIn);
-      return value(s.tokenIn, outflow > 0n ? outflow : s.amountIn);
+      return whole(await value(s.tokenIn, outflow > 0n ? outflow : s.amountIn));
     }
     case "send": {
       const s = a.summary as Extract<PendingAction, { kind: "send" }>["summary"];
@@ -109,17 +112,18 @@ export async function capValueUsd(
       // The larger of what leaves and what was asked for.
       // biome-ignore lint/complexity/useMathMinMax: bigints, which Math.max does not take
       const counted = outflow > s.amount ? outflow : s.amount;
-      return value(s.token, counted);
+      return whole(await value(s.token, counted));
     }
     default: {
-      let total = 0;
+      let known = 0;
+      let unvalued = false;
       for (const [token, d] of Object.entries(sim.deltas)) {
         if (d >= 0n) continue;
         const v = await value(token, -d);
-        if (v === null) return null;
-        total += v;
+        if (v === null) unvalued = true;
+        else known += v;
       }
-      return total;
+      return { usd: unvalued ? null : known, known };
     }
   }
 }
@@ -129,9 +133,9 @@ export async function policyCheck(
   app: App,
   a: Draft,
   sim: SimResult,
-): Promise<{ result: PolicyResult; capUsd: number | null }> {
+): Promise<{ result: PolicyResult; capUsd: number | null; spentUsd: number }> {
   const { profile } = await app.activeChain();
-  const capUsd = await capValueUsd(app, a, sim);
+  const { usd: capUsd, known: spentUsd } = await capValueUsd(app, a, sim);
   const input: PolicyInput = {
     policy: app.policy(),
     profile,
@@ -146,7 +150,7 @@ export async function policyCheck(
     outflowUsdTwap: capUsd,
     spentLast24hUsd: app.store.spentSince(Date.now() - DAY_MS),
   };
-  return { result: evaluate(input), capUsd };
+  return { result: evaluate(input), capUsd, spentUsd };
 }
 
 /** Symbol and decimals for every token an action names or its simulation moves. */
@@ -216,15 +220,17 @@ export async function finishAction<D extends Draft>(
   >;
 }
 
-/** Parse a human amount such as "0.5" into base units, refusing zero and bad input. */
-export function parseAmount(amount: string, decimals: number): bigint {
+/** Parse a human amount such as "0.5" into base units, refusing bad input and, unless allowed, zero. */
+export function parseAmount(amount: string, decimals: number, allowZero = false): bigint {
   let n: bigint;
   try {
     n = parseUnits(amount, decimals);
   } catch {
     throw new AppError("BadRequest", `"${amount}" is not a valid amount`);
   }
-  if (n <= 0n) throw new AppError("BadRequest", "the amount must be positive");
+  if (n < 0n || (n === 0n && !allowZero)) {
+    throw new AppError("BadRequest", "the amount must be positive");
+  }
   return n;
 }
 
