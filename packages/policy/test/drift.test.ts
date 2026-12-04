@@ -60,6 +60,12 @@ describe("worseThanApproved", () => {
     ).toContain("NFT 7");
     const both = sim(approved.deltas, { nftTransfers: [out] });
     expect(worseThanApproved(both, both, 0)).toBeNull();
+    // ERC-1155: more of the same token leaving is worse.
+    const three = sim(approved.deltas, { nftTransfers: [{ ...out, amount: 3n }] });
+    const four = sim(approved.deltas, { nftTransfers: [{ ...out, amount: 4n }] });
+    expect(worseThanApproved(three, three, 0)).toBeNull();
+    expect(worseThanApproved(four, three, 0)).toBeNull();
+    expect(worseThanApproved(three, four, 0)).toContain("NFT 7");
   });
 
   test("whatever changes, an outflow never grows past the tolerance", () => {
