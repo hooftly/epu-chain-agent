@@ -43,6 +43,48 @@ export const ConnectionUnavailableReason = z.enum([
   "notSignedIn",
   "endpointUnreachable",
   "keyRejected",
+  "keyMissing",
   "restrictionsNotInherited",
 ]);
 export type ConnectionUnavailableReason = z.output<typeof ConnectionUnavailableReason>;
+
+export const Conversation = z.object({
+  id: z.string(),
+  title: z.string(),
+  harness: HarnessId,
+  source: InferenceSource,
+  nativeId: z.string().nullable(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type Conversation = z.output<typeof Conversation>;
+
+export const ChatMessage = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  createdAt: z.number().int(),
+});
+export type ChatMessage = z.output<typeof ChatMessage>;
+
+/** An OpenAI-compatible endpoint the owner added; its key, if any, is the `openai.<id>.apiKey` Secret. */
+export const OpenAICompatibleEndpoint = z.object({
+  sourceId: z.string().regex(/^[a-z0-9-]+$/),
+  label: z.string().min(1).max(60),
+  baseUrl: z.url({ protocol: /^https?$/ }),
+});
+export type OpenAICompatibleEndpoint = z.output<typeof OpenAICompatibleEndpoint>;
+
+/** A way to run a conversation, with whether it can be used now and why not. */
+export const ModelConnection = z.object({
+  id: z.string(),
+  label: z.string(),
+  harness: HarnessId,
+  source: InferenceSource,
+  available: z.boolean(),
+  reason: ConnectionUnavailableReason.optional(),
+  status: HarnessStatus.optional(),
+  models: z.array(z.string()).optional(),
+});
+export type ModelConnection = z.output<typeof ModelConnection>;
