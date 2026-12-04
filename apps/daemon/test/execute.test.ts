@@ -102,6 +102,8 @@ describe("runner decisions", () => {
       tokenOut: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
       symbolIn: "ETH",
       symbolOut: "USDC",
+      decimalsIn: 18,
+      decimalsOut: 6,
       amountIn: 1n,
       amountOut: 1n,
       minimumOut: 1n,

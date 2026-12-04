@@ -69,19 +69,12 @@ export async function policyCheck(
   return evaluate(input);
 }
 
-/**
- * Build a swap as a Pending Action: quote through the Trading API, assemble the approval, permit
- * and swap transactions, decode and check each, simulate them as one bundle, and evaluate the
- * Policy. Nothing is signed here.
- */
-export async function prepareSwap(
-  app: App,
-  req: SwapRequest,
-  sessionId: string | null,
-): Promise<PendingAction> {
+/** A quote for a swap request, with the resolved tokens and the slippage actually used. */
+export async function quoteSwap(app: App, req: SwapRequest) {
   const account = app.wallet.account();
   if (!account) throw new AppError("BadRequest", "no wallet is set up");
-  const { client, profile } = await app.activeChain();
+  const chain = await app.activeChain();
+  const { client, profile } = chain;
   if (!profile.uniswap.tradingApi)
     throw new AppError("UnavailableOnChain", `swaps are not available on ${profile.name}`);
   const [tokenIn, tokenOut] = await Promise.all([
@@ -111,6 +104,20 @@ export async function prepareSwap(
     swapper: account,
     slippageBps,
   });
+  return { account, ...chain, api, tokenIn, tokenOut, slippageBps, quote };
+}
+
+/**
+ * Build a swap as a Pending Action: quote through the Trading API, assemble the approval, permit
+ * and swap transactions, decode and check each, simulate them as one bundle, and evaluate the
+ * Policy. Nothing is signed here.
+ */
+export async function prepareSwap(
+  app: App,
+  req: SwapRequest,
+  sessionId: string | null,
+): Promise<PendingAction> {
+  const { account, client, profile, api, tokenIn, tokenOut, quote } = await quoteSwap(app, req);
 
   const steps: TxRequest[] = [];
   if (tokenIn.address !== "0x0000000000000000000000000000000000000000") {
@@ -161,6 +168,8 @@ export async function prepareSwap(
       tokenOut: tokenOut.address,
       symbolIn: tokenIn.symbol,
       symbolOut: tokenOut.symbol,
+      decimalsIn: tokenIn.decimals,
+      decimalsOut: tokenOut.decimals,
       amountIn: quote.amountIn,
       amountOut: quote.amountOut,
       minimumOut: quote.minimumOut,
