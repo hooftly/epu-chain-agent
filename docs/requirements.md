@@ -152,7 +152,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 3. Traffic for a Subscription SHALL go directly from the Harness to its vendor and SHALL NOT pass through the Model Relay.
 4. THE App SHALL NOT use one Harness to sign into another vendor's Subscription. THE App SHALL run OMP with an App-owned profile that is separate from the user's own OMP configuration and holds no subscription sign-ins.
 5. THE App SHALL make no model calls of its own. Conversation titles SHALL come from the first user message, and chart captions SHALL come from templates. WHERE a Harness offers options to turn off its own side calls, such as title generation, THE App SHALL turn them off.
-6. THE App SHALL start each Harness in a dedicated working directory that holds only the App's tool configuration.
+6. THE App SHALL start each Harness in a dedicated working directory that holds only the App's tool configuration, agent instructions and that Harness's own session data.
 7. THE App's name, logo and UI SHALL NOT present it as made or endorsed by any Harness vendor. Plain statements such as "runs Claude Code" are allowed.
 
 ### Requirement 8: Model relay
@@ -198,7 +198,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 4. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE swap quote Tool SHALL quote onchain against the Uniswap v3 and v4 pools listed in the Chain Profile.
 5. THE Daemon SHALL provide token lookup by symbol or address, and pool lookup for a token pair.
 6. THE Daemon SHALL provide price history for a token pair over a selectable window.
-7. *(Should)* THE Daemon SHALL list the account's Uniswap v3 and v4 liquidity positions with their in-range status and value.
+7. *(Should)* THE Daemon SHALL list the account's Uniswap v3 liquidity positions with their in-range status and value. Uniswap v4 positions are deferred, because the v4 position manager cannot list an owner's positions onchain.
 8. Read Tools SHALL NOT change chain state or Daemon state.
 
 ### Requirement 11: Prepare Tools
