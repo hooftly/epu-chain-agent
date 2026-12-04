@@ -9,6 +9,8 @@ Commands:
   pause                    Pause Autopilot now
   resume                   Resume Autopilot (asks for the password)
   daemon                   Run the app in the foreground
+  login codex [--device-auth]
+                           Sign in to Codex for the app, with Codex's own login
 
 The password is read only from an interactive terminal prompt.
 EPU_CHAIN_URL or EPU_CHAIN_PORT select the app (default http://127.0.0.1:4870).`;
@@ -20,6 +22,7 @@ export type Command =
   | { name: "pause" }
   | { name: "resume" }
   | { name: "daemon" }
+  | { name: "login"; harness: "codex"; deviceAuth: boolean }
   | { name: "help" };
 
 /** Parse arguments. There is deliberately no way to pass a password. */
@@ -62,6 +65,13 @@ export function parseArgs(argv: readonly string[]): Command | { error: string } 
       if (bad) return { error: `${name} takes no options (got ${bad})` };
       return { name };
     }
+    case "login": {
+      const [harness, ...opts] = rest;
+      if (harness !== "codex") return { error: "login takes a harness: codex" };
+      const bad = opts.find((a) => a !== "--device-auth");
+      if (bad) return { error: `unknown option for login codex: ${bad}` };
+      return { name: "login", harness, deviceAuth: opts.includes("--device-auth") };
+    }
     default:
       return { error: `unknown command: ${name}` };
   }
@@ -78,6 +88,8 @@ export interface Io {
   fetch: typeof fetch;
   /** Run the daemon in this process. */
   runDaemon: () => Promise<void>;
+  /** Run `codex login` against the App's own Codex home, in this terminal. Returns its exit code. */
+  codexLogin: (args: string[]) => Promise<number>;
 }
 
 export class CliError extends Error {}
@@ -188,6 +200,9 @@ export async function run(argv: readonly string[], io: Io): Promise<number> {
       case "daemon":
         await io.runDaemon();
         return 0;
+      case "login":
+        // Codex's own sign-in flow, run by the owner; the App never sees the credentials.
+        return await io.codexLogin(cmd.deviceAuth ? ["--device-auth"] : []);
       case "status": {
         const s = await call<StatusResponse & { needsSetup?: boolean }>(
           io,

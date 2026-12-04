@@ -17,6 +17,7 @@ function io(overrides: Partial<Io> = {}) {
     },
     fetch,
     runDaemon: async () => undefined,
+    codexLogin: async () => 0,
     ...overrides,
   };
   return { io: value, out, err, prompts };
@@ -30,6 +31,13 @@ describe("argument parsing", () => {
     expect(parseArgs(["unlock"])).toEqual({ name: "unlock" });
     expect(parseArgs(["unlock", "--minutes", "15"])).toEqual({ name: "unlock", minutes: 15 });
     expect(parseArgs(["unlock", "--minutes=90"])).toEqual({ name: "unlock", minutes: 90 });
+    expect(parseArgs(["login", "codex"])).toEqual({
+      name: "login",
+      harness: "codex",
+      deviceAuth: false,
+    });
+    expect(parseArgs(["login", "codex", "--device-auth"])).toHaveProperty("deviceAuth", true);
+    expect(parseArgs(["login", "claude"])).toHaveProperty("error");
     for (const c of ["lock", "pause", "resume", "daemon"])
       expect(parseArgs([c])).toEqual({ name: c } as never);
   });
@@ -50,6 +58,18 @@ describe("argument parsing", () => {
     expect(daemonUrl({ EPU_CHAIN_URL: "http://localhost:4870/" })).toBe("http://localhost:4870");
     expect(() => daemonUrl({ EPU_CHAIN_URL: "http://example.com:4870" })).toThrow("loopback");
     expect(() => daemonUrl({ EPU_CHAIN_URL: "https://127.0.0.1:4870" })).toThrow("loopback");
+  });
+
+  test("login codex runs Codex's own login and returns its exit code", async () => {
+    const calls: string[][] = [];
+    const t = io({
+      codexLogin: async (args) => {
+        calls.push(args);
+        return 3;
+      },
+    });
+    expect(await run(["login", "codex", "--device-auth"], t.io)).toBe(3);
+    expect(calls).toEqual([["--device-auth"]]);
   });
 
   test("a usage error exits 2 and prints usage", async () => {
