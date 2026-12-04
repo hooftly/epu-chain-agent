@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod http;
+mod path_env;
 mod ports;
 
 use tauri::window::Color;
