@@ -92,6 +92,8 @@ export async function portfolio(app: App, chain?: string) {
     unpriced: holdings.filter((h) => h.valueUsd === null).map((h) => h.symbol),
     priceSource: `Uniswap v3 spot prices against ${referenceStable(profile).symbol}, read at block ${blockNumber}`,
     scope: "the native asset and the tokens listed in this chain profile",
+    /** Every asset counted, held or not: the native asset first, then the profile's tokens. */
+    tracked: tokens.map((t) => t.symbol),
   };
 }
 
