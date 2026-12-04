@@ -22,9 +22,14 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
 - **See your Uniswap liquidity.** "Show my LP positions" lists your v3 and v4 positions with their price range, whether the price is inside it, the amounts, uncollected fees and value.
   - The Portfolio page draws each range against the current price, and the total counts the positions.
   - v3 positions are found onchain. The v4 position manager cannot list an owner's positions, so the app lists the v4 positions it minted and the IDs you save.
+- **Manage your liquidity by asking.** "Provide 0.5 ETH and USDC liquidity, 5% either side of the price" opens a position. The agent can also add to a position, remove part or all of it, or collect its fees. This works on v3 pools and on v4 pools without hooks.
+  - The app builds the calls itself. It sizes the deposit, approves only what it needs, and sets minimums from your slippage limit.
+  - It refuses to open or add while the pool's price is more than 2% from the pair's 30-minute TWAP.
+  - Every action pays only your account. Anyone may add to a v3 position, so the app checks that you own the position before preparing and again before signing.
+  - Liquidity counts nothing toward the spending caps, since it stays yours. Settings lets you remove the position managers from the allowed contracts.
 - **Choose how much the agent may do.**
   - **Ask every time:** nothing is signed without your click and, if the wallet is locked, your password.
-  - **Autopilot:** swaps and sends within your per-transaction and daily USD caps are signed without asking, while the wallet is unlocked. Autopilot sends only to addresses saved in your address book.
+  - **Autopilot:** swaps and sends within your per-transaction and daily USD caps, and liquidity actions within the rest of your policy, are signed without asking, while the wallet is unlocked. Autopilot sends only to addresses saved in your address book.
   - An agent can pause Autopilot, but it cannot resume it or change your limits.
 - **Pick your inference.** The app has no agent loop of its own. Each conversation runs through an unmodified agent CLI, restricted to this app's tools:
 
@@ -235,6 +240,14 @@ The line ranges below are for this commit.
 - [`positions.ts` L206–L330](packages/uniswap/src/positions.ts#L206-L330): `v3Positions`. It lists the position manager's IDs for the owner and reads each position's pool, its amounts at the pool's price, and its uncollected fees from a `collect` simulated as the owner.
 - [`positions.ts` L341–L445](packages/uniswap/src/positions.ts#L341-L445): `v4Positions`, by ID through the PositionManager and StateView, with fees from the fee growth inside the range.
 - [`apps/daemon/src/mcp/positions.ts` L160–L207](apps/daemon/src/mcp/positions.ts#L160-L207): the view that `get_positions`, the portfolio total and the Portfolio page share, valued at spot like holdings.
+
+**Liquidity actions** ([`packages/uniswap/src/lp.ts`](packages/uniswap/src/lp.ts), [`apps/daemon/src/actions/liquidity.ts`](apps/daemon/src/actions/liquidity.ts))
+
+- [`lp.ts` L35–L106](packages/uniswap/src/lp.ts#L35-L106) and [L157–L288](packages/uniswap/src/lp.ts#L157-L288): calls to the v3 position manager and the v4 PositionManager. Each pays only the account; on v4, unused ETH is swept back to it.
+- [`decode.ts` L167–L348](packages/uniswap/src/decode.ts#L167-L348): the decoder accepts only those shapes, with empty hook data. Anything else is an unknown call.
+- [`packages/policy/src/evaluate.ts` L310–L376](packages/policy/src/evaluate.ts#L310-L376): the Policy for liquidity. It checks the manager, approvals to the expected spender only, recipients and the position's owner, allowed tokens, and outflows up to the maximums.
+- [`liquidity.ts` L174–L209](apps/daemon/src/actions/liquidity.ts#L174-L209): the range in ticks. [L215–L239](apps/daemon/src/actions/liquidity.ts#L215-L239): the TWAP check. [L273–L340](apps/daemon/src/actions/liquidity.ts#L273-L340): sizing the deposit, with maximums and minimums from the slippage limit. [L560–L593](apps/daemon/src/actions/liquidity.ts#L560-L593): the positions an action may change.
+- [`apps/daemon/src/actions/execute.ts` L23–L39](apps/daemon/src/actions/execute.ts#L23-L39): the ID of a minted v4 position, read from the receipt and saved.
 
 **Pinned contracts:** [`chains/mainnet.json` L12–L26](chains/mainnet.json#L12-L26). These are the Universal Router 2.1.2, Permit2, and the V3 and V4 factory, quoter, state-view and position-manager addresses.
 

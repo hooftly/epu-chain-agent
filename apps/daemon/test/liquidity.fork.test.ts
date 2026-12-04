@@ -17,7 +17,7 @@ import { submitPrepared } from "../src/actions/runner.ts";
 import { positionsView, savedV4Ids } from "../src/mcp/positions.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
 
-// Liquidity actions on an Anvil fork of mainnet (Req 24.5–24.11). Local only: needs ETH_MAINNET
+// Liquidity actions on an Anvil fork of mainnet (Req 24.5–24.9, 24.11). Local only: needs ETH_MAINNET
 // and anvil. The URL is handed to anvil and never printed. The Policy keeps its default caps of
 // $100 a transaction and $500 a day, so Autopilot signing deposits of thousands of dollars shows
 // that liquidity counts nothing toward them.

@@ -230,7 +230,7 @@ The Daemon binds `127.0.0.1:4870` by default (configurable) (Req 1.1). It reject
 | `POST /api/actions/:id/reject` | none | no | rejects one action | 12.2 |
 | `GET/PUT /api/owner/secrets/:name` | owner token | – | write-only; GET returns `{set: true, hint: "…a1f"}` | 3.4 |
 | `GET/POST /api/owner/keystores` | owner token | – | list, create, import key, import from the Foundry directory | 4 |
-| `GET/PUT /api/owner/chains` | owner token | adding a chain is loosening | Chain Profiles | 2 |
+| `GET/PUT /api/owner/chains` | owner token | adding a chain is loosening | Chain Profiles, each with the Uniswap contracts Settings can allow | 2, 24.9 |
 | `GET/POST /api/owner/conversations` | owner token | – | list and create (with a Model Connection) | 6.7, 9.4 |
 | `POST /api/owner/conversations/:id/messages` | owner token | – | sends user text to the Harness | 9 |
 | `POST /api/owner/conversations/:id/interrupt` | owner token | – | interrupts the Harness turn | 9 |
@@ -487,6 +487,50 @@ v4 `PositionInfo` is packed: the subscriber flag in the low 8 bits, `tickLower` 
 
 **Valuing positions.** Amounts and fees are valued like holdings, at Uniswap v3 spot prices against the reference stablecoin at the same block. The portfolio total adds the positions' value to the wallet's.
 
+### Liquidity actions (`packages/uniswap/src/lp.ts`, `apps/daemon/src/actions/liquidity.ts`; Req 24.5–24.9, 24.11)
+
+```ts
+// lp.ts — calldata for the two position managers. Every call pays only `recipient`/`owner`.
+export function v3MintData(p): Hex;      // NonfungiblePositionManager.mint, value 0 (paid in the wrapped native token)
+export function v3IncreaseData(p): Hex;  // increaseLiquidity
+export function v3RemoveData(p): Hex;    // collect alone when liquidity is 0, else multicall [decreaseLiquidity, collect]
+export function v4MintData(p): { data: Hex; value: bigint };      // modifyLiquidities: MINT_POSITION, SETTLE_PAIR[, SWEEP]
+export function v4IncreaseData(p): { data: Hex; value: bigint };  // INCREASE_LIQUIDITY, CLOSE_CURRENCY ×2[, SWEEP]
+export function v4RemoveData(p): Hex;    // DECREASE_LIQUIDITY, TAKE_PAIR; liquidity 0 collects fees only
+export function v3Approvals(c, p, i): Promise<TxRequest[]>;   // exact ERC-20 approval to the v3 position manager, reset to 0 first if one is set
+
+// liquidity.ts (Daemon)
+export type RangeRequest = { min: number; max: number } | { percent: number } | "full";
+export function prepareOpen(app, { tokenA, tokenB, version, feePct?, range, amountA?, amountB? }, sessionId);
+export function prepareAdd(app, { version, positionId, token, amount }, sessionId);
+export function prepareRemove(app, { version, positionId, percent: number | null }, sessionId);  // null: collect only
+```
+
+**Decoding.** `decodeStep` gives a `liquidity` step for a call to either position manager, and only for these exact shapes. Anything else is a plain contract call, which the liquidity Policy refuses.
+- v3: `mint`, `increaseLiquidity`, `collect`, or a `multicall` of `decreaseLiquidity` then `collect` on the same token ID, with no value.
+- v4: `modifyLiquidities` with one of three action lists:
+  - `MINT_POSITION, SETTLE_PAIR`, plus `SWEEP` of the native asset to the account when paying it;
+  - `INCREASE_LIQUIDITY, CLOSE_CURRENCY, CLOSE_CURRENCY`, plus the same `SWEEP`;
+  - `DECREASE_LIQUIDITY, TAKE_PAIR`.
+- The encoding must be canonical and `hookData` empty.
+- The step records the op, the version, the manager, the token ID, the pair, the hooks, the liquidity, every address paid (`recipients`) and the value.
+
+**Sizing a deposit.** The pool is the v3 or hookless v4 pool for the pair at the fee asked, or the one with the most liquidity.
+- Minimum and maximum prices are prices of `tokenA` in `tokenB`. A percentage is taken either side of the current price. The range is rounded to the pool's tick spacing, and is at least one spacing wide.
+- With one amount, the other is what the range needs at the current price.
+- On v4, the liquidity is the smallest that both amounts afford anywhere in the slippage band. The maximum amounts are what that liquidity could cost anywhere in the band (`sqrtPriceBounds` and `maxAmountsForLiquidity`), so v4 deposits have maximums and no minimums.
+- On v3, the desired amounts are the given ones. The minimums are what the deposit takes at the edges of the band (`minAmountsForDesired`).
+- A withdrawal's minimums are `minAmountsForLiquidity` at the edges of the band.
+- The balance is checked first. Too little WETH for a v3 deposit suggests `prepare_wrap`.
+
+**The TWAP check.** Before opening or adding, the pool's current price is compared with the 30-minute TWAP of the pair's deepest v3 pool. More than `MAX_TWAP_DEVIATION_PCT` (2%) apart, or no v3 pool to compare with, refuses the request with both prices. The deviation is shown on the card. A price moved after preparing is bounded by the slippage band.
+
+**Positions changed.** `ownedPosition` refuses a position the account does not own, a closed one, and a v4 position in a pool with hooks. Removing 100% leaves an empty position, which then counts as closed.
+
+**Approvals.** A v3 deposit approves the v3 position manager for exactly the desired amount of each token. A v4 deposit uses the swap's Permit2 path with the v4 PositionManager as the Permit2 spender. The native asset needs none. The simulation's expected spenders follow the action: the v3 position manager for an ERC-20 approval in a v3 action, and the v4 PositionManager for a Permit2 approval in a v4 action.
+
+**Minted IDs.** After a v4 mint confirms, `execute` reads the PositionManager's `Transfer(0, account, id)` log and saves the ID under `positions.v4.<profileId>.<account>`.
+
 ### Simulation (`apps/daemon/src/actions/simulate.ts`)
 
 ```ts
@@ -502,7 +546,7 @@ export function simulateBundle(c: Client, from: Address, steps: TxRequest[]): Pr
 // validation: false; deltas from ERC-20 Transfer logs and the synthetic ETH transfer logs.
 ```
 
-**Approvals the simulation reports.** These are ERC-20 `Approval` and Permit2 `Approval` logs from the account, and `ApprovalForAll(account, operator, true)`. An approval of zero is a revoke and is never foreign. The expected spenders are Permit2 for an ERC-20 approval and the pinned router for a Permit2 approval. Any other spender, and any NFT operator approval, is listed in `foreignApprovals`.
+**Approvals the simulation reports.** These are ERC-20 `Approval` and Permit2 `Approval` logs from the account, and `ApprovalForAll(account, operator, true)`. An approval of zero is a revoke and is never foreign. The expected spenders are Permit2 for an ERC-20 approval and the pinned router for a Permit2 approval; a liquidity action expects its position manager instead (see Liquidity actions). Any other spender, and any NFT operator approval, is listed in `foreignApprovals`.
 
 ### Policy engine (`packages/policy`, pure, no I/O)
 
@@ -513,7 +557,7 @@ export interface Policy {
   paused: boolean;
   allowedChains: string[];                         // profile ids
   allowedTokens: Record<string, Address[]>;        // per profile id
-  allowedContracts: Record<string, Address[]>;     // defaults: router, Permit2, wrappedNative
+  allowedContracts: Record<string, Address[]>;     // defaults: router, Permit2, wrappedNative, position managers
   perTxCapUsd: number;
   dailyCapUsd: number;
   maxSlippageBps: number;
@@ -525,7 +569,9 @@ export type Intent =                                // what the action claims to
   | { kind: "wrap" | "unwrap"; amount: bigint }
   | { kind: "send"; token: Address; recipient: Address; amount: bigint }
   | { kind: "call"; target: Address; value: bigint }
-  | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" };
+  | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" }
+  | { kind: "liquidity"; op: "open" | "add" | "remove" | "collect"; version: "v3" | "v4"; manager: Address;
+      tokenId: bigint | null; token0: Address; token1: Address; amount0Max: bigint; amount1Max: bigint };
 export interface PolicyStep { to: Address; decoded: DecodedStep }  // the transaction's real target, checked against its kind
 export interface PolicyInput {
   policy: Policy; profile: ChainProfile; account: Address; now: number;
@@ -533,6 +579,7 @@ export interface PolicyInput {
   sim: SimResult;
   outflowUsdTwap: number | null;                   // value counted toward the caps; null → TWAP unavailable
   spentLast24hUsd: number;
+  positionOwner?: Address | null;                  // ownerOf(tokenId) for a liquidity action; null → unreadable
 }
 export type Violation =
   | "chainNotAllowed" | "contractNotAllowed" | "tokenNotAllowed" | "unexpectedSpender"
@@ -565,6 +612,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 | send | one `nativeTransfer` to `recipient`, or one `erc20Transfer` of `token` to `recipient`, for `amount` | `token`, up to `amount` | `amount` at the TWAP |
 | call | one `contractCall` to `target` carrying `value` | any token | every outflow at the TWAP; unvalued if any outflow has no TWAP |
 | revoke | one `erc20Approve(spender, 0)` on `token`, or one `permit2Approve(token, spender, 0, …)` | none | nothing |
+| liquidity | approvals of the pair's tokens to the expected spender (open and add only), then one `liquidity` step on the profile's position manager for `version` | open, add: `token0` up to `amount0Max`, `token1` up to `amount1Max`; remove, collect: none | nothing |
 
 - A step that does not match its intent's target, token or amount gives `contractNotAllowed`. A transfer to anyone but `recipient` gives `unexpectedRecipient`. Both are safety violations.
 - A send's token must be allowed. A send to an address that is not in the Address Book gives `recipientNotSaved`.
@@ -572,6 +620,9 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - A call always gives `ownerApprovalOnly`, so Autopilot never signs one. Its target need not be in `allowedContracts`, since the owner approves it by hand. A call that grants an approval is still blocked by `foreignApproval`.
 - What the owner approves for a call is its simulated balance changes. Before signing, `worseThanApproved` compares the fresh simulation with the approved one: no token may leave in a larger amount, or arrive in a smaller one, beyond the Policy's maximum slippage, and no NFT may leave that was not shown. Otherwise the call is refused and must be prepared again.
 - A send or call target need not be in `allowedContracts`. Tokens are governed by `allowedTokens`.
+- A liquidity action's manager must be the profile's position manager for its version and be in `allowedContracts`. Its one `liquidity` step must match the intent's op, token ID and pair, with no hooks. An ERC-20 approval may go only to the v3 position manager or to Permit2, and a Permit2 approval only to the v4 PositionManager, each for one of the pair's tokens and only when opening or adding. Anything else gives `contractNotAllowed` or `unexpectedSpender`.
+- Every address a liquidity step pays must be the account, and for an existing position `positionOwner` must be the account; otherwise `unexpectedRecipient`. Anyone may add to a v3 position, so this keeps an agent from depositing into someone else's. The owner is read again in the check before signing, and a failed read counts as another owner.
+- Both tokens of a liquidity action must be allowed. It counts nothing toward the caps, because the liquidity stays the account's; Autopilot may sign it within the rest of the Policy.
 
 **Known limits of the wallet tools.**
 - Gas is not capped or counted toward the caps. Autopilot signs only sends, wraps, unwraps and revokes of allowed tokens and recipients, so an agent cannot point it at a contract of its choosing.
@@ -666,6 +717,10 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `prepare_contract_call` | prepare | `{ to, signature?, args?, data?, value? }` | Pending Action id and summary; always waits for the owner | 23.2, 23.6–23.7 |
 | `prepare_revoke` | prepare | `{ token, spender, via? }` | Pending Action id and summary | 23.2, 23.8 |
 | `prepare_wrap` | prepare | `{ direction: "wrap"\|"unwrap", amount }` | Pending Action id and summary | 11, 23.8 |
+| `prepare_open_position` | prepare | `{ tokenA, tokenB, version, feePct?, range, amountA?, amountB? }`; `range` is `{ min, max }`, `{ percent }` or `"full"` | Pending Action id and summary: pool, ticks, prices, amounts with maximums and minimums, TWAP deviation | 24.5–24.8 |
+| `prepare_add_liquidity` | prepare | `{ version, positionId, token, amount }` | Pending Action id and summary | 24.5–24.8 |
+| `prepare_remove_liquidity` | prepare | `{ version, positionId, percent }` | Pending Action id and summary, with fees collected | 24.5–24.8 |
+| `prepare_collect_fees` | prepare | `{ version, positionId }` | Pending Action id and summary | 24.5–24.8 |
 | `pause_autopilot` | tighten | `{ reason }` | new status | 13.4 |
 
 ```ts
@@ -819,7 +874,7 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - Chains;
   - Secrets (write-only fields);
   - Keystores (create, import key, import from Foundry);
-  - Policy (loosening asks for the password inline), including the Address Book: add an address with a label (a Loosening Change) or remove one;
+  - Policy (loosening asks for the password inline), including the Address Book: add an address with a label (a Loosening Change) or remove one; and, for each allowed chain, the Chain Profile's Uniswap contracts (Universal Router, Permit2, the wrapped native token, both position managers) as checkboxes, where allowing one is a Loosening Change (Req 24.9);
   - Connections (OpenAI-compatible sources, Anthropic key).
 - **Activity view:** filterable by type.
 - **Portfolio page** (Req 22). It reads `GET /api/owner/portfolio`, the same read as the panel, and reloads when an action is confirmed. A **Positions** section (Req 24.4) lists each liquidity position with its pair, fee, a range bar marking the current price, an in-range or out-of-range badge, amounts, fees and value; the total adds them. An input saves a v4 position ID the App did not mint.
@@ -829,8 +884,9 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - A note naming the tracked assets (`tracked` in the portfolio read): the native asset and the Chain Profile's tokens. Other tokens in the wallet are not counted, and the note says so.
   - It opens in the main area. A **Back** button returns to the view it was opened from.
 - **Approval card:**
-  - a title for its kind: a swap, a wrap or unwrap, a send with its recipient's Address Book label or a "not saved" mark and a contract mark, a contract call with its function, or a revoke;
-  - each decoded step in plain words;
+  - a title for its kind: a swap, a wrap or unwrap, a send with its recipient's Address Book label or a "not saved" mark and a contract mark, a contract call with its function, a revoke, or a liquidity action with its pool;
+  - for a liquidity action, the range bar, the deposit or withdrawal with its maximums and minimums, fees collected, the distance from the TWAP, that it pays only the account, and that it counts nothing toward the caps;
+  - each decoded step in plain words, naming the Chain Profile's contracts;
   - the simulated deltas;
   - the router address and version;
   - expiry countdown;
