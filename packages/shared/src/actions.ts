@@ -143,7 +143,12 @@ export type RevokeSummary = z.output<typeof RevokeSummary>;
 /** Symbol and decimals for each token an action's card names, simulated changes included. */
 export const TokenLabels = z.record(
   z.string(),
-  z.object({ symbol: z.string(), decimals: z.number().int().min(0).max(MAX_DECIMALS) }),
+  z.object({
+    symbol: z.string(),
+    decimals: z.number().int().min(0).max(MAX_DECIMALS),
+    /** The native asset or one of the profile's tokens. Any contract can call itself "ETH". */
+    listed: z.boolean().default(false),
+  }),
 );
 export type TokenLabels = z.output<typeof TokenLabels>;
 

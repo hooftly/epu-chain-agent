@@ -134,7 +134,7 @@ describe.skipIf(!upstream || !anvil)("wallet tools on an anvil fork", () => {
     expect(a.status).toBe("awaiting_approval");
     expect(a.policy.violations).toEqual(["recipientNotSaved"]);
     expect(a.sim.deltas[USDC]).toBe(-5_000_000n);
-    expect(a.tokens[USDC]).toEqual({ symbol: "USDC", decimals: 6 });
+    expect(a.tokens[USDC]).toEqual({ symbol: "USDC", decimals: 6, listed: true });
     const { done } = await approve(h.app, a.id, undefined, "ui");
     const final = await done;
     expect(final.status).toBe("confirmed");
