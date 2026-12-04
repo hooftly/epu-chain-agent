@@ -480,7 +480,7 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
     - _Requirements: 11.9_
   - [ ] 22.5 Fork tests and docs
     - Details:
-      - `apps/daemon/test/direct.fork.test.ts`, gated only on the RPC and Anvil: ETH→USDC and USDC→ETH, exact in and exact out, confirmed onchain; an off-price quote is refused.
+      - `apps/daemon/test/direct.fork.test.ts`, gated only on the RPC and Anvil: all six swap shapes confirmed onchain, each with only the approvals it needs, and the unused ETH of an exact-output swap refunded; an off-price quote is refused.
       - The README, testing page and attribution cover the direct route.
     - _Requirements: 10.4, 11.7–11.9_
 
