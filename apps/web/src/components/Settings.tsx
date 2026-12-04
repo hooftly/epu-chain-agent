@@ -94,6 +94,7 @@ export function SecretsForm({
   compact?: boolean;
   only?: (n: string) => boolean;
 }) {
+  const { refreshChains } = useApp();
   const [secrets, setSecrets] = useState<SecretView[]>([]);
   const load = useCallback(() => {
     api
@@ -102,11 +103,16 @@ export function SecretsForm({
       .catch(() => undefined);
   }, []);
   useEffect(load, [load]);
+  // A chain can be used once its RPC URL is set, so the chain list follows every change here.
+  const changed = useCallback(() => {
+    load();
+    refreshChains().catch(() => undefined);
+  }, [load, refreshChains]);
   const shown = secrets.filter((s) => (only ? only(s.name) : true));
   return (
     <ul className={`secrets ${compact ? "compact" : ""}`}>
       {shown.map((s) => (
-        <SecretRow key={s.name} s={s} onChange={load} />
+        <SecretRow key={s.name} s={s} onChange={changed} />
       ))}
     </ul>
   );
