@@ -8,6 +8,7 @@ import { nativeToken, resolveToken } from "../actions/tokens.ts";
 import { allocationChart, priceHistoryChart, quoteBreakdownChart } from "./charts.ts";
 import { defineTool, summary, type Tool } from "./registry.ts";
 import { actionView, pairHistory, portfolio, quoteView, referenceStable, round } from "./views.ts";
+import { WALLET_TOOLS } from "./wallet-tools.ts";
 
 const chainArg = z
   .string()
@@ -346,5 +347,6 @@ export const TOOLS: readonly Tool[] = [
   getPendingAction,
   listActivity,
   prepareSwapTool,
+  ...WALLET_TOOLS,
   pauseAutopilot,
 ];
