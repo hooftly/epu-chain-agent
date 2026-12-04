@@ -4,6 +4,8 @@ import { sweepExpired } from "./actions/runner.ts";
 import { App } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { claudeCodeAdapter } from "./harness/claude-code.ts";
+import { codexAdapter } from "./harness/codex.ts";
+import { checkCodexLockdown } from "./harness/codex-check.ts";
 import { Conversations } from "./harness/conversations.ts";
 import { ompAdapter } from "./harness/omp.ts";
 import { conversationRoutes } from "./harness/routes.ts";
@@ -17,7 +19,16 @@ import { createHandler } from "./server.ts";
 const config = loadConfig();
 const app = await App.create(config);
 const conversations = new Conversations(app, {
-  adapters: [claudeCodeAdapter(), ompAdapter({ tools: TOOLS.map((t) => t.name) })],
+  adapters: [
+    claudeCodeAdapter(),
+    codexAdapter({
+      codexHome: join(config.dataDir, "codex-home"),
+      userHome: join(config.dataDir, "codex-user-home"),
+      tools: TOOLS.map((t) => t.name),
+      check: () => checkCodexLockdown({}, join(config.runtimeDir, "codex-check")),
+    }),
+    ompAdapter({ tools: TOOLS.map((t) => t.name) }),
+  ],
   daemonUrl: `http://127.0.0.1:${config.port}`,
   shim: shimCommand(config.runtimeDir),
   instructions: readInstructions,
