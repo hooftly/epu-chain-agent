@@ -17,7 +17,8 @@
     "test": "bun test --pass-with-no-tests",
     "build": "bun run --cwd apps/web build",
     "epu-chain": "bun apps/cli/src/main.ts",
-    "demo-fork": "bun scripts/demo-fork.ts"
+    "demo-fork": "bun scripts/demo-fork.ts",
+    "desktop:bundle": "bun scripts/desktop-bundle.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
