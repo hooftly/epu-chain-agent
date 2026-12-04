@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { actionRoutes } from "./actions/routes.ts";
 import { sweepExpired } from "./actions/runner.ts";
 import { App } from "./app.ts";
@@ -33,6 +34,7 @@ const handler = createHandler({
   ],
   tokens: app.tokens,
   secrets: () => app.wallet.secretValues(),
+  staticDir: join(import.meta.dir, "../../web/dist"),
 });
 // Model streams can pause for a while; keep idle connections open up to Bun's maximum.
 const server = Bun.serve({
