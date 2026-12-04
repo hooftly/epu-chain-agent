@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "test": "bun test --pass-with-no-tests",
     "build": "bun run --cwd apps/web build",
-    "epu-chain": "bun apps/cli/src/main.ts"
+    "epu-chain": "bun apps/cli/src/main.ts",
+    "demo-fork": "bun scripts/demo-fork.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
