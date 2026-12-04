@@ -2,17 +2,35 @@ import { actionRoutes } from "./actions/routes.ts";
 import { sweepExpired } from "./actions/runner.ts";
 import { App } from "./app.ts";
 import { loadConfig } from "./config.ts";
+import { claudeCodeAdapter } from "./harness/claude-code.ts";
+import { Conversations } from "./harness/conversations.ts";
+import { ompAdapter } from "./harness/omp.ts";
+import { conversationRoutes } from "./harness/routes.ts";
+import { readInstructions, shimCommand } from "./harness/shim.ts";
 import { mcpRoutes } from "./mcp/server.ts";
+import { TOOLS } from "./mcp/tools.ts";
 import { ownerRoutes } from "./owner/routes.ts";
 import { relayRoutes } from "./relay/relay.ts";
 import { createHandler } from "./server.ts";
 
 const config = loadConfig();
 const app = await App.create(config);
+const conversations = new Conversations(app, {
+  adapters: [claudeCodeAdapter(), ompAdapter({ tools: TOOLS.map((t) => t.name) })],
+  daemonUrl: `http://127.0.0.1:${config.port}`,
+  shim: shimCommand(config.runtimeDir),
+  instructions: readInstructions,
+});
 const handler = createHandler({
   port: config.port,
   uiOrigins: config.uiOrigins,
-  routes: [...ownerRoutes(app), ...actionRoutes(app), ...mcpRoutes(app), ...relayRoutes(app)],
+  routes: [
+    ...ownerRoutes(app),
+    ...actionRoutes(app),
+    ...mcpRoutes(app),
+    ...relayRoutes(app),
+    ...conversationRoutes(app, conversations),
+  ],
   tokens: app.tokens,
   secrets: () => app.wallet.secretValues(),
 });
@@ -34,8 +52,9 @@ console.log(
 const sweeper = setInterval(() => sweepExpired(app), 10_000);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
+  process.on(signal, async () => {
     clearInterval(sweeper);
+    await conversations.stopAll().catch(() => undefined);
     app.wallet.seal();
     server.stop();
     app.store.close();
