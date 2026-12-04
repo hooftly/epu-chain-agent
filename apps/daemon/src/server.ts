@@ -25,24 +25,30 @@ export function createHandler(o: ServerOptions): (req: Request) => Promise<Respo
   return async (req) => {
     const started = Date.now();
     const url = new URL(req.url);
+    const seen: { sessionId: string | null } = { sessionId: null };
     let res: Response;
     try {
-      res = await route(req, url);
+      res = await route(req, url, seen);
     } catch (e) {
       res = errorResponse(e, o.secrets());
     }
-    // Method, path and status only: never bodies, query strings or headers.
+    // Method, path, session and status only: never bodies, query strings or headers.
     log({
       t: new Date(started).toISOString(),
       method: req.method,
       path: url.pathname,
+      ...(seen.sessionId ? { session: seen.sessionId } : {}),
       status: res.status,
       ms: Date.now() - started,
     });
     return res;
   };
 
-  async function route(req: Request, url: URL): Promise<Response> {
+  async function route(
+    req: Request,
+    url: URL,
+    seen: { sessionId: string | null },
+  ): Promise<Response> {
     const host = req.headers.get("host");
     if (!host || !hosts.has(host))
       throw new AppError("Forbidden", "requests must address the loopback host");
@@ -57,7 +63,9 @@ export function createHandler(o: ServerOptions): (req: Request) => Promise<Respo
     if (!r)
       return json({ error: { code: "MethodNotAllowed", message: "method not allowed" } }, 405);
 
-    const bearer = bearerOf(req);
+    // Clients of the Anthropic API send the key, here the Relay Token, in x-api-key.
+    const bearer =
+      r.auth === "relay" ? (bearerOf(req) ?? req.headers.get("x-api-key")) : bearerOf(req);
     const presented = o.tokens.kindOf(bearer);
     let sessionId: string | null = null;
     if (r.auth === "none") {
@@ -73,6 +81,7 @@ export function createHandler(o: ServerOptions): (req: Request) => Promise<Respo
         throw new AppError("Unauthorized", "a valid token is required");
       }
       sessionId = ok.sessionId;
+      seen.sessionId = sessionId;
     }
     return r.handler({ req, url, params: matchPath(r.path, url.pathname) ?? {}, sessionId });
   }
