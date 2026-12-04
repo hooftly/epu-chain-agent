@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Address, PendingAction } from "@epu-chain/shared";
-import { findV3Pools, twapPrice } from "@epu-chain/uniswap";
+import { findV3Pools } from "@epu-chain/uniswap";
 import {
   encodeAbiParameters,
   encodeFunctionData,
@@ -142,14 +142,16 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
     await rpc("anvil_impersonateAccount", [FUNDER]);
     await rpc("anvil_setBalance", [FUNDER, toHex(parseEther("10"))]);
     await setBalance(WETH, FUNDER, 3n, parseEther("5000"));
-    await funderSend(
-      WETH,
-      encodeFunctionData({
-        abi: ERC20,
-        functionName: "approve",
-        args: [SWAP_ROUTER_02, maxUint256],
-      }),
-    );
+    for (const t of [WETH, USDC]) {
+      await funderSend(
+        t,
+        encodeFunctionData({
+          abi: ERC20,
+          functionName: "approve",
+          args: [SWAP_ROUTER_02, maxUint256],
+        }),
+      );
+    }
   }, 90_000);
 
   afterAll(async () => {
@@ -157,8 +159,8 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
     proc?.kill();
   });
 
-  /** The funder sells WETH for USDC in one v3 pool, which earns its liquidity fees. */
-  const sellWeth = (fee: number, amount: bigint) =>
+  /** The funder swaps in one v3 pool, which earns its liquidity fees. */
+  const funderSwap = (tokenIn: Address, tokenOut: Address, fee: number, amount: bigint) =>
     funderSend(
       SWAP_ROUTER_02,
       encodeFunctionData({
@@ -166,8 +168,8 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
         functionName: "exactInputSingle",
         args: [
           {
-            tokenIn: WETH,
-            tokenOut: USDC,
+            tokenIn,
+            tokenOut,
             fee,
             recipient: FUNDER,
             amountIn: amount,
@@ -177,6 +179,22 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
         ],
       }),
     );
+  const sellWeth = (fee: number, amount: bigint) => funderSwap(WETH, USDC, fee, amount);
+  /**
+   * Sell WETH into a pool and buy it back with everything that brought: the pool earns fees both
+   * ways and its price returns to about where it was. Nothing arbitrages a fork, so a pool left
+   * pushed would cross the market for every later deposit.
+   */
+  const roundTrip = async (fee: number, amount: bigint) => {
+    await sellWeth(fee, amount);
+    const usdc = await (await client()).readContract({
+      address: USDC,
+      abi: ERC20,
+      functionName: "balanceOf",
+      args: [FUNDER],
+    });
+    await funderSwap(USDC, WETH, fee, usdc);
+  };
 
   test("Autopilot opens a v3 position worth far more than the caps, paid to the account", async () => {
     const wethBefore = await balance(WETH);
@@ -203,7 +221,11 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
       symbol0: "USDC",
       symbol1: "WETH",
     });
-    expect(s?.twapDeviationPct).toBeLessThan(2);
+    // Checked against the market, quoted onchain on a fork; the pool's price is inside the band.
+    expect(s?.market?.source).toBe("direct");
+    expect(s?.market?.low).toBeLessThanOrEqual(s?.price as number);
+    expect(s?.market?.high).toBeGreaterThanOrEqual(s?.price as number);
+    expect(s?.poolShare).toBeGreaterThan(0);
     // The approval went to the position manager, and nothing more than 1 WETH left.
     expect(a.decoded.map((d) => d.kind)).toEqual(["erc20Approve", "erc20Approve", "liquidity"]);
     expect(wethBefore - (await balance(WETH))).toBeLessThanOrEqual(parseEther("1"));
@@ -236,7 +258,7 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
   }, 180_000);
 
   test("collects the fees a swap through the pool earned, leaving the liquidity", async () => {
-    await sellWeth(500, parseEther("200"));
+    await roundTrip(500, parseEther("200"));
     const before = await position("v3", v3Id);
     expect(Number(before?.fees0) + Number(before?.fees1)).toBeGreaterThan(0);
     const wethBefore = await balance(WETH);
@@ -322,26 +344,26 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
     ).rejects.toThrow("this account does not own v4 position #1");
   }, 60_000);
 
-  test("opening in a pool pushed off its TWAP is refused", async () => {
-    // The 1% USDC/WETH pool is thin: selling into it moves its price far from the TWAP of the
-    // deepest pool, which barely changes within the same block.
+  test("opening in a pool pushed off the market price is refused", async () => {
+    // The 1% USDC/WETH pool is thin: selling WETH into it pushes its price far from the 0.05%
+    // pool's. The market quote for the deposit then routes the other way through the deep pool.
     const c = await client();
     const profile = (await h.app.activeChain()).profile;
     const pools = await findV3Pools(c, profile, USDC, WETH);
     const thin = pools.find((p) => p.fee === 10_000);
-    const deep = pools.reduce((a, b) => (b.liquidity > a.liquidity ? b : a));
-    if (!thin) throw new Error("no 1% USDC/WETH pool");
-    const twap = await twapPrice(c, deep, USDC);
+    const deep = pools.find((p) => p.fee === 500);
+    if (!thin || !deep) throw new Error("no 1% or 0.05% USDC/WETH pool");
+    const spot = async (address: Address) => {
+      const [sqrt] = await c.readContract({ address, abi: SLOT0, functionName: "slot0" });
+      return (Number(sqrt) / 2 ** 96) ** 2;
+    };
     for (let i = 0; i < 10; i++) {
-      const [sqrt] = await c.readContract({
-        address: thin.address,
-        abi: SLOT0,
-        functionName: "slot0",
-      });
-      const spot = (Number(sqrt) / 2 ** 96) ** 2 * 10 ** (6 - 18);
-      if (twap && Math.abs(spot / twap.price - 1) > 0.05) break;
+      if (Math.abs((await spot(thin.address)) / (await spot(deep.address)) - 1) > 0.05) break;
       await sellWeth(10_000, parseEther("100"));
     }
+    expect(Math.abs((await spot(thin.address)) / (await spot(deep.address)) - 1)).toBeGreaterThan(
+      0.05,
+    );
     await expect(
       prepareOpen(
         h.app,
@@ -355,6 +377,6 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
         },
         "s",
       ),
-    ).rejects.toThrow(/from the pair's 30-minute TWAP/);
+    ).rejects.toThrow(/% from the market's .*quoted by the direct route/);
   }, 240_000);
 });

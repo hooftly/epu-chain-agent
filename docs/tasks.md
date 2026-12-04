@@ -536,13 +536,13 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
     - Details: `get_positions`; v4 pools in `find_pools`; saved v4 IDs per profile and account; positions in the portfolio total and on the Portfolio page with a range bar; the `position_range` chart.
     - _Requirements: 10.7, 24.1–24.4_
   - [ ] 25.3 Liquidity actions
-    - Details: build and decode v3 position-manager and v4 PositionManager calls; a liquidity intent in the Policy (account-only recipients, hookless pools, no cap count); the TWAP check before adding; minimums from the maximum slippage; the allowed-contracts editor in Settings; approval cards; minted v4 IDs saved.
+    - Details: build and decode v3 position-manager and v4 PositionManager calls; a liquidity intent in the Policy (account-only recipients, hookless pools, no cap count); the market check before adding; minimums from the maximum slippage; the allowed-contracts editor in Settings; approval cards; minted v4 IDs saved.
     - _Requirements: 24.5–24.9, 24.11_
   - [ ] 25.4 Rebalance
     - Details: remove, swap to the new range's ratio and re-add, prepared, shown and approved as one action.
     - _Requirements: 24.10_
   - [ ] 25.5 Fork tests and docs
-    - Details: on an Anvil fork, read, open, add to, remove from, collect from and rebalance v3 and v4 positions; refusals for another recipient, a hooked pool and a pool off its TWAP.
+    - Details: on an Anvil fork, read, open, add to, remove from, collect from and rebalance v3 and v4 positions; refusals for another recipient, a hooked pool and a pool off the market price.
     - _Requirements: 24.1–24.11_
 
 - [ ] 26. Stretch *(only after every Must is done)*

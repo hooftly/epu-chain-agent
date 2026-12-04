@@ -28,6 +28,7 @@ import {
   type QuoteInput,
   quoteDirect,
   routerCommandNames,
+  type TradingApi,
 } from "@epu-chain/uniswap";
 import { type PublicClient, parseAbi, parseUnits } from "viem";
 import type { App } from "../app.ts";
@@ -324,6 +325,42 @@ async function refuseOffPrice(
 }
 
 /**
+ * The Trading API client to quote with, or null for the direct route: when no key is set, when the
+ * API does not serve the chain, and always on a fork (see quoteSwap).
+ */
+export function tradingApiFor(app: App, profile: ChainProfile): TradingApi | null {
+  return profile.uniswap.tradingApi && !profile.fork ? app.tradingApi() : null;
+}
+
+/**
+ * What the market gives for `amountIn` of `tokenIn`, from the source a swap would use: the best
+ * route the Trading API or the direct route finds. Used as the market price a liquidity deposit's
+ * pool is checked against (Req 24.7).
+ */
+export async function marketQuote(
+  app: App,
+  client: PublicClient,
+  profile: ChainProfile,
+  swapper: Address,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+): Promise<{ amountOut: bigint; source: "tradingApi" | "direct" }> {
+  const input: QuoteInput = {
+    type: "EXACT_INPUT",
+    amount: amountIn,
+    tokenIn,
+    tokenOut,
+    chainId: profile.chainId,
+    swapper,
+    slippageBps: app.policy().maxSlippageBps,
+  };
+  const api = tradingApiFor(app, profile);
+  const q = api ? await api.quote(input) : await quoteDirect(client, profile, input);
+  return { amountOut: q.amountOut, source: q.source };
+}
+
+/**
  * A quote for a swap request, with the resolved tokens and the slippage actually used. It comes
  * from the Trading API when the owner has set a key and the API serves the chain, and from the
  * direct route (Uniswap v3 pools, quoted onchain) otherwise. A fork always uses the direct route:
@@ -361,7 +398,7 @@ export async function quoteSwap(app: App, req: SwapRequest) {
     swapper: account,
     slippageBps,
   };
-  const api = profile.uniswap.tradingApi && !profile.fork ? app.tradingApi() : null;
+  const api = tradingApiFor(app, profile);
   let quote: SwapQuote;
   if (api) {
     quote = await api.quote(input);

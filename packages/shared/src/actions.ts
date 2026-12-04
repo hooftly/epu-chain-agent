@@ -213,7 +213,22 @@ export const LiquiditySummary = z.object({
   /** Share of the position removed, in percent; remove only. */
   percent: z.number().min(0).max(100).nullable(),
   /** The pool's price against the pair's v3 TWAP, checked before opening or adding (Req 24.7). */
-  twapDeviationPct: z.number().nullable(),
+  /**
+   * The market price the pool's price was checked against before a deposit, in `quote` per `base`:
+   * the middle of the best prices to sell and to buy the deposit's value; the band the pool had to
+   * be in (that price, less and plus the pool's fee and the slippage limit); and who quoted it.
+   * Null when removing or collecting.
+   */
+  market: z
+    .object({
+      price: z.number(),
+      low: z.number(),
+      high: z.number(),
+      source: z.enum(["tradingApi", "direct"]),
+    })
+    .nullable(),
+  /** A deposit's share of the pool's liquidity at the current price, in percent; null otherwise. */
+  poolShare: z.number().nullable(),
 });
 export type LiquiditySummary = z.output<typeof LiquiditySummary>;
 
