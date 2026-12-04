@@ -52,6 +52,44 @@ export interface Portfolio {
   priceSource: string;
   /** Every asset counted, held or not: the native asset first, then the profile's tokens. */
   tracked: string[];
+  walletUsd?: number;
+  positionsUsd?: number | null;
+  positionCount?: number | null;
+}
+
+export interface PositionView {
+  version: "v3" | "v4";
+  id: string;
+  pair: string;
+  pool: string;
+  feePct: number;
+  hooks: string | null;
+  token0: { address: string; symbol: string };
+  token1: { address: string; symbol: string };
+  base: string;
+  quote: string;
+  priceLower: number;
+  priceUpper: number;
+  price: number;
+  inRange: boolean;
+  amount0: string;
+  amount1: string;
+  fees0: string;
+  fees1: string;
+  valueUsd: number | null;
+  feesUsd: number | null;
+}
+
+export interface Positions {
+  chain: string;
+  blockNumber: string;
+  positions: PositionView[];
+  totalUsd: number;
+  closed: { v3: number; v4: number };
+  notOwned: string[];
+  savedV4: string[];
+  priceSource: string;
+  note: string;
 }
 
 export interface ChainView {
@@ -165,6 +203,9 @@ export class Api {
   activateChain = (id: string) =>
     this.request<StatusResponse>("PUT", "/api/owner/chains/active", { id });
   portfolio = () => this.request<Portfolio>("GET", "/api/owner/portfolio");
+  positions = () => this.request<Positions>("GET", "/api/owner/positions");
+  saveV4Positions = (ids: string[]) =>
+    this.request<{ ids: string[] }>("PUT", "/api/owner/positions/v4", { ids });
   activity = (types: string[] = [], limit = 200) => {
     const q = new URLSearchParams(types.map((t) => ["type", t]));
     q.set("limit", String(limit));
