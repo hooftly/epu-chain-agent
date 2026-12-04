@@ -7,6 +7,9 @@ import {
   type ActivityType,
   type Address,
   AppError,
+  type ChatMessage,
+  type Conversation,
+  InferenceSource,
   type PendingAction,
   PendingAction as PendingActionSchema,
   type PendingActionStatus,
@@ -22,6 +25,16 @@ export interface KeystoreRow {
   address: Address;
   forkOnly: boolean;
   active: boolean;
+}
+
+interface ConversationRow {
+  id: string;
+  title: string;
+  harness: Conversation["harness"];
+  source: string;
+  native_id: string | null;
+  created_at: number;
+  updated_at: number;
 }
 
 /** True when `text` contains any non-trivial secret value. */
@@ -206,6 +219,98 @@ export class Store {
           .query<{ body: string }, []>("SELECT body FROM pending_actions ORDER BY created_at DESC")
           .all();
     return rows.map((r) => PendingActionSchema.parse(JSON.parse(r.body)));
+  }
+
+  // conversations ------------------------------------------------------------
+
+  createConversation(c: Conversation): void {
+    this.db
+      .query(
+        "INSERT INTO conversations (id, title, harness, source, native_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        c.id,
+        c.title,
+        c.harness,
+        JSON.stringify(c.source),
+        c.nativeId,
+        c.createdAt,
+        c.updatedAt,
+      );
+  }
+
+  #conversation(r: ConversationRow): Conversation {
+    return {
+      id: r.id,
+      title: r.title,
+      harness: r.harness,
+      source: InferenceSource.parse(JSON.parse(r.source)),
+      nativeId: r.native_id,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  }
+
+  getConversation(id: string): Conversation | null {
+    const row = this.db
+      .query<ConversationRow, [string]>("SELECT * FROM conversations WHERE id = ?")
+      .get(id);
+    return row ? this.#conversation(row) : null;
+  }
+
+  listConversations(): Conversation[] {
+    return this.db
+      .query<ConversationRow, []>("SELECT * FROM conversations ORDER BY updated_at DESC")
+      .all()
+      .map((r) => this.#conversation(r));
+  }
+
+  updateConversation(id: string, patch: { title?: string; nativeId?: string | null }): void {
+    const now = Date.now();
+    if (patch.title !== undefined) {
+      this.db
+        .query("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?")
+        .run(patch.title, now, id);
+    }
+    if (patch.nativeId !== undefined) {
+      this.db.query("UPDATE conversations SET native_id = ? WHERE id = ?").run(patch.nativeId, id);
+    }
+    if (patch.title === undefined) {
+      this.db.query("UPDATE conversations SET updated_at = ? WHERE id = ?").run(now, id);
+    }
+  }
+
+  addMessage(m: ChatMessage): void {
+    if (containsSecret(m.text, this.#secrets())) {
+      throw new AppError("BadRequest", "refusing to store a message that contains a secret");
+    }
+    this.db
+      .query(
+        "INSERT INTO messages (id, conversation_id, role, text, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(m.id, m.conversationId, m.role, m.text, m.createdAt);
+  }
+
+  listMessages(conversationId: string): ChatMessage[] {
+    return this.db
+      .query<
+        {
+          id: string;
+          conversation_id: string;
+          role: "user" | "assistant";
+          text: string;
+          created_at: number;
+        },
+        [string]
+      >("SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at, rowid")
+      .all(conversationId)
+      .map((r) => ({
+        id: r.id,
+        conversationId: r.conversation_id,
+        role: r.role,
+        text: r.text,
+        createdAt: r.created_at,
+      }));
   }
 
   // tool records -----------------------------------------------------------
