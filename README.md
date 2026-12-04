@@ -200,10 +200,10 @@ The line ranges below are for this commit.
 
 **Direct route, without a key** ([`packages/uniswap/src/direct.ts`](packages/uniswap/src/direct.ts))
 
-- [L135–L151](packages/uniswap/src/direct.ts#L135-L151): candidate paths. Every v3 pool for the pair with liquidity, and the two deepest pools of each leg through WETH.
-- [L216–L299](packages/uniswap/src/direct.ts#L216-L299): `quoteDirect`. QuoterV2 quotes every path in one multicall at one block and keeps the best. An RPC failure is reported as one ([L176–L199](packages/uniswap/src/direct.ts#L176-L199)), not as a route that cannot fill.
-- [L310–L361](packages/uniswap/src/direct.ts#L310-L361): `directApprovals`. It reads both allowances and returns only the approvals the swap needs: a reset for USDT-like tokens, Permit2, and a Permit2 allowance for exactly the amount.
-- [L363–L409](packages/uniswap/src/direct.ts#L363-L409): `buildDirectSwap`. One `execute` for ERC-20 or ETH in or out, exact in or out. The router wraps and unwraps, and refunds unused ETH. v3 inputs carry Universal Router 2.1's per-hop price field, empty ([L60–L66](packages/uniswap/src/direct.ts#L60-L66)).
+- [L136–L152](packages/uniswap/src/direct.ts#L136-L152): candidate paths. Every v3 pool for the pair with liquidity, and the two deepest pools of each leg through WETH.
+- [L222–L317](packages/uniswap/src/direct.ts#L222-L317): `quoteDirect`. QuoterV2 quotes every path in one Multicall3 call at one block, and the best route that fills completely is kept ([L177–L188](packages/uniswap/src/direct.ts#L177-L188)). An RPC failure is reported as one ([L193–L205](packages/uniswap/src/direct.ts#L193-L205)), not as a route that cannot fill.
+- [L328–L379](packages/uniswap/src/direct.ts#L328-L379): `directApprovals`. It reads both allowances and returns only the approvals the swap needs: a reset for USDT-like tokens, Permit2, and a Permit2 allowance for exactly the amount.
+- [L381–L429](packages/uniswap/src/direct.ts#L381-L429): `buildDirectSwap`. One `execute` for ERC-20 or ETH in or out, exact in or out. The router wraps and unwraps, refunds unused ETH, and returns any WETH an exact-input swap leaves behind. v3 inputs carry Universal Router 2.1's per-hop price field, empty ([L61–L67](packages/uniswap/src/direct.ts#L61-L67)).
 
 **Calldata decoder** ([`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts))
 
@@ -221,8 +221,8 @@ The line ranges below are for this commit.
 
 **Swap pipeline** (`apps/daemon/src/actions`)
 
-- [`prepare.ts` L124–L169](apps/daemon/src/actions/prepare.ts#L124-L169): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP is refused ([L89–L122](apps/daemon/src/actions/prepare.ts#L89-L122)).
-- [`prepare.ts` L171–L276](apps/daemon/src/actions/prepare.ts#L171-L276): builds the steps in order: allowance reset, approval, permit, swap ([L185–L212](apps/daemon/src/actions/prepare.ts#L185-L212) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and that every step comes from this account, decodes each, simulates the bundle and evaluates the policy. Both routes go through the same checks.
+- [`prepare.ts` L151–L196](apps/daemon/src/actions/prepare.ts#L151-L196): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP, or that cannot be valued on both sides, is refused ([L89–L149](apps/daemon/src/actions/prepare.ts#L89-L149)).
+- [`prepare.ts` L198–L303](apps/daemon/src/actions/prepare.ts#L198-L303): builds the steps in order: allowance reset, approval, permit, swap ([L212–L239](apps/daemon/src/actions/prepare.ts#L212-L239) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and that every step comes from this account, decodes each, simulates the bundle and evaluates the policy. Both routes go through the same checks.
 - [`prepare.ts` L53–L87](apps/daemon/src/actions/prepare.ts#L53-L87): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, and the decoded steps.
 - [`simulate.ts` L49–L143](apps/daemon/src/actions/simulate.ts#L49-L143): simulates every step together with `eth_simulateV1` and reads the balance changes from Transfer, Deposit and Withdrawal logs.
 - [`execute.ts` L17–L144](apps/daemon/src/actions/execute.ts#L17-L144): re-decodes, re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
