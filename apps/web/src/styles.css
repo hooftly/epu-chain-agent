@@ -675,6 +675,13 @@ button:focus-visible {
   padding: 3px 0;
   font-variant-numeric: tabular-nums;
 }
+.view-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  font-size: 13px;
+}
 
 /* chat */
 .chat {
