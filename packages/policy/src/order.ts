@@ -130,9 +130,19 @@ export function tighten(p: Policy, change: TighteningOp): Policy {
   }
 }
 
-/** Contracts a fresh Policy allows on a profile: the pinned router, Permit2 and the wrapped native token. */
+/**
+ * Contracts a fresh Policy allows on a profile: the pinned router, Permit2, the wrapped native
+ * token and the position managers (Req 24.9).
+ */
 export function defaultContracts(profile: ChainProfile): Address[] {
-  return [profile.uniswap.universalRouter.address, profile.uniswap.permit2, profile.wrappedNative];
+  const u = profile.uniswap;
+  return [
+    u.universalRouter.address,
+    u.permit2,
+    profile.wrappedNative,
+    u.v3PositionManager,
+    ...(u.v4PositionManager ? [u.v4PositionManager] : []),
+  ];
 }
 
 /**

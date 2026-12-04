@@ -207,7 +207,7 @@ describe("loosening changes", () => {
 });
 
 describe("defaultPolicy", () => {
-  test("starts in Ask mode with the profile's router, Permit2 and wrapped native allowed", () => {
+  test("starts in Ask mode with the profile's router, Permit2, wrapped native and position managers allowed", () => {
     const p = defaultPolicy([mainnet]);
     expect(p.approvalMode).toBe("ask");
     expect(p.paused).toBe(false);
@@ -216,6 +216,8 @@ describe("defaultPolicy", () => {
       mainnet.uniswap.universalRouter.address,
       mainnet.uniswap.permit2,
       mainnet.wrappedNative,
+      mainnet.uniswap.v3PositionManager,
+      mainnet.uniswap.v4PositionManager as `0x${string}`,
     ]);
     expect(p.allowedTokens.mainnet).toContain(NATIVE_TOKEN);
   });
