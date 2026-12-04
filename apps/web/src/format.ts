@@ -90,6 +90,13 @@ export const SAFETY: ReadonlySet<string> = SAFETY_VIOLATIONS;
  * "35% through one Uniswap v2 pool · 65% through one Uniswap v3 pool (0.05% fee)".
  * Anything unrecognised is returned as it came, so nothing is hidden.
  */
+/** Who routed a swap, for the approval card. Actions stored before the field existed came from the API. */
+export function quotedBy(source: "tradingApi" | "direct" | undefined): string {
+  return source === "direct"
+    ? "This app, from Uniswap v3 pools onchain (no Trading API key)"
+    : "Uniswap Trading API";
+}
+
 export function routeText(route: string): string {
   const parts = route.split(/,\s*(?=\[v\d\])/).map((segment) => {
     const m = /^\[(v\d)\]\s*([\d.]+)%\s*=\s*(.+)$/.exec(segment.trim());

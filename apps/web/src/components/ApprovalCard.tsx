@@ -12,6 +12,7 @@ import { api, type ChainView, type PendingAction } from "../api.ts";
 import {
   countdown,
   MAX_UINT160,
+  quotedBy,
   routeText,
   SAFETY,
   short,
@@ -177,6 +178,8 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
             <dd title={s.route}>{routeText(s.route)}</dd>
           </>
         ) : null}
+        <dt>Quoted by</dt>
+        <dd>{quotedBy(s.source)}</dd>
         <dt>Chain</dt>
         <dd>{chain ? `${chain.name} (${chain.chainId})` : a.profileId}</dd>
         {router && !compact ? (
