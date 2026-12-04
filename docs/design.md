@@ -530,6 +530,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - A send's token must be allowed. A send to an address that is not in the Address Book gives `recipientNotSaved`.
 - A revoke's token must be allowed too, or it gives `tokenNotAllowed` and waits for the owner. A revoke counts nothing toward the caps, and gas is not capped, so this keeps Autopilot from signing calls to a contract an agent chose.
 - A call always gives `ownerApprovalOnly`, so Autopilot never signs one. Its target need not be in `allowedContracts`, since the owner approves it by hand. A call that grants an approval is still blocked by `foreignApproval`.
+- What the owner approves for a call is its simulated balance changes. Before signing, `worseThanApproved` compares the fresh simulation with the approved one: no token may leave in a larger amount, or arrive in a smaller one, beyond the Policy's maximum slippage, and no NFT may leave that was not shown. Otherwise the call is refused and must be prepared again.
 - A send or call target need not be in `allowedContracts`. Tokens are governed by `allowedTokens`.
 
 **Gates by mode.** In Ask mode the owner sees every violation, and violations of the safety checks block approval:
