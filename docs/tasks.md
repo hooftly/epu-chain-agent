@@ -1,0 +1,442 @@
+# Implementation Plan: EPU Chain Agent
+
+## Overview
+
+The build goes bottom-up:
+
+1. pure packages: schemas, keystore and vault, the Policy engine, and the Uniswap integration;
+2. the Daemon: store, owner API, Pending Actions, tools, MCP and relay;
+3. the Harness adapters;
+4. the UI and CLI;
+5. demo, security checks and submission material.
+
+Each task is one focused session and lands as small commits with its tests. Every group ends in a working, tested state, so scope can be cut at any group boundary.
+
+The deadline is 2026-12-06 17:00 UTC. The target is a demo-ready build by Saturday evening (UTC), leaving Sunday morning for checks, docs and the video.
+
+Priority tags follow the requirements. **Must** builds the demo, **Should** comes after every Must in the same area, and **Stretch** only if time remains. If the schedule slips, cut Should and Stretch tasks first, in reverse order of appearance.
+
+## Tasks
+
+- [ ] 1. Repository scaffold *(Must; target Thu night)*
+  - [ ] 1.1 Create the Bun workspace
+    - Details:
+      - Root `package.json` with workspaces: `apps/daemon`, `apps/web`, `apps/cli`, `apps/shim`, `packages/shared`, `packages/chain`, `packages/uniswap`, `packages/policy`.
+      - Shared `tsconfig.base.json` (strict).
+      - `biome.json`.
+      - Root scripts: `check` (biome), `typecheck`, `test`.
+      - `.gitignore` covering `node_modules`, build output, `.env*` and `local/`.
+      - Pin current versions of viem, zod, ethers, the MCP SDK packages and fast-check at scaffold time.
+    - _Requirements: 20.5_
+  - [ ] 1.2 Add continuous checks
+    - Details:
+      - GitHub Actions workflow running `bun install --frozen-lockfile`, `check`, `typecheck` and `test` on pull requests.
+      - Fork tests and live Harness tests are skipped in CI unless their environment variables are present.
+    - _Requirements: 20.5_
+  - [ ] 1.3 Start the submission docs
+    - Details:
+      - `README.md` skeleton with project summary, status and the planned sections.
+      - `docs/ai-attribution.md` recording which files and assets AI tools wrote or assisted with, updated as work lands.
+      - `FEEDBACK.md` stub for Uniswap developer feedback, filled in during the build.
+    - _Requirements: 20.2, 20.3, 20.4_
+
+- [ ] 2. Shared types and chain profiles *(Must)*
+  - [ ] 2.1 Define the shared schemas in `packages/shared`
+    - Details:
+      - zod schemas and inferred types for `ChainProfile`, `Policy`, `PendingAction`, `ToolRecord`, `ChartSpec`, `ActivityEntry`, `InferenceSource`, the Harness status types and the API request/response bodies listed in the design's HTTP surface table.
+      - Address and hex validators normalize to checksummed form.
+    - _Requirements: 2.2, 9.3, 13.1, 15.2_
+  - [ ] 2.2 Ship the mainnet and fork profiles
+    - Details:
+      - `chains/mainnet.json` with the design's verified address table and the starting token list (ETH, WETH, USDC, USDT, DAI, WBTC, UNI, LINK, wstETH, AAVE), with decimals.
+      - `chains/mainnet-fork.json`: the same, plus `fork: true` and its own `rpcSecret`.
+      - A test asserts every address parses and checksums.
+    - _Requirements: 2.1, 2.4_
+  - [ ] 2.3 Implement profile loading and activation in `packages/chain/profiles.ts`
+    - Details:
+      - Load repo profiles and user profiles from `$XDG_CONFIG_HOME/epu-chain-agent/chains/`.
+      - Build a viem client from the RPC URL supplied by the caller.
+      - Activation compares `eth_chainId` to the profile and throws `ChainIdMismatch` on a difference.
+      - `requireAddress(profile, key)` throws `UnavailableOnChain`.
+    - _Requirements: 2.2, 2.3, 2.5_
+
+- [ ] 3. Keystore and vault *(Must)*
+  - [ ] 3.1 Implement `packages/chain/keystore.ts`
+    - Details:
+      - `listFoundryKeystores`.
+      - `createKeystore` and `importPrivateKey`: scrypt Web3 Secret Storage v3 via ethers, file mode 0600, refuse to overwrite an existing name, refuse an empty password before writing.
+      - `decryptKeystore`, throwing `WrongPassword`.
+    - _Requirements: 4.1, 4.2, 4.3, 4.5_
+  - [ ] 3.2 Cross-check keystores with Foundry
+    - Details:
+      - `packages/chain/test/keystore.test.ts`: create a keystore in a temp directory and check that `cast wallet address --keystore <file> --password <pw>` returns the same address.
+      - Skipped when `cast` is missing.
+      - This test is the only place a password appears on a command line, and the keystore is a throwaway.
+    - _Requirements: 4.4_ · Property 11
+  - [ ] 3.3 Implement `packages/chain/vault.ts`
+    - Details:
+      - `VaultFile` v1: scrypt key from the owner password, AES-256-GCM, mode 0600.
+      - `openVault`, `get`, `set` (re-encrypts and writes atomically) and `names`.
+      - `rebind(newOwner, oldPassword, newPassword)` re-encrypts the vault when the active account changes.
+      - A wrong password fails closed.
+      - Tests cover round trip, tamper detection (GCM tag) and that no plaintext appears in the file.
+    - _Requirements: 3.1, 5.1_
+
+- [ ] 4. Checkpoint: run `bun run check && bun run typecheck && bun test`, and ask the user about any open question.
+
+- [ ] 5. Policy engine *(Must)*
+  - [ ] 5.1 Implement `evaluate` in `packages/policy`
+    - Details:
+      - Pure function, as specified in the design. It returns every violation, not just the first.
+      - The safety-violation set (`contractNotAllowed`, `unexpectedSpender`, `simulationFailed`, `unexpectedOutflow`, `expired`, `foreignApproval`) is exported for the approve route.
+      - Slippage and caps use exact integer and decimal math, with no floats in the comparisons.
+    - _Requirements: 11.3, 12.3, 12.4, 13.1_
+  - [ ] 5.2 Implement `isTightening`
+    - Details: field-by-field ordering as specified in the design. Any field that becomes more permissive makes the whole change loosening.
+    - _Requirements: 13.2, 13.3_
+  - [ ] 5.3 Write property tests
+    - Details:
+      - `packages/policy/test/evaluate.test.ts`: fast-check generators for steps, deltas and policies.
+        - P7: any `ok` result implies the self-recipient condition.
+        - Each violation fires exactly when its condition holds.
+      - `packages/policy/test/order.test.ts`: P6 (reflexive, transitive, antisymmetric up to equality) and P5 (any sequence of agent-reachable tightening operations stays below the start).
+    - _Requirements: 13.2–13.4_ · Properties 5, 6, 7
+
+- [ ] 6. Uniswap integration *(Must, except where marked)*
+  - [ ] 6.1 Implement the Trading API client in `packages/uniswap/trading-api.ts`
+    - Details:
+      - `checkApproval`, `quote` and `swap` as specified in the design.
+      - Headers on every call: `x-api-key`, JSON content type and accept, `x-universal-router-version: 2.1.2`.
+      - `quote` always sends `protocols: ["V2","V3","V4"]`, `routingPreference: "BEST_PRICE"`, `generatePermitAsTransaction: true` and `permitAmount: "EXACT"`.
+      - It throws `NonClassicRouting` or `TypedDataRequired` on a disallowed result.
+      - 429 handling: backoff 0.5/1/2 s.
+      - 15-second quote cache keyed by the request.
+      - The API's `errorCode` is passed through.
+      - Unit tests use recorded fixtures.
+    - _Requirements: 10.3, 11.1, 11.6_
+  - [ ] 6.2 Run a live Trading API check
+    - Details:
+      - Gated test, run only when `UNISWAP_API_KEY` is set locally (never in CI). It quotes ETH→USDC and USDC→ETH on chain 1.
+      - Confirm `generatePermitAsTransaction` returns `permitTransaction` as an onchain `Permit2.approve` with `permitData: null`.
+      - Record the response shapes as fixtures, with no key in them.
+      - If the permit check fails, switch `quote` and `swap` to the proxy-approval flow (`x-permit2-disabled: true`) and update the design.
+    - _Requirements: 10.3, 11.6_
+  - [ ] 6.3 Implement onchain reads in `packages/uniswap/onchain.ts`
+    - Details:
+      - `findV3Pools` (factory `getPool` across fee tiers 100/500/3000/10000, with `liquidity()`).
+      - `spotPrice` and `twapPrice` (`observe([1800, 0])`).
+      - `usdPrice`: direct pool to the reference stable, or through WETH, using the deepest pool.
+      - Price-history sampling: 48 historical `slot0` calls in one JSON-RPC batch.
+      - Multicall3 balance reads.
+    - _Requirements: 10.1, 10.2, 10.6_
+  - [ ] 6.4 Implement the decoder in `packages/uniswap/decode.ts`
+    - Details:
+      - Decode ERC-20 `approve`, `Permit2.approve`, Universal Router `execute(bytes,bytes[],uint256)`, and WETH `deposit` and `withdraw`.
+      - Unknown selectors or targets throw `UnknownCall`.
+      - Tests use calldata from the 6.2 fixtures.
+    - _Requirements: 11.6, 12.4_ · Property 8
+  - [ ] 6.5 Write fork tests for onchain reads
+    - Details:
+      - `packages/uniswap/test/onchain.fork.test.ts` against an Anvil fork of mainnet. The RPC is loaded from the private RPC file in the same shell and never printed.
+      - Checks: USDC/WETH pools found; spot and TWAP within 1% of each other; 48 history samples with ascending blocks; every result carries its source and block.
+    - _Requirements: 10.1, 10.2, 10.6_ · Property 14
+  - [ ] 6.6 *(Should)* Implement v3 positions
+    - Details: `v3Positions` through NonfungiblePositionManager enumeration, with in-range status and amounts at spot.
+    - _Requirements: 10.7_
+  - [ ] 6.7 *(Should)* Add an onchain quote fallback
+    - Details: `quoteOnchainV3` through QuoterV2 when the Trading API key is missing or the chain is unsupported.
+    - _Requirements: 10.4_
+
+- [ ] 7. Checkpoint: run all package tests, plus the fork tests locally with the RPC loaded, and ask the user about any open question.
+
+- [ ] 8. Daemon core *(Must)*
+  - [ ] 8.1 Build the server skeleton in `apps/daemon/src/server.ts`
+    - Details:
+      - `Bun.serve` on `127.0.0.1:4870` (configurable).
+      - Host and Origin guard: reject a non-loopback `Host` and any foreign `Origin`.
+      - Route table with an auth tag on each route.
+      - JSON error envelope that never includes a Secret.
+      - Structured logs with no request bodies.
+    - _Requirements: 1.1, 3.2_
+  - [ ] 8.2 Implement tokens in `src/auth/tokens.ts`
+    - Details:
+      - `issue(kind, sessionId?)`, `verify(kind, bearer)` and `revoke`.
+      - 32 random bytes, stored as SHA-256 hashes in memory.
+      - Owner tokens expire after 12 hours idle.
+      - A token of one kind is refused on every other route family.
+    - _Requirements: 1.2, 1.3, 8.3, 14.2_
+  - [ ] 8.3 Create the SQLite store in `src/store/`
+    - Details:
+      - Schema version 1 exactly as in the design, created in one transaction.
+      - Schema version check that refuses to start, with reset instructions, and never deletes data.
+      - Typed query helpers.
+      - Activity writer that rejects any `detail` containing a vault value.
+    - _Requirements: 9.4, 16.1, 16.3_
+  - [ ] 8.4 Implement the vault and wallet state machine in `src/owner/wallet.ts`
+    - Details:
+      - The design's state machine: Sealed → Locked → Unlocked.
+      - `login(password)` opens the vault and returns an owner token.
+      - `unlock(password, minutes?)`, `lock()` and an auto-lock timer.
+      - The key lives only inside `src/actions/signer.ts`, which exports only `signTransaction` and `address`.
+      - Fork pairing rule enforced at signing.
+    - _Requirements: 5.1, 5.3–5.6, 19.1_ · Property 10
+  - [ ] 8.5 Add the owner and open routes
+    - Details:
+      - `/api/status`, `/api/setup/keystore`, `/api/owner/login`, `/api/owner/unlock`, `/api/lock`, `/api/pause`, `/api/owner/resume`, `/api/owner/policy` (password only when `isTightening` is false), `/api/owner/secrets/:name` (write-only, masked read), `/api/owner/keystores`, `/api/owner/chains`, `/api/owner/activity`.
+      - Every loosening change and every lock, pause and policy change writes an Activity entry with its source.
+    - _Requirements: 1.4, 3.4, 4.1, 4.2, 5.4, 12.5, 13.2–13.5, 16.3, 16.4_
+  - [ ] 8.6 Test route authorization in `apps/daemon/test/auth.test.ts`
+    - Details: a matrix of every route against every token kind, plus none. Session and Relay Tokens must get 401 or 403 on `/api/owner/*`.
+    - _Requirements: 1.2, 1.3_ · Property 2
+
+- [ ] 9. Pending Actions and signing *(Must)*
+  - [ ] 9.1 Implement simulation in `src/actions/simulate.ts`
+    - Details:
+      - `simulateBundle` via `eth_simulateV1` with `traceTransfers: true`.
+      - Net token deltas from Transfer logs and the synthetic ETH logs.
+      - Foreign Approval detection.
+      - Revert reason extraction.
+    - _Requirements: 11.2, 12.4_
+  - [ ] 9.2 Implement `prepare_swap` in `src/actions/prepare.ts`
+    - Details:
+      - The design's build steps: resolve tokens, `checkApproval`, `quote`, `swap` with deadline = `expiresAt`, check `to`, `from` and `chainId`, order the steps, simulate, evaluate the Policy, store, and write activity `action.prepared`.
+      - Expiry is 10 minutes by default.
+      - The summary covers amounts, minimum received, price impact, gas in USD and deltas.
+    - _Requirements: 11.1–11.6_
+  - [ ] 9.3 Implement the signing pipeline in `src/actions/execute.ts`
+    - Details:
+      - The design's sign pipeline: reload the action from the store, check expiry, lock state and fork pairing, re-decode, re-simulate, re-evaluate.
+      - For each step: nonce, EIP-1559 fees, gas estimate × 1.2, sign, send, and wait for the receipt (3-minute timeout).
+      - Record the hash and explorer link, then mark the final status.
+      - Only the approve route and the Autopilot runner can call it.
+    - _Requirements: 12.2, 12.4–12.6, 16.1, 16.2_
+  - [ ] 9.4 Implement the Autopilot runner and approvals
+    - Details:
+      - A new Pending Action triggers evaluation. Autopilot, unpaused, unlocked and `ok` leads to `auto_approved` and `execute`. Anything else leads to `awaiting_approval`.
+      - Approve route: owner token, safety violations block approval, and a locked wallet requires the password for a one-time signature.
+      - Reject route.
+      - An expiry sweeper marks actions `expired`.
+    - _Requirements: 11.4, 12.2, 12.3_
+  - [ ] 9.5 Test the sign gate and an end-to-end swap
+    - Details:
+      - `apps/daemon/test/execute.test.ts`: the full gate truth table (mode × lock × paused × expiry × simulation × Policy × fork pairing).
+      - `apps/daemon/test/swap.fork.test.ts`: on an Anvil fork with a fork-only keystore funded via `anvil_setBalance`, run ETH→USDC and then USDC→ETH (exercising the approval and permit steps). Gated on the RPC and Trading API key.
+    - _Requirements: 11, 12_ · Properties 4, 7, 9, 10
+  - [ ] 9.6 *(Should)* Add wrap and unwrap
+    - Details: `prepare_wrap` and `prepare_unwrap` (WETH `deposit` and `withdraw`) through the same pipeline.
+    - _Requirements: 11_
+
+- [ ] 10. Checkpoint: run the full test suite and the fork swap locally, and ask the user about any open question.
+
+- [ ] 11. Tools, MCP server and shim *(Must)*
+  - [ ] 11.1 Build the tool registry in `src/mcp/registry.ts`
+    - Details:
+      - `defineTool({ name, tier, input, handler })`. Handlers return `{ text, data }`.
+      - Every call writes a `ToolRecord` and emits an SSE event.
+      - Tool errors carry no Secrets.
+      - If the vault is sealed, every tool returns the `Sealed` message.
+    - _Requirements: 9.2, 9.3, 14.3_
+  - [ ] 11.2 Implement the read tools
+    - Details: `get_status`, `list_chains`, `get_portfolio`, `find_token`, `find_pools`, `get_quote`, `get_price_history`, `get_pending_action` and `list_activity`, as specified in the design's tool table. *(Should)* `get_positions`.
+    - _Requirements: 10.1–10.3, 10.5–10.8, 13, 16_
+  - [ ] 11.3 Implement `show_chart` and the chart specs
+    - Details: the Daemon computes the `ChartSpec` for `allocation`, `price_history` and `quote_breakdown` (*Should* `position_range`) from fresh tool data. The tool accepts no data points from the model.
+    - _Requirements: 15.1, 15.2, 15.4_
+  - [ ] 11.4 Register the prepare and tighten tools
+    - Details: `prepare_swap` (*Should* `prepare_wrap` and `prepare_unwrap`) and `pause_autopilot`. Assert in a test that no tool has an `approve` or `sign` tier.
+    - _Requirements: 11.5, 12.1, 13.4_ · Property 3
+  - [ ] 11.5 Serve MCP at `/mcp`
+    - Details: Streamable HTTP MCP server with the SDK, requiring a Session Token. The session ID comes from the token and is attached to each ToolRecord.
+    - _Requirements: 14.1, 14.2_
+  - [ ] 11.6 Build the shim in `apps/shim`
+    - Details:
+      - A stdio MCP server that forwards `tools/list` and `tools/call` to `EPU_MCP_URL` with `EPU_SESSION_TOKEN`.
+      - Built to `dist/shim.js`.
+      - A test connects an SDK client over stdio and calls `get_status`.
+    - _Requirements: 14.1, 14.4_
+
+- [ ] 12. Model relay *(Must)*
+  - [ ] 12.1 Implement the relay routes in `src/relay/`
+    - Details:
+      - Anthropic `/v1/messages` and `/v1/messages/count_tokens`; OpenAI-compatible `/v1/chat/completions` and `/v1/models`.
+      - Token from `Authorization` or `x-api-key`.
+      - Upstream rewrite with the credential from the vault, then stream the body back.
+      - Logs record only session, route, status and duration.
+    - _Requirements: 8.1–8.6_
+  - [ ] 12.2 Test the relay in `apps/daemon/test/relay.test.ts`
+    - Details: a stub upstream checks the rewritten headers, streaming, path allowlist, unknown-token 401 and revocation at session end.
+    - _Requirements: 8.3, 8.4, 8.5_ · Property 12
+
+- [ ] 13. Checkpoint: connect a local MCP client through the shim, run every tool against the fork, and ask the user about any open question.
+
+- [ ] 14. Harness adapters *(Must: Claude Code, Codex CLI, OMP)*
+  - [ ] 14.1 Implement the common launch in `src/harness/launch.ts`
+    - Details:
+      - Session folder under `$XDG_RUNTIME_DIR/epu-chain-agent/sessions/<id>/` (mode 0700).
+      - Environment allowlist; `HOME` set per adapter.
+      - Secret scan of the arguments and environment before spawning.
+      - Session and Relay Tokens issued, and revoked on exit.
+      - App instructions written once in `src/harness/instructions.md`:
+        - use the tools;
+        - never invent figures;
+        - prepare, then explain;
+        - approval belongs to the owner.
+    - _Requirements: 3.3, 7.1, 7.5, 7.6, 14.2_
+  - [ ] 14.2 Implement the Claude Code adapter in `src/harness/claude-code.ts`
+    - Details:
+      - The design's verified flags and environment switches.
+      - Subscription mode leaves sign-in untouched. API mode adds `--bare`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY=<relay token>`.
+      - Parse stream-json into `text`, `tool_use` and `turn_end` events.
+      - Resume by session ID.
+      - Check the version is at least the tested minimum, and find a sign-in status check that reads no credential files.
+    - _Requirements: 6.2, 6.5, 7.1–7.3, 14.5_
+  - [ ] 14.3 Implement the OMP adapter in `src/harness/omp.ts`
+    - Details:
+      - Write `omp-agent/models.yml` (provider `epu-relay`, `openai-completions`, relay URL and Relay Token) and `mcp.json`.
+      - Set `HOME` to `omp-home`.
+      - Read the `mcp__epu_…` tool names at startup.
+      - Launch with the design's verified flags in RPC mode.
+      - Map RPC events and use `prompt` and `abort`.
+      - Model list from the relay's `/v1/models`.
+      - Test with Inkling 2 Mini over the user's local OpenAI-compatible server.
+    - _Requirements: 6.3, 6.6, 7.4, 8.1, 14.5_
+  - [ ] 14.4 Implement the Codex adapter in `src/harness/codex.ts`
+    - Details:
+      - App-owned `CODEX_HOME` and `HOME`.
+      - "Sign in to Codex" runs `codex login` with that `CODEX_HOME` in a terminal the user controls.
+      - Run `exec --json` per turn with the verified `--disable` set, read-only sandbox and `-c mcp_servers.epu.*`, continuing with `exec resume`.
+      - `AGENTS.md` in the session folder.
+      - Map JSONL events.
+      - Confirm `apply_patch` is refused, that MCP calls need no approval prompt, and that `AGENTS.md` loads.
+    - _Requirements: 6.4, 7.1, 7.2, 14.5_
+  - [ ] 14.5 Write the Harness lockdown test in `apps/daemon/test/harness-lockdown.test.ts`
+    - Details:
+      - For each installed Harness, launch with the real adapter settings against a capture stub, with a canary line planted in fake user instruction files.
+      - Assert the tool list is exactly the `epu` tools plus the known extras, and that no canary text appears.
+      - For Codex: the stub answers with a scripted `spawn_agent` call, then checks the subagent's request is equally restricted. If it is not, Codex's status becomes unavailable.
+      - Turns the 2026-12-03 probe scripts into a repeatable test.
+    - _Requirements: 7.4–7.6, 14.5_ · Property 1
+  - [ ] 14.6 Build the conversation manager in `src/harness/conversations.ts`
+    - Details:
+      - Create a conversation with a Model Connection; the title is the first user message, truncated.
+      - Start or resume the Harness, send and interrupt.
+      - Stream deltas over SSE.
+      - Place ToolRecords in the transcript by session and time.
+      - Persist messages.
+      - Connection status reports each reason in Req 6.8.
+    - _Requirements: 6.7, 6.8, 9.1, 9.4_
+  - [ ] 14.7 Test the adapters with fake Harness binaries
+    - Details: `apps/daemon/test/harness/*.test.ts` replays recorded JSONL and RPC transcripts through each adapter's parser.
+    - _Requirements: 6, 9.1_
+
+- [ ] 15. Web UI *(Must)*
+  - [ ] 15.1 Scaffold the UI
+    - Details:
+      - Vite, React 19, `@base-ui/react`, `lucide-react`, `react-markdown` and `remark-gfm`, Recharts.
+      - Owner-token context held in memory.
+      - API client using `fetch`, with SSE parsed from a streamed response.
+      - Served by the Daemon in production and by Vite proxy in development.
+    - _Requirements: 1.1, 1.4_
+  - [ ] 15.2 Build first run and sign-in
+    - Details:
+      - Create or import a keystore (empty password refused, with a strength hint).
+      - Set the RPC and Trading API key in write-only fields.
+      - Sign in; optional "unlock for agent actions" with auto-lock minutes.
+    - _Requirements: 3.4, 4.1–4.3, 5.1, 5.5_
+  - [ ] 15.3 Build the layout and wallet panel
+    - Details:
+      - Conversations column with a Model Connection picker showing availability reasons.
+      - Center chat.
+      - Right panel: Sealed/Locked/Unlocked state, Lock, Unlock, Approval Mode, Pause, pending approvals and portfolio total.
+    - _Requirements: 1.4, 5.4, 6.7, 6.8, 13.3_
+  - [ ] 15.4 Build the chat, tool cards and charts
+    - Details:
+      - Streaming markdown replies.
+      - Tool cards rendered from ToolRecords: portfolio table, quote card, pending-action card.
+      - Charts drawn from `ChartSpec`, with source and range labels.
+      - Figures shown from `record.data` only.
+    - _Requirements: 9.1–9.3, 9.5, 15.1, 15.2, 15.4_ · Property 13
+  - [ ] 15.5 Build the approval card
+    - Details: each decoded step in plain words, simulated deltas, router address and version, expiry countdown, each Policy violation, and Approve and Reject buttons. A locked wallet asks for the password inline.
+    - _Requirements: 12.2, 12.4_
+  - [ ] 15.6 Build the settings and activity views
+    - Details:
+      - Settings: Chains, Secrets, Keystores, Policy (loosening fields ask for the password), Connections (Anthropic key, OpenAI-compatible sources, Codex sign-in), with a "fork" badge on fork profiles.
+      - Activity view with type filters.
+    - _Requirements: 2.2, 13, 16.4, 19.2_
+  - [ ] 15.7 Write the Playwright smoke test in `apps/web/e2e/smoke.spec.ts`
+    - Details: sign in, chat through a fake Harness, see a quote card and a chart, approve a Pending Action on the fork, and see it confirmed in Activity.
+    - _Requirements: 9, 12.2_
+
+- [ ] 16. CLI *(Must)*
+  - [ ] 16.1 Implement `apps/cli`
+    - Details:
+      - `epu-chain status | unlock [--minutes N] | lock | pause | resume | daemon`.
+      - Password from a no-echo TTY prompt only. The CLI refuses when stdin is not a TTY and has no password flag or environment input.
+      - Output is human-readable, with `--json` for status.
+    - _Requirements: 5.1, 5.2, 17.1–17.3_
+  - [ ] 16.2 Test the CLI
+    - Details: unit tests for argument parsing and the non-TTY refusal. An integration test runs against a daemon on a random port.
+    - _Requirements: 5.2, 17_
+
+- [ ] 17. Checkpoint: full demo dry run on the fork (sign in, chat with each available Harness, quote, chart, prepare, approve, Autopilot within caps, pause, lock), then ask the user to try it.
+
+- [ ] 18. Demo fork mode *(Should)*
+  - [ ] 18.1 Write the `scripts/demo-fork.sh` setup
+    - Details:
+      - Start Anvil forking mainnet at the latest block, with the RPC loaded from the private file in the same shell.
+      - Create a fork-only keystore through the Daemon's setup route, with the password entered by the user.
+      - Fund it with `anvil_setBalance`.
+      - Activate `mainnet-fork`.
+      - Print the next steps.
+      - No Secrets on the command line or in output.
+    - _Requirements: 19.1, 19.2_
+
+- [ ] 19. Security verification *(Must)*
+  - [ ] 19.1 Write the canary test in `apps/daemon/test/canary.test.ts`
+    - Details: seed canary values for every Secret kind, then run every tool, a prepare, an approve, relay calls, Harness launches (with fakes) and error paths. Scan Tool records, activity, logs, launch arguments and environment, and session files for any canary.
+    - _Requirements: 3.2, 3.3, 7.6, 8.6_ · Property 1
+  - [ ] 19.2 Run an independent local review
+    - Details:
+      - Review the committed release candidate for key isolation, the sign gate, token confinement, relay confinement and DNS-rebinding protection.
+      - Fix confirmed findings in separate commits and rerun the affected tests.
+      - Review notes stay out of version control.
+    - _Requirements: 3, 12, 14_
+
+- [ ] 20. Submission material *(Must)*
+  - [ ] 20.1 Finish the README
+    - Details:
+      - Setup (Bun, Foundry, harness installs and sign-ins, local model).
+      - Architecture diagram.
+      - The table of which Harness serves each Inference Source.
+      - Security model.
+      - Demo steps.
+      - "Uniswap integration" section linking exact files and line ranges in `packages/uniswap` and `apps/daemon/src/actions`, updated after the final commit.
+    - _Requirements: 20.2_
+  - [ ] 20.2 Finish `FEEDBACK.md` and remind the user about the form
+    - Details: honest notes from the build (docs gaps, permit-as-transaction behavior, `/tokens` vs the FAQ). Remind the user to submit the Uniswap feedback form linking to it.
+    - _Requirements: 20.3_
+  - [ ] 20.3 Finish the AI attribution and testing docs
+    - Details:
+      - `docs/ai-attribution.md` covers every AI-written or AI-assisted file and the spec and prompt files.
+      - `docs/testing.md` holds the manual Harness checklist and separates it from automated evidence.
+    - _Requirements: 20.4_
+  - [ ] 20.4 Get the license decision
+    - Details: ask the user to choose the license and add `LICENSE` before submission.
+    - _Requirements: 20.1_
+  - [ ] 20.5 Support the demo video
+    - Details:
+      - A 2–4 minute script and shot list.
+      - A demo checklist (fresh fork, funded fork-only keystore, signed-in Harnesses).
+      - The user records it at 720p or better with their own voice.
+    - _Requirements: 20.6_
+
+- [ ] 21. Stretch *(only after every Must is done)*
+  - [ ] 21.1 Remote unlock
+    - Details: pair a phone through a one-time code. It gets an Owner Channel over HTTPS through a tunnel, protected by app-level authentication, with revocation.
+    - _Requirements: 18.1–18.3_
+  - [ ] 21.2 Second chain
+    - Details: add a Base profile (Trading API-supported), verified onchain, to show that adding a chain is configuration only.
+    - _Requirements: 2.2_
+
+- [ ] 22. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test and the Harness lockdown test. Confirm the README line links match the final code, and ask the user before submitting.
