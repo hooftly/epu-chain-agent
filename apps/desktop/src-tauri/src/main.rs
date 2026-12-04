@@ -113,7 +113,10 @@ fn main() {
 fn run_daemon(app: AppHandle, assets: PathBuf, port: u16) {
     match daemon::start(&assets, port) {
         Err(e) => show_error(&app, &e),
-        Ok(daemon::Started::Attached) => open_ui(&app, port),
+        Ok(daemon::Started::Attached) => {
+            open_ui(&app, port);
+            show_error(&app, &daemon::watch_attached(port));
+        }
         Ok(daemon::Started::Owned(owned)) => {
             let (stop, requests) = mpsc::channel();
             if let Ok(mut slot) = app.state::<Lifecycle>().0.lock() {
