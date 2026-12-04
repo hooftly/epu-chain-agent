@@ -1,0 +1,14 @@
+{
+  "name": "@epu-chain/policy",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@epu-chain/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "fast-check": "4.11.0"
+  }
+}

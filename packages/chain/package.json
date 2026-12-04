@@ -1,0 +1,14 @@
+{
+  "name": "@epu-chain/chain",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@epu-chain/shared": "workspace:*",
+    "ethers": "6.17.0",
+    "viem": "2.58.8"
+  },
+  "devDependencies": {}
+}
