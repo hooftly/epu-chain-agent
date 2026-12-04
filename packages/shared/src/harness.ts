@@ -34,6 +34,8 @@ export const HarnessStatus = z.object({
   version: z.string().optional(),
   meetsMinimum: z.boolean(),
   signedIn: z.union([z.boolean(), z.literal("unknown")]),
+  /** For Harnesses the App checks at runtime (Codex): whether its lockdown held. */
+  lockdown: z.enum(["verified", "failed"]).optional(),
 });
 export type HarnessStatus = z.output<typeof HarnessStatus>;
 
@@ -44,6 +46,7 @@ export const ConnectionUnavailableReason = z.enum([
   "endpointUnreachable",
   "keyRejected",
   "keyMissing",
+  "lockdownFailed",
   "restrictionsNotInherited",
 ]);
 export type ConnectionUnavailableReason = z.output<typeof ConnectionUnavailableReason>;

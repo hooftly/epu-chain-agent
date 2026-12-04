@@ -320,6 +320,7 @@ export class Conversations {
       let reason: ConnectionUnavailableReason | undefined;
       if (!status.installed) reason = "notInstalled";
       else if (!status.meetsMinimum) reason = "belowMinimumVersion";
+      else if (status.lockdown === "failed") reason = "lockdownFailed";
       else if (status.signedIn === false) reason = "notSignedIn";
       return { status, reason };
     };
