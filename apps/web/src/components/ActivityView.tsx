@@ -35,7 +35,8 @@ const TONE: Record<string, "good" | "bad" | "warn" | "info" | "neutral"> = {
 function detailText(e: ActivityEntry): string {
   const d = e.detail as Record<string, unknown>;
   const parts: string[] = [];
-  if (typeof d.symbolIn === "string" && typeof d.symbolOut === "string")
+  if (typeof d.title === "string") parts.push(d.title);
+  else if (typeof d.symbolIn === "string" && typeof d.symbolOut === "string")
     parts.push(`${typeof d.kind === "string" ? d.kind : "swap"} ${d.symbolIn} → ${d.symbolOut}`);
   if (typeof d.step === "number" && typeof d.of === "number")
     parts.push(`step ${d.step} of ${d.of}`);
