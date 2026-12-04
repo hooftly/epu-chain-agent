@@ -349,15 +349,18 @@ export interface TradingApi {
   checkApproval(i: { walletAddress: Address; token: Address; amount: bigint; chainId: number }):
     Promise<{ approval: TxRequest | null; cancel: TxRequest | null }>;
   quote(i: { type: "EXACT_INPUT" | "EXACT_OUTPUT"; amount: bigint; tokenIn: Address; tokenOut: Address;
-             chainId: number; swapper: Address; slippageTolerance: number }):
+             chainId: number; swapper: Address; slippageBps: number }):
     Promise<ClassicQuote>; // sends protocols ["V2","V3","V4"], routingPreference "BEST_PRICE",
                            // generatePermitAsTransaction true, permitAmount "EXACT";
                            // throws NonClassicRouting if routing !== "CLASSIC",
                            // throws TypedDataRequired if permitData !== null
-  swap(i: { quote: ClassicQuote["raw"]; deadline: number }): Promise<TxRequest>; // refreshGasPrice true
+  swap(i: { quote: ClassicQuote }): Promise<TxRequest>; // refreshGasPrice true; the API ignores a deadline
+                                                         // and encodes about 30 minutes ahead
 }
 export interface ClassicQuote {
-  requestId: string; routing: "CLASSIC"; amountIn: bigint; amountOut: bigint;
+  requestId: string; routing: "CLASSIC"; tradeType: "EXACT_INPUT" | "EXACT_OUTPUT";
+  tokenIn: Address; tokenOut: Address; amountIn: bigint; amountOut: bigint;
+  minimumOut: bigint; maximumIn: bigint; recipient: Address | null;
   priceImpactPct: number | null; gasFeeUsd: string | null; routeString: string | null;
   permitTransaction: TxRequest | null; blockNumber: bigint | null; raw: unknown;
 }
@@ -386,7 +389,7 @@ export function decodeStep(p: ChainProfile, tx: TxRequest): DecodedStep; // thro
    - a `cancel` step, which resets the allowance to zero first (tokens like USDT need this);
    - an `approval` step, which approves Permit2.
 3. Call `quote`, with slippage set to the lower of the user's request and the Policy maximum.
-4. Call `swap`, with `deadline` set to the action's `expiresAt`.
+4. Call `swap`. The Trading API ignores a requested deadline, so decode the router deadline from the calldata and set the action's `expiresAt` to the earlier of 10 minutes and that deadline.
 5. Check the swap transaction: `to` is the profile's router, `from` is the account, and `chainId` is the profile's.
 6. Build the steps in order: `cancel?`, `approval?`, `permitTransaction?`, `swap`.
 7. Simulate the steps as a bundle and store the Pending Action.
@@ -813,7 +816,7 @@ Live checks for each Harness are a manual checklist in `docs/testing.md`, and ar
 
 ## Open items to verify during implementation
 
-1. **Trading API permits.** Confirm that `generatePermitAsTransaction: true` returns `permitTransaction` as an onchain `Permit2.approve` with `permitData: null`. If it doesn't, switch to the documented proxy-approval flow (`x-permit2-disabled: true`), which also uses transactions only.
+1. **Trading API permits.** *Resolved 2026-12-04:* `generatePermitAsTransaction: true` returns `permitTransaction` as an onchain `Permit2.approve` for the exact amount with `permitData: null`, so the proxy-approval flow is not needed. The decoder accepts the API's 22-byte calldata tag after the router arguments and nothing else.
 2. **Codex leftovers.** Confirm that `apply_patch` is refused under the read-only sandbox, that MCP tool calls run without an approval prompt in exec mode, and that `AGENTS.md` in the session folder is loaded. Subagent inheritance is a requirement, enforced by the lockdown test (see Harness adapters).
 3. **Claude Code status.** Confirm that the subscription sign-in works with these settings, and find a status command that reports sign-in without reading credential files.
 4. **OMP tool names.** Read the exact `mcp__epu_…` names from OMP when the session starts (its "Unknown tools" message lists the registered names), rather than hard-coding them.
