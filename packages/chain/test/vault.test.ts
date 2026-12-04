@@ -99,6 +99,13 @@ describe("Vault", () => {
     await expect(vault.set("rpc.mainnet", "")).rejects.toThrow();
   });
 
+  test("checkPassword accepts only the current password", async () => {
+    const vault = await Vault.create(nextPath(), OWNER, PASSWORD, KDF);
+    expect(await vault.checkPassword(PASSWORD)).toBe(true);
+    expect(await vault.checkPassword("nope")).toBe(false);
+    expect(await vault.checkPassword("")).toBe(false);
+  });
+
   test("rebind needs the current password and re-encrypts for the new owner", async () => {
     const path = nextPath();
     const vault = await Vault.create(path, OWNER, PASSWORD, KDF);
