@@ -4,13 +4,22 @@ import {
   type ActivityType,
   AppError,
   type ChainProfile,
+  type PendingAction,
   type Policy,
   type StatusResponse,
 } from "@epu-chain/shared";
+import { TradingApi } from "@epu-chain/uniswap";
 import { TokenStore } from "./auth/tokens.ts";
 import { type Config, paths } from "./config.ts";
+import { redact } from "./http.ts";
 import { Wallet } from "./owner/wallet.ts";
 import { Store } from "./store/db.ts";
+
+/** Events the UI stream and runners listen to. */
+export type AppEvent =
+  | { type: "action"; action: PendingAction }
+  | { type: "activity"; id: number }
+  | { type: "status" };
 
 /** Everything the routes, tools and runners share. */
 export class App {
@@ -20,6 +29,8 @@ export class App {
   readonly wallet: Wallet;
   readonly profiles: Map<string, ChainProfile>;
   #active: ActiveChain | null = null;
+  #trading: { key: string; api: TradingApi } | null = null;
+  readonly #listeners = new Set<(e: AppEvent) => void>();
 
   private constructor(config: Config, store: Store, profiles: Map<string, ChainProfile>) {
     this.config = config;
@@ -35,6 +46,44 @@ export class App {
       onAutoLock: () => this.log("wallet.lock", "daemon", { reason: "auto-lock" }),
     });
     store.setSecretSource(() => this.wallet.secretValues());
+    this.wallet.onChange(() => this.emit({ type: "status" }));
+  }
+
+  subscribe(listener: (e: AppEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  emit(e: AppEvent): void {
+    for (const l of this.#listeners) {
+      try {
+        l(e);
+      } catch {
+        // A failing listener must not break the caller.
+      }
+    }
+  }
+
+  /** An error's message, safe for the Activity Log: first line, vault values removed, truncated. */
+  errorText(e: unknown): string {
+    const message = e instanceof Error ? e.message : String(e);
+    return redact((message.split("\n")[0] ?? "").trim(), this.wallet.secretValues()).slice(0, 300);
+  }
+
+  /** Store a Pending Action and announce it. */
+  saveAction(action: PendingAction): PendingAction {
+    this.store.putAction(action);
+    this.emit({ type: "action", action });
+    return action;
+  }
+
+  /** The Trading API client, built from the vault's key and reused while the key is unchanged. */
+  tradingApi(): TradingApi {
+    const key = this.wallet.vault().get("uniswap.tradingApiKey");
+    if (!key)
+      throw new AppError("BadRequest", "set the uniswap.tradingApiKey secret to get quotes");
+    if (this.#trading?.key !== key) this.#trading = { key, api: new TradingApi({ apiKey: key }) };
+    return this.#trading.api;
   }
 
   static async create(config: Config): Promise<App> {
@@ -48,7 +97,8 @@ export class App {
     detail: Record<string, unknown> = {},
     extra: { actionId?: string; txHash?: string; usdOut?: number } = {},
   ): void {
-    this.store.addActivity({ type, source, detail, ...extra });
+    const id = this.store.addActivity({ type, source, detail, ...extra });
+    this.emit({ type: "activity", id });
   }
 
   policy(): Policy {
