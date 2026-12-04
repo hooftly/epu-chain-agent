@@ -471,6 +471,8 @@ In Autopilot, any violation falls back to Ask (Req 12.3).
 
 Any other change counts as loosening and requires the password (Req 13.2, 13.3).
 
+`PUT /api/owner/policy` never changes `paused`: it keeps the current value, since pause and resume have their own routes and resume asks for the password. Otherwise a page loaded before an agent paused Autopilot would resume it when saving another change. A policy that changes while a loosening's password is being checked is refused, not overwritten.
+
 ### Pending Actions and signing (`apps/daemon/src/actions`)
 
 ```ts
@@ -491,7 +493,9 @@ export interface PendingAction {
 
 **Sign pipeline** (`execute(id)`). Only the approve route and the Autopilot runner can call it:
 1. Load the action from the store. Never take it from caller input.
-2. Check the action has not expired, the wallet is unlocked, and the profile and Keystore pair under the fork rule.
+2. Check the action has not expired, the wallet is unlocked, the profile and Keystore pair under the fork rule, and the signing key is the action's account.
+   - An approval in progress blocks a second approval of the same action, since checking the password takes time.
+   - The action is read again after the password check, so one rejected or expired meanwhile is not approved.
 3. Re-decode the steps, re-simulate the remaining steps at `latest`, and re-evaluate the Policy. On failure, set `refused_by_policy` and record the violations.
 4. For each step:
    - fill the nonce, the EIP-1559 fees and the gas limit (estimate × 1.2);
@@ -787,7 +791,8 @@ Property 4: Sign gate. `execute(a)` signs only if all of the following hold:
 - the wallet is unlocked;
 - `now < a.expiresAt`;
 - re-simulation succeeds;
-- re-evaluation passes the safety checks.
+- re-evaluation passes the safety checks;
+- the key that signs is the account a was prepared and simulated for. The owner may switch Keystores while an action waits.
 
 Validates: Requirements 5.3, 11.4, 12.2–12.5
 
