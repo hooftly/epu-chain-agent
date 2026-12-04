@@ -8,6 +8,7 @@ import {
 } from "@epu-chain/policy";
 import {
   type ActionOf,
+  type Address,
   AppError,
   type ChainProfile,
   type DecodedStep,
@@ -28,7 +29,7 @@ import {
   quoteDirect,
   routerCommandNames,
 } from "@epu-chain/uniswap";
-import { type PublicClient, parseUnits } from "viem";
+import { type PublicClient, parseAbi, parseUnits } from "viem";
 import type { App } from "../app.ts";
 import { type ExpectedSpenders, simulateBundle } from "./simulate.ts";
 import { nativeToken, resolveToken } from "./tokens.ts";
@@ -66,11 +67,37 @@ export type Draft = PendingAction extends infer A
   : never;
 
 /**
- * The spenders each kind may approve. Only a swap approves anything: Permit2 for the token and
- * the router through Permit2. Any approval from another kind is foreign (Req 23.7).
+ * The spenders each kind may approve. A swap approves Permit2 for the token and the router
+ * through Permit2. A liquidity action approves the v3 position manager, or Permit2 and then the
+ * v4 PositionManager through it. Any approval from another kind is foreign (Req 23.7).
  */
-export function spendersFor(kind: PendingAction["kind"]): ExpectedSpenders {
-  return kind === "swap" ? {} : { erc20: [], permit2: [] };
+export function spendersFor(a: Pick<PendingAction, "kind" | "summary">): ExpectedSpenders {
+  if (a.kind === "swap") return {};
+  if (a.kind === "liquidity") {
+    const s = a.summary as Extract<PendingAction, { kind: "liquidity" }>["summary"];
+    return s.version === "v3" ? { erc20: [s.manager], permit2: [] } : { permit2: [s.manager] };
+  }
+  return { erc20: [], permit2: [] };
+}
+
+/** ERC-721 `ownerOf`, which both position managers have. */
+export const OWNER_OF_ABI = parseAbi(["function ownerOf(uint256) view returns (address)"]);
+
+/**
+ * The current owner of the position a liquidity action changes, for the Policy: anyone may add
+ * to a v3 position, so the account must own it. Null when it cannot be read.
+ */
+async function positionOwner(app: App, a: Draft): Promise<Address | null | undefined> {
+  if (a.kind !== "liquidity" || a.summary.tokenId === null) return undefined;
+  const { client } = await app.activeChain();
+  return client
+    .readContract({
+      address: a.summary.manager,
+      abi: OWNER_OF_ABI,
+      functionName: "ownerOf",
+      args: [a.summary.tokenId],
+    })
+    .catch(() => null);
 }
 
 async function tokenFor(app: App, profile: ChainProfile, address: string): Promise<TokenInfo> {
@@ -149,6 +176,7 @@ export async function policyCheck(
     sim,
     outflowUsdTwap: capUsd,
     spentLast24hUsd: app.store.spentSince(Date.now() - DAY_MS),
+    positionOwner: await positionOwner(app, a),
   };
   return { result: evaluate(input), capUsd, spentUsd };
 }
@@ -183,6 +211,9 @@ function namedTokens(d: Draft): string[] {
     case "unwrap":
       out.push(NATIVE_TOKEN);
       break;
+    case "liquidity":
+      out.push(d.summary.token0, d.summary.token1);
+      break;
     default:
       break;
   }
@@ -208,13 +239,7 @@ export async function finishAction<D extends Draft>(
     if (s.chainId !== profile.chainId)
       throw new AppError("ChainIdMismatch", "a step is for another chain");
   }
-  const sim = await simulateBundle(
-    client,
-    profile,
-    draft.account,
-    draft.steps,
-    spendersFor(draft.kind),
-  );
+  const sim = await simulateBundle(client, profile, draft.account, draft.steps, spendersFor(draft));
   const tokens = await labelTokens(app, [...namedTokens(draft), ...Object.keys(sim.deltas)]);
   const { result } = await policyCheck(app, draft, sim);
   return { ...draft, sim, tokens, policy: result, status: "prepared" } as unknown as ActionOf<

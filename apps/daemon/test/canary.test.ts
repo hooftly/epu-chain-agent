@@ -281,6 +281,16 @@ describe("Property 1: no Secret egress", () => {
       get_pending_action: { id: "pa_missing" },
       list_activity: {},
       prepare_swap: { tokenIn: "ETH", tokenOut: "USDC", amount: "0.1" },
+      prepare_open_position: {
+        tokenA: "ETH",
+        tokenB: "USDC",
+        version: "v3",
+        range: { percent: 5 },
+        amountA: "0.1",
+      },
+      prepare_add_liquidity: { version: "v3", positionId: "1", token: "USDC", amount: "1" },
+      prepare_remove_liquidity: { version: "v4", positionId: "1", percent: 50 },
+      prepare_collect_fees: { version: "v3", positionId: "1" },
       pause_autopilot: { reason: "canary" },
     };
     for (const tool of TOOLS) {

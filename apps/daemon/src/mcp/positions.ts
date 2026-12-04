@@ -44,7 +44,7 @@ const STABLES = ["USDC", "USDT", "DAI"];
  * Which side of a pair to quote prices in: a stablecoin first, then the native asset or its
  * wrapped token, else token1. Returns true when token0 is the quote side.
  */
-function quoteIsToken0(
+export function quoteIsToken0(
   profile: ChainProfile,
   t0: { address: Address; symbol: string },
   t1: { address: Address; symbol: string },
@@ -90,7 +90,39 @@ export interface PositionView {
   tick: number;
 }
 
-async function token(client: PublicClient, profile: ChainProfile, address: Address) {
+/**
+ * A range's bounds and the current price as prices of one token in the other, quoted in a
+ * stablecoin or the native asset when the pair has one (see `quoteIsToken0`).
+ */
+export function rangePrices(
+  profile: ChainProfile,
+  t0: { address: Address; symbol: string },
+  t1: { address: Address; symbol: string },
+  p: {
+    tickLower: number;
+    tickUpper: number;
+    sqrtPriceX96: bigint;
+    decimals0: number;
+    decimals1: number;
+  },
+) {
+  const flip = quoteIsToken0(profile, t0, t1);
+  // priceFromTick is token1 per token0. Quoting in token0 inverts it and swaps the bounds.
+  const lower = priceFromTick(p.tickLower, p.decimals0, p.decimals1);
+  const upper = priceFromTick(p.tickUpper, p.decimals0, p.decimals1);
+  const now = priceFromSqrt(p.sqrtPriceX96, p.decimals0, p.decimals1);
+  return {
+    flip,
+    base: flip ? t1.symbol : t0.symbol,
+    quote: flip ? t0.symbol : t1.symbol,
+    priceLower: round(flip ? 1 / upper : lower),
+    priceUpper: round(flip ? 1 / lower : upper),
+    price: round(flip ? 1 / now : now),
+  };
+}
+
+/** A token's symbol and decimals for display; an unreadable token gets its short address. */
+export async function token(client: PublicClient, profile: ChainProfile, address: Address) {
   if (eq(address, NATIVE_TOKEN)) return nativeToken(profile);
   return resolveToken(client, profile, address).catch(() => ({
     address,
@@ -111,11 +143,8 @@ async function describe(
     token(client, profile, p.token0),
     token(client, profile, p.token1),
   ]);
-  const flip = quoteIsToken0(profile, t0, t1);
-  // priceFromTick is token1 per token0. Quoting in token0 inverts it and swaps the bounds.
-  const lower = priceFromTick(p.tickLower, p.decimals0, p.decimals1);
-  const upper = priceFromTick(p.tickUpper, p.decimals0, p.decimals1);
-  const now = priceFromSqrt(p.sqrtPriceX96, p.decimals0, p.decimals1);
+  const r = rangePrices(profile, t0, t1, p);
+  const flip = r.flip;
   const usd = (amount: bigint, decimals: number, address: Address) => {
     const price = prices.get(address.toLowerCase());
     return price ? Number(formatUnits(amount, decimals)) * price.price : null;
@@ -136,13 +165,13 @@ async function describe(
     hooks: p.hooks,
     token0: { address: p.token0, symbol: t0.symbol },
     token1: { address: p.token1, symbol: t1.symbol },
-    base: flip ? t1.symbol : t0.symbol,
-    quote: flip ? t0.symbol : t1.symbol,
+    base: r.base,
+    quote: r.quote,
     baseAddress: flip ? p.token1 : p.token0,
     quoteAddress: flip ? p.token0 : p.token1,
-    priceLower: round(flip ? 1 / upper : lower),
-    priceUpper: round(flip ? 1 / lower : upper),
-    price: round(flip ? 1 / now : now),
+    priceLower: r.priceLower,
+    priceUpper: r.priceUpper,
+    price: r.price,
     inRange: p.inRange,
     amount0: formatUnits(p.amount0, p.decimals0),
     amount1: formatUnits(p.amount1, p.decimals1),
