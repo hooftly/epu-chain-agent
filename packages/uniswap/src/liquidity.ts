@@ -143,3 +143,102 @@ export function feesOwed(growthNow: bigint, growthLast: bigint, liquidity: bigin
   const delta = (growthNow - growthLast) & MAX_UINT256;
   return (delta * liquidity) / Q128;
 }
+
+/** Integer square root, rounded down. */
+function isqrt(n: bigint): bigint {
+  if (n < 2n) return n;
+  let x = n;
+  let y = (x + 1n) / 2n;
+  while (y < x) {
+    x = y;
+    y = (x + n / x) / 2n;
+  }
+  return x;
+}
+
+const E18 = 10n ** 18n;
+
+/**
+ * The sqrt prices a price move of `bps` either way reaches: sqrtP × sqrt(1 ∓ bps / 10,000),
+ * kept inside the pools' limits.
+ */
+export function sqrtPriceBounds(sqrtPriceX96: bigint, bps: number): { low: bigint; high: bigint } {
+  const b = BigInt(Math.max(0, Math.min(9_999, Math.floor(bps))));
+  const scale = (factor: bigint) => (sqrtPriceX96 * isqrt((factor * E18 * E18) / 10_000n)) / E18;
+  const clamp = (x: bigint) =>
+    x <= MIN_SQRT_RATIO ? MIN_SQRT_RATIO + 1n : x >= MAX_SQRT_RATIO ? MAX_SQRT_RATIO - 1n : x;
+  return { low: clamp(scale(10_000n - b)), high: clamp(scale(10_000n + b)) };
+}
+
+type Amounts = { amount0: bigint; amount1: bigint };
+const bigMax = (a: bigint, b: bigint) => (a > b ? a : b);
+const bigMin = (a: bigint, b: bigint) => (a < b ? a : b);
+const fold = (at: Amounts[], f: (a: bigint, b: bigint) => bigint): Amounts => ({
+  amount0: at.map((x) => x.amount0).reduce(f),
+  amount1: at.map((x) => x.amount1).reduce(f),
+});
+
+/**
+ * The most of each token adding `liquidity` can take while the price stays within `bps` of now:
+ * v4's amount maximums. A pool rounds what it takes up, so one unit is added to each.
+ */
+export function maxAmountsForLiquidity(
+  sqrtPriceX96: bigint,
+  sqrtA: bigint,
+  sqrtB: bigint,
+  liquidity: bigint,
+  bps: number,
+): Amounts {
+  const { low, high } = sqrtPriceBounds(sqrtPriceX96, bps);
+  const most = fold(
+    [low, sqrtPriceX96, high].map((p) => amountsForLiquidity(p, sqrtA, sqrtB, liquidity)),
+    bigMax,
+  );
+  const up = (x: bigint) => (x > 0n ? x + 1n : 0n);
+  return { amount0: up(most.amount0), amount1: up(most.amount1) };
+}
+
+/**
+ * The least of each token removing `liquidity` pays while the price stays within `bps` of now:
+ * the minimums for a v3 or v4 decrease.
+ */
+export function minAmountsForLiquidity(
+  sqrtPriceX96: bigint,
+  sqrtA: bigint,
+  sqrtB: bigint,
+  liquidity: bigint,
+  bps: number,
+): Amounts {
+  const { low, high } = sqrtPriceBounds(sqrtPriceX96, bps);
+  return fold(
+    [low, sqrtPriceX96, high].map((p) => amountsForLiquidity(p, sqrtA, sqrtB, liquidity)),
+    bigMin,
+  );
+}
+
+/**
+ * The least of each token a v3 mint or increase with these desired amounts uses while the price
+ * stays within `bps` of now. The position manager funds the most liquidity both amounts allow at
+ * the price it meets, so each bound is worked out the same way.
+ */
+export function minAmountsForDesired(
+  sqrtPriceX96: bigint,
+  sqrtA: bigint,
+  sqrtB: bigint,
+  amount0Desired: bigint,
+  amount1Desired: bigint,
+  bps: number,
+): Amounts {
+  const { low, high } = sqrtPriceBounds(sqrtPriceX96, bps);
+  return fold(
+    [low, sqrtPriceX96, high].map((p) =>
+      amountsForLiquidity(
+        p,
+        sqrtA,
+        sqrtB,
+        liquidityForAmounts(p, sqrtA, sqrtB, amount0Desired, amount1Desired),
+      ),
+    ),
+    bigMin,
+  );
+}
