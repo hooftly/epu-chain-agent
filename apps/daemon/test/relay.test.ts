@@ -81,6 +81,14 @@ describe("Property 12: model relay", () => {
             headers: { "content-type": "text/event-stream", "set-cookie": "a=b" },
           });
         }
+        if (url.searchParams.has("echo")) {
+          // A provider error that quotes the credential it was sent, in the body and a header.
+          const sent = req.headers.get("authorization") ?? req.headers.get("x-api-key") ?? "";
+          return Response.json(
+            { error: { message: `Incorrect API key provided: ${sent}` } },
+            { status: 401, headers: { "x-echo": sent } },
+          );
+        }
         if (url.pathname === "/v1/models") return Response.json({ data: [{ id: "local" }] });
         return Response.json({ ok: true, path: url.pathname });
       },
@@ -189,6 +197,29 @@ describe("Property 12: model relay", () => {
     const models = await relay("/relay/openai/v1/models", { token: local, method: "GET" });
     expect(await models.json()).toEqual({ data: [{ id: "local" }] });
     expect(seen[0]?.headers.authorization).toBeUndefined();
+  });
+
+  test("an upstream error that quotes the key comes back redacted", async () => {
+    const { sessionId } = h.app.openSession("c-echo");
+    const token = h.app.openRelay(sessionId, {
+      kind: "openai-compatible",
+      base,
+      keyName: "openai.remote.apiKey",
+    });
+    const res = await relay("/relay/openai/v1/chat/completions?echo=1", { token, body: "{}" });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("x-echo")).toBeNull();
+    const text = await res.text();
+    expect(text).not.toContain(OPENAI_KEY);
+    expect(text).toContain("Incorrect API key provided: Bearer [redacted]");
+
+    const anthropic = anthropicSession();
+    const a = await relay("/relay/anthropic/v1/messages/count_tokens?echo=1", {
+      token: anthropic.token,
+      body: "{}",
+    });
+    expect(a.status).toBe(401);
+    expect(await a.text()).not.toContain(ANTHROPIC_KEY);
   });
 
   test("a token is confined to its own provider and to allowlisted paths", async () => {
