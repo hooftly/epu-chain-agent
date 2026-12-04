@@ -97,7 +97,9 @@ export async function activateProfile(
     cacheTime: 0,
     // Concurrent requests share one JSON-RPC batch (price history reads 48 past blocks at once).
     transport: http(rpcUrl, {
-      timeout: opts.timeoutMs ?? 10_000,
+      // A local fork loads state from its upstream the first time it is read, so a call that
+      // touches much new state (a large swap quote crossing many ticks) can take tens of seconds.
+      timeout: opts.timeoutMs ?? (profile.fork ? 60_000 : 10_000),
       retryCount: 1,
       batch: { batchSize: 100 },
     }),
