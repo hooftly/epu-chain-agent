@@ -19,6 +19,9 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
   - send ETH or a token to an address or ENS name, wrap and unwrap ETH, and revoke an allowance;
   - call any contract function. A call always waits for your click, even on Autopilot.
   - Every one of these goes through the same simulation, policy check and approval card as a swap.
+- **See your Uniswap liquidity.** "Show my LP positions" lists your v3 and v4 positions with their price range, whether the price is inside it, the amounts, uncollected fees and value.
+  - The Portfolio page draws each range against the current price, and the total counts the positions.
+  - v3 positions are found onchain. The v4 position manager cannot list an owner's positions, so the app lists the v4 positions it minted and the IDs you save.
 - **Choose how much the agent may do.**
   - **Ask every time:** nothing is signed without your click and, if the wallet is locked, your password.
   - **Autopilot:** swaps and sends within your per-transaction and daily USD caps are signed without asking, while the wallet is unlocked. Autopilot sends only to addresses saved in your address book.
@@ -225,6 +228,14 @@ The line ranges below are for this commit.
 - [L235–L266](packages/uniswap/src/onchain.ts#L235-L266): USD price, taking the reference stablecoin as one dollar. It uses the deepest direct pool, or else a route through WETH. Caps and the portfolio use it.
 - [L274–L326](packages/uniswap/src/onchain.ts#L274-L326): price history for charts. It takes 48 `slot0` samples across the window, read at past blocks in one JSON-RPC batch.
 
+**Liquidity positions** ([`packages/uniswap/src/liquidity.ts`](packages/uniswap/src/liquidity.ts), [`positions.ts`](packages/uniswap/src/positions.ts))
+
+- [`liquidity.ts` L34–L61](packages/uniswap/src/liquidity.ts#L34-L61): `sqrtRatioAtTick` and `tickAtSqrtRatio`, exact integer ports of TickMath. [L94–L139](packages/uniswap/src/liquidity.ts#L94-L139): token amounts for liquidity and liquidity for amounts, as LiquidityAmounts. [L141–L145](packages/uniswap/src/liquidity.ts#L141-L145): uncollected fees from fee growth.
+- [`positions.ts` L88–L132](packages/uniswap/src/positions.ts#L88-L132): `findV4Pools`, the v4 pools without hooks for a pair, read through StateView.
+- [`positions.ts` L206–L330](packages/uniswap/src/positions.ts#L206-L330): `v3Positions`. It lists the position manager's IDs for the owner and reads each position's pool, its amounts at the pool's price, and its uncollected fees from a `collect` simulated as the owner.
+- [`positions.ts` L341–L445](packages/uniswap/src/positions.ts#L341-L445): `v4Positions`, by ID through the PositionManager and StateView, with fees from the fee growth inside the range.
+- [`apps/daemon/src/mcp/positions.ts` L160–L207](apps/daemon/src/mcp/positions.ts#L160-L207): the view that `get_positions`, the portfolio total and the Portfolio page share, valued at spot like holdings.
+
 **Pinned contracts:** [`chains/mainnet.json` L12–L26](chains/mainnet.json#L12-L26). These are the Universal Router 2.1.2, Permit2, and the V3 and V4 factory, quoter, state-view and position-manager addresses.
 
 **Swap pipeline** (`apps/daemon/src/actions`)
@@ -237,10 +248,11 @@ The line ranges below are for this commit.
 
 **Agent tools** ([`apps/daemon/src/mcp/tools.ts`](apps/daemon/src/mcp/tools.ts))
 
-- [`find_pools` L127–L166](apps/daemon/src/mcp/tools.ts#L127-L166)
-- [`get_quote` L168–L183](apps/daemon/src/mcp/tools.ts#L168-L183)
-- [`get_price_history` L185–L213](apps/daemon/src/mcp/tools.ts#L185-L213)
-- [`prepare_swap` L293–L317](apps/daemon/src/mcp/tools.ts#L293-L317)
+- [`find_pools` L141–L195](apps/daemon/src/mcp/tools.ts#L141-L195)
+- [`get_quote` L197–L212](apps/daemon/src/mcp/tools.ts#L197-L212)
+- [`get_price_history` L214–L242](apps/daemon/src/mcp/tools.ts#L214-L242)
+- [`prepare_swap` L337–L361](apps/daemon/src/mcp/tools.ts#L337-L361)
+- [`get_positions`](apps/daemon/src/mcp/lp-tools.ts)
 - The wallet tools: [`apps/daemon/src/mcp/wallet-tools.ts`](apps/daemon/src/mcp/wallet-tools.ts), built by [`apps/daemon/src/actions/wallet.ts`](apps/daemon/src/actions/wallet.ts)
 
 ## Tests
@@ -251,7 +263,7 @@ bun run check && bun run typecheck && bun run test
 
 Tests that need the network or local tools are skipped unless their inputs are set:
 
-- `ETH_MAINNET` (a mainnet RPC URL) and `anvil` turn on the fork tests: swaps through the direct route, the demo script, and the canary test on a fork.
+- `ETH_MAINNET` (a mainnet RPC URL) and `anvil` turn on the fork tests: swaps through the direct route, the wallet tools, liquidity positions, the demo script, and the canary test on a fork.
 - `UNISWAP_API_KEY` turns on the live Trading API tests and, with the above, the Trading API fork swaps.
 - The Harness lockdown tests run for each installed CLI. `EPU_INKLING_URL` adds a real local model run through OMP.
 
