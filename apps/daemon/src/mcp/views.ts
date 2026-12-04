@@ -17,6 +17,7 @@ import {
   usdPrice,
 } from "@epu-chain/uniswap";
 import { formatUnits, type PublicClient } from "viem";
+import { actionTitle } from "../actions/describe.ts";
 import type { quoteSwap, SwapRequest } from "../actions/prepare.ts";
 import { nativeToken } from "../actions/tokens.ts";
 import type { App } from "../app.ts";
@@ -202,8 +203,80 @@ export function quoteView(q: SwapQuote, side: SwapRequest["side"]) {
 }
 
 /** A Pending Action as the model and the UI see it. */
+/** What an action does, by kind, in human units for the agent. */
+function actionDetail(a: PendingAction): Record<string, unknown> {
+  switch (a.kind) {
+    case "swap": {
+      const s = a.summary;
+      return {
+        swap: {
+          side: s.side,
+          tokenIn: s.symbolIn,
+          tokenOut: s.symbolOut,
+          amountIn: formatUnits(s.amountIn, s.decimalsIn),
+          amountOut: formatUnits(s.amountOut, s.decimalsOut),
+          minimumOut: formatUnits(s.minimumOut, s.decimalsOut),
+          priceImpactPct: s.priceImpactPct,
+          gasFeeUsd: s.gasFeeUsd,
+          route: s.route,
+          quotedBy: s.source,
+        },
+      };
+    }
+    case "wrap":
+    case "unwrap":
+      return { [a.kind]: { amount: formatUnits(a.summary.amount, 18) } };
+    case "send": {
+      const s = a.summary;
+      return {
+        send: {
+          token: s.symbol,
+          amount: formatUnits(s.amount, s.decimals),
+          to: s.recipient,
+          ensName: s.ensName,
+          savedAs: s.label,
+          recipientIsContract: s.recipientIsContract,
+        },
+      };
+    }
+    case "call": {
+      const s = a.summary;
+      return {
+        call: {
+          to: s.target,
+          function: s.signature,
+          args: s.args,
+          value: formatUnits(s.value, 18),
+          targetIsContract: s.targetIsContract,
+        },
+      };
+    }
+    case "revoke": {
+      const s = a.summary;
+      return {
+        revoke: {
+          token: s.symbol,
+          spender: s.spender,
+          spenderName: s.spenderName,
+          via: s.via,
+          previous: formatUnits(s.previous, s.decimals),
+        },
+      };
+    }
+  }
+}
+
+/** Simulated balance changes in human units, by symbol when the action labels the token. */
+function changes(a: PendingAction): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(a.sim.deltas).map(([token, d]) => {
+      const t = a.tokens[token];
+      return [t?.symbol ?? token, t ? formatUnits(d, t.decimals) : d.toString()];
+    }),
+  );
+}
+
 export function actionView(a: PendingAction, profile: ChainProfile | undefined) {
-  const s = a.summary;
   const next: Record<string, string> = {
     awaiting_approval: "Waiting for the owner to approve or reject it in the app.",
     auto_approved: "Autopilot approved it within the owner's limits and is signing it.",
@@ -223,18 +296,9 @@ export function actionView(a: PendingAction, profile: ChainProfile | undefined) 
     next: next[a.status],
     kind: a.kind,
     chain: a.profileId,
-    swap: {
-      side: s.side,
-      tokenIn: s.symbolIn,
-      tokenOut: s.symbolOut,
-      amountIn: formatUnits(s.amountIn, s.decimalsIn),
-      amountOut: formatUnits(s.amountOut, s.decimalsOut),
-      minimumOut: formatUnits(s.minimumOut, s.decimalsOut),
-      priceImpactPct: s.priceImpactPct,
-      gasFeeUsd: s.gasFeeUsd,
-      route: s.route,
-      quotedBy: s.source,
-    },
+    title: actionTitle(a),
+    ...actionDetail(a),
+    balanceChanges: changes(a),
     steps: a.decoded.map((d) => d.kind),
     simulation: a.sim.ok ? "passed" : `failed: ${a.sim.revertReason ?? "reverted"}`,
     violations: a.policy.violations,

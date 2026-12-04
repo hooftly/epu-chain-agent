@@ -1,13 +1,21 @@
 import { randomBytes } from "node:crypto";
-import { evaluate, type PolicyInput } from "@epu-chain/policy";
 import {
-  type Address,
+  countsTowardCaps,
+  evaluate,
+  intentOf,
+  type PolicyInput,
+  type PolicyResult,
+} from "@epu-chain/policy";
+import {
+  type ActionOf,
   AppError,
   type ChainProfile,
   type DecodedStep,
+  NATIVE_TOKEN,
   type PendingAction,
   type SimResult,
   type TokenInfo,
+  type TokenLabels,
   type TxRequest,
 } from "@epu-chain/shared";
 import {
@@ -22,8 +30,8 @@ import {
 } from "@epu-chain/uniswap";
 import { type PublicClient, parseUnits } from "viem";
 import type { App } from "../app.ts";
-import { simulateBundle } from "./simulate.ts";
-import { resolveToken } from "./tokens.ts";
+import { type ExpectedSpenders, simulateBundle } from "./simulate.ts";
+import { nativeToken, resolveToken } from "./tokens.ts";
 import { twapValueUsd } from "./valuation.ts";
 
 export const ACTION_TTL_MS = 10 * 60 * 1000;
@@ -50,18 +58,79 @@ export interface SwapRequest {
   slippageBps?: number;
 }
 
-/** Everything the Policy needs about a prepared action, recomputed before signing. */
+/** A Pending Action before it is simulated and checked. Distributes over the kinds. */
+export type Draft = PendingAction extends infer A
+  ? A extends PendingAction
+    ? Omit<A, "sim" | "policy" | "status" | "tokens">
+    : never
+  : never;
+
+/**
+ * The spenders each kind may approve. Only a swap approves anything: Permit2 for the token and
+ * the router through Permit2. Any approval from another kind is foreign (Req 23.7).
+ */
+export function spendersFor(kind: PendingAction["kind"]): ExpectedSpenders {
+  return kind === "swap" ? {} : { erc20: [], permit2: [] };
+}
+
+async function tokenFor(app: App, profile: ChainProfile, address: string): Promise<TokenInfo> {
+  const { client } = await app.activeChain();
+  if (address.toLowerCase() === NATIVE_TOKEN) return nativeToken(profile);
+  return resolveToken(client, profile, address);
+}
+
+/**
+ * The USD value an action counts toward the caps, at the 30-minute TWAP (Req 23.9): a swap's
+ * input, a send's amount, or every outflow of a contract call. Zero for kinds that count nothing;
+ * null when a counted outflow has no TWAP.
+ */
+export async function capValueUsd(
+  app: App,
+  a: Pick<PendingAction, "kind" | "summary">,
+  sim: SimResult,
+): Promise<number | null> {
+  if (!countsTowardCaps(a.kind)) return 0;
+  const { client, profile } = await app.activeChain();
+  const value = async (address: string, amount: bigint) => {
+    const token = await tokenFor(app, profile, address).catch(() => null);
+    return token ? twapValueUsd(client, profile, token, amount) : null;
+  };
+  const delta = (address: string) =>
+    Object.entries(sim.deltas).find(([k]) => k.toLowerCase() === address.toLowerCase())?.[1] ?? 0n;
+  switch (a.kind) {
+    case "swap": {
+      const s = a.summary as Extract<PendingAction, { kind: "swap" }>["summary"];
+      const outflow = -delta(s.tokenIn);
+      return value(s.tokenIn, outflow > 0n ? outflow : s.amountIn);
+    }
+    case "send": {
+      const s = a.summary as Extract<PendingAction, { kind: "send" }>["summary"];
+      const outflow = -delta(s.token);
+      // The larger of what leaves and what was asked for (bigints, so no Math.max).
+      const counted = [outflow, s.amount].reduce((m, x) => (x > m ? x : m));
+      return value(s.token, counted);
+    }
+    default: {
+      let total = 0;
+      for (const [token, d] of Object.entries(sim.deltas)) {
+        if (d >= 0n) continue;
+        const v = await value(token, -d);
+        if (v === null) return null;
+        total += v;
+      }
+      return total;
+    }
+  }
+}
+
+/** Run the Policy on an action, as prepared or just before signing, with the value it counts. */
 export async function policyCheck(
   app: App,
-  a: Pick<
-    PendingAction,
-    "profileId" | "account" | "steps" | "decoded" | "expiresAt" | "summary" | "quote"
-  >,
+  a: Draft,
   sim: SimResult,
-  tokenIn: TokenInfo,
-): Promise<ReturnType<typeof evaluate>> {
-  const { client, profile } = await app.activeChain();
-  const outflow = -(sim.deltas[tokenIn.address] ?? 0n);
+): Promise<{ result: PolicyResult; capUsd: number | null }> {
+  const { profile } = await app.activeChain();
+  const capUsd = await capValueUsd(app, a, sim);
   const input: PolicyInput = {
     policy: app.policy(),
     profile,
@@ -69,21 +138,93 @@ export async function policyCheck(
     now: Date.now(),
     action: {
       steps: a.steps.map((s, i) => ({ to: s.to, decoded: a.decoded[i] as DecodedStep })),
-      quotedOut: a.quote?.amountOut ?? a.summary.amountOut,
-      tokenIn: a.summary.tokenIn,
-      tokenOut: a.summary.tokenOut,
+      intent: intentOf(a as PendingAction),
       expiresAt: a.expiresAt,
     },
     sim,
-    outflowUsdTwap: await twapValueUsd(
-      client,
-      profile,
-      tokenIn,
-      outflow > 0n ? outflow : a.summary.amountIn,
-    ),
+    outflowUsdTwap: capUsd,
     spentLast24hUsd: app.store.spentSince(Date.now() - DAY_MS),
   };
-  return evaluate(input);
+  return { result: evaluate(input), capUsd };
+}
+
+/** Symbol and decimals for every token an action names or its simulation moves. */
+export async function labelTokens(app: App, addresses: readonly string[]): Promise<TokenLabels> {
+  const { profile } = await app.activeChain();
+  const unique = [...new Set(addresses.map((a) => a.toLowerCase()))];
+  const entries = await Promise.all(
+    unique.map(async (a) => {
+      const t = await tokenFor(app, profile, a).catch(() => null);
+      return t ? ([t.address, { symbol: t.symbol, decimals: t.decimals }] as const) : null;
+    }),
+  );
+  return Object.fromEntries(entries.filter((e) => e !== null));
+}
+
+/** Tokens a draft names, for its card: from its summary and decoded steps. */
+function namedTokens(d: Draft): string[] {
+  const out: string[] = [];
+  switch (d.kind) {
+    case "swap":
+      out.push(d.summary.tokenIn, d.summary.tokenOut);
+      break;
+    case "send":
+    case "revoke":
+      out.push(d.summary.token);
+      break;
+    case "wrap":
+    case "unwrap":
+      out.push(NATIVE_TOKEN);
+      break;
+    default:
+      break;
+  }
+  for (const s of d.decoded) {
+    if (s.kind === "erc20Approve" || s.kind === "permit2Approve") out.push(s.token);
+    if (s.kind === "erc20Transfer") out.push(s.token);
+  }
+  return out;
+}
+
+/**
+ * Simulate a draft as one bundle, label its tokens and run the Policy. Every Prepare Tool ends
+ * here, so every kind gets the same checks. Nothing is signed.
+ */
+export async function finishAction<D extends Draft>(
+  app: App,
+  draft: D,
+): Promise<ActionOf<D["kind"]>> {
+  const { client, profile } = await app.activeChain();
+  for (const s of draft.steps) {
+    if (s.from !== draft.account)
+      throw new AppError("UnknownCall", "a step is not from this account");
+    if (s.chainId !== profile.chainId)
+      throw new AppError("ChainIdMismatch", "a step is for another chain");
+  }
+  const sim = await simulateBundle(
+    client,
+    profile,
+    draft.account,
+    draft.steps,
+    spendersFor(draft.kind),
+  );
+  const tokens = await labelTokens(app, [...namedTokens(draft), ...Object.keys(sim.deltas)]);
+  const { result } = await policyCheck(app, draft, sim);
+  return { ...draft, sim, tokens, policy: result, status: "prepared" } as unknown as ActionOf<
+    D["kind"]
+  >;
+}
+
+/** Parse a human amount such as "0.5" into base units, refusing zero and bad input. */
+export function parseAmount(amount: string, decimals: number): bigint {
+  let n: bigint;
+  try {
+    n = parseUnits(amount, decimals);
+  } catch {
+    throw new AppError("BadRequest", `"${amount}" is not a valid amount`);
+  }
+  if (n <= 0n) throw new AppError("BadRequest", "the amount must be positive");
+  return n;
 }
 
 /**
@@ -204,7 +345,7 @@ export async function prepareSwap(
   app: App,
   req: SwapRequest,
   sessionId: string | null,
-): Promise<PendingAction> {
+): Promise<ActionOf<"swap">> {
   const { account, client, profile, api, tokenIn, tokenOut, quote } = await quoteSwap(app, req);
 
   const steps: TxRequest[] = [];
@@ -248,9 +389,6 @@ export async function prepareSwap(
     );
   }
   steps.push(swap);
-  for (const s of steps) {
-    if (s.from !== account) throw new AppError("UnknownCall", "a step is not from this account");
-  }
   const decoded = steps.map((s) => decodeStep(profile, s));
   const routerStep = decoded.at(-1);
   const deadlineMs =
@@ -260,8 +398,7 @@ export async function prepareSwap(
   const now = Date.now();
   const expiresAt = Math.min(now + ACTION_TTL_MS, deadlineMs - 30_000);
 
-  const sim = await simulateBundle(client, profile, account, steps);
-  const base = {
+  const draft = {
     id: newActionId(),
     sessionId,
     profileId: profile.id,
@@ -293,17 +430,9 @@ export async function prepareSwap(
       requestId: quote.source === "tradingApi" ? quote.requestId : null,
       amountOut: quote.amountOut,
     },
-    sim,
     createdAt: now,
     expiresAt,
     txHashes: [],
   };
-  const policyResult = await policyCheck(app, base, sim, tokenIn);
-  return { ...base, policy: policyResult, status: "prepared" };
-}
-
-/** Look up token info for an action's input, for the pre-signing re-check. */
-export async function tokenInOf(app: App, a: PendingAction): Promise<TokenInfo> {
-  const { client, profile } = await app.activeChain();
-  return resolveToken(client, profile, a.summary.tokenIn as Address);
+  return finishAction(app, draft);
 }
