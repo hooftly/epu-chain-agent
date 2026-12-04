@@ -7,13 +7,14 @@ import {
 } from "@epu-chain/shared";
 import {
   BaseError,
-  ContractFunctionRevertedError,
+  decodeFunctionResult,
   encodeAbiParameters,
   encodeFunctionData,
   encodePacked,
   getAddress,
   type Hex,
   maxUint256,
+  multicall3Abi,
   type PublicClient,
   parseAbi,
   parseAbiParameters,
@@ -32,7 +33,7 @@ import type { QuoteInput } from "./trading-api.ts";
  * onchain. They are declared view here to be called with eth_call through Multicall3; the
  * selectors are the same.
  */
-const QUOTER_ABI = parseAbi([
+export const QUOTER_ABI = parseAbi([
   "function quoteExactInput(bytes path, uint256 amountIn) view returns (uint256 amountOut, uint160[] sqrtPriceX96AfterList, uint32[] initializedTicksCrossedList, uint256 gasEstimate)",
   "function quoteExactOutput(bytes path, uint256 amountOut) view returns (uint256 amountIn, uint160[] sqrtPriceX96AfterList, uint32[] initializedTicksCrossedList, uint256 gasEstimate)",
 ]);
@@ -173,23 +174,15 @@ export function bestQuote(quotes: readonly PathQuote[], exactIn: boolean): PathQ
   return best;
 }
 
+/** Every path was quoted and none can fill the amount. */
+export const NO_ROUTE = "no Uniswap v3 route can fill this amount; try a smaller one";
+
 /**
- * Why no path gave a quote. If every path reverted, no v3 route can fill the amount. If the call
- * itself failed (viem then marks every path failed with the same network error), the chain did not
- * answer; saying "no route" would be wrong. viem's own text is left out: it can carry the RPC URL.
+ * The quote call itself failed: the chain did not answer, which is not the same as no route.
+ * viem's own text is left out: it can carry the RPC URL.
  */
-export function noQuoteError(failures: readonly unknown[]): AppError {
-  const unanswered = failures.find(
-    (e) => !(e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionRevertedError)),
-  );
-  if (unanswered === undefined) {
-    return new AppError(
-      "UnavailableOnChain",
-      "no Uniswap v3 route can fill this amount; try a smaller one",
-    );
-  }
-  const timedOut =
-    unanswered instanceof BaseError && unanswered.walk((x) => x instanceof TimeoutError) !== null;
+export function quoteRpcError(e: unknown): AppError {
+  const timedOut = e instanceof BaseError && e.walk((x) => x instanceof TimeoutError) !== null;
   return new AppError(
     "UpstreamError",
     timedOut
@@ -245,38 +238,46 @@ export async function quoteDirect(
   }
 
   const exactIn = i.type === "EXACT_INPUT";
-  const quoter = profile.uniswap.v3QuoterV2;
-  const results = await client.multicall({
-    contracts: paths.map((hops) =>
-      exactIn
-        ? {
-            address: quoter,
-            abi: QUOTER_ABI,
-            functionName: "quoteExactInput" as const,
-            args: [encodePath(hops), i.amount] as const,
-          }
-        : {
-            address: quoter,
-            abi: QUOTER_ABI,
-            functionName: "quoteExactOutput" as const,
-            args: [encodeReversedPath(hops), i.amount] as const,
-          },
-    ),
+  const functionName = exactIn ? "quoteExactInput" : "quoteExactOutput";
+  const calls = paths.map((hops) => ({
+    target: profile.uniswap.v3QuoterV2,
     allowFailure: true,
-    blockNumber,
-  });
+    callData: encodeFunctionData({
+      abi: QUOTER_ABI,
+      functionName,
+      args: [exactIn ? encodePath(hops) : encodeReversedPath(hops), i.amount],
+    }),
+  }));
+  // Multicall3 is called directly, not through viem's multicall: a path that reverts comes back
+  // as success = false, so anything thrown here is the RPC's failure, never a route's. (viem reads
+  // some RPC errors, such as -32603, as reverts.)
+  let answers: readonly { success: boolean; returnData: Hex }[];
+  try {
+    const { data } = await client.call({
+      to: profile.multicall3,
+      data: encodeFunctionData({ abi: multicall3Abi, functionName: "aggregate3", args: [calls] }),
+      blockNumber,
+    });
+    answers = decodeFunctionResult({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      data: data ?? "0x",
+    });
+  } catch (e) {
+    throw quoteRpcError(e);
+  }
   const quotes: PathQuote[] = [];
-  const failures: unknown[] = [];
-  results.forEach((r, k) => {
-    if (r.status !== "success") {
-      failures.push(r.error);
-      return;
-    }
-    const [amount, , , gasEstimate] = r.result as readonly [bigint, unknown, unknown, bigint];
+  answers.forEach((r, k) => {
+    if (!r.success) return;
+    const [amount, , , gasEstimate] = decodeFunctionResult({
+      abi: QUOTER_ABI,
+      functionName,
+      data: r.returnData,
+    });
     quotes.push({ hops: paths[k] as Hop[], amount, gasEstimate });
   });
   const best = bestQuote(quotes, exactIn);
-  if (!best) throw noQuoteError(failures);
+  if (!best) throw new AppError("UnavailableOnChain", NO_ROUTE);
 
   const amountIn = exactIn ? i.amount : best.amount;
   const amountOut = exactIn ? best.amount : i.amount;

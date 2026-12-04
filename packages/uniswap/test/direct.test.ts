@@ -4,16 +4,18 @@ import { join } from "node:path";
 import { type Address, ChainProfile, NATIVE_TOKEN } from "@epu-chain/shared";
 import {
   BaseError,
-  ContractFunctionRevertedError,
   decodeAbiParameters,
   decodeFunctionData,
   encodeAbiParameters,
+  encodeFunctionResult,
   getAddress,
   type Hex,
+  InternalRpcError,
   maxUint256,
+  multicall3Abi,
   type PublicClient,
-  parseAbi,
   TimeoutError,
+  zeroAddress,
 } from "viem";
 import { decodeStep, ROUTER_EXECUTE_ABI } from "../src/decode.ts";
 import {
@@ -29,9 +31,11 @@ import {
   MSG_SENDER,
   maximumInFor,
   minimumOutFor,
-  noQuoteError,
+  NO_ROUTE,
   type PathQuote,
   PERMIT_SECONDS,
+  QUOTER_ABI,
+  quoteDirect,
   routeString,
   V3_SWAP_PARAMS,
   WRAP_PARAMS,
@@ -141,37 +145,145 @@ describe("choosing a quote", () => {
   });
 });
 
-describe("when no path quotes", () => {
-  const abi = parseAbi([
-    "function quoteExactInput(bytes path, uint256 amountIn) view returns (uint256)",
-  ]);
-  const reverted = () =>
-    new BaseError("call failed", {
-      cause: new ContractFunctionRevertedError({
-        abi,
-        functionName: "quoteExactInput",
-        data: "0x",
-      }),
-    });
-  const secret = "http://127.0.0.1:9/secret-key";
+/** One scripted QuoterV2 answer for a path, or a revert. */
+type Answer = { amount: bigint; sqrtAfter?: bigint[] } | "revert";
 
-  test("every path reverting means no route can fill the amount", () => {
-    const e = noQuoteError([reverted(), reverted()]);
-    expect(e.code).toBe("UnavailableOnChain");
-    expect(e.message).toContain("no Uniswap v3 route");
+/**
+ * A chain with three pools (UNI/USDC 0.3%, UNI/WETH 0.3%, WETH/USDC 0.05%) and a QuoterV2 whose
+ * answers the test scripts per path. `failWith` makes the quote call itself fail.
+ */
+function scriptedChain(answer: (path: Hex, exactIn: boolean) => Answer, failWith?: unknown) {
+  const key = (a: Address, b: Address, fee: number) =>
+    `${[a.toLowerCase(), b.toLowerCase()].sort().join()}:${fee}`;
+  const pools: Record<string, Address> = {
+    [key(UNI, USDC, 3_000)]: getAddress(`0x${"a3".repeat(20)}`),
+    [key(UNI, WETH, 3_000)]: getAddress(`0x${"a2".repeat(20)}`),
+    [key(WETH, USDC, 500)]: getAddress(`0x${"a1".repeat(20)}`),
+  };
+  const seen: { path: Hex; amount: bigint; exactIn: boolean }[] = [];
+  const client = {
+    getBlockNumber: async () => 100n,
+    multicall: async ({ contracts }: { contracts: { functionName: string; args?: unknown[] }[] }) =>
+      contracts.map((c) => {
+        if (c.functionName === "getPool") {
+          const [t0, t1, fee] = c.args as [Address, Address, number];
+          return pools[key(t0, t1, fee)] ?? zeroAddress;
+        }
+        if (c.functionName === "liquidity") return 10n ** 20n;
+        return 18; // decimals
+      }),
+    call: async ({ to, data }: { to: Address; data: Hex }) => {
+      expect(to).toBe(mainnet.multicall3);
+      if (failWith) throw failWith;
+      const [calls] = decodeFunctionData({ abi: multicall3Abi, data }).args as unknown as [
+        readonly { target: Address; callData: Hex }[],
+      ];
+      const results = calls.map((c) => {
+        expect(c.target).toBe(mainnet.uniswap.v3QuoterV2);
+        const q = decodeFunctionData({ abi: QUOTER_ABI, data: c.callData });
+        const [path, amount] = q.args as [Hex, bigint];
+        const exactIn = q.functionName === "quoteExactInput";
+        seen.push({ path, amount, exactIn });
+        const a = answer(path, exactIn);
+        if (a === "revert") return { success: false, returnData: "0x" as Hex };
+        return {
+          success: true,
+          returnData: encodeFunctionResult({
+            abi: QUOTER_ABI,
+            functionName: q.functionName,
+            result: [a.amount, a.sqrtAfter ?? [2n ** 96n], [1], 100_000n],
+          }),
+        };
+      });
+      return {
+        data: encodeFunctionResult({
+          abi: multicall3Abi,
+          functionName: "aggregate3",
+          result: results,
+        }),
+      };
+    },
+  } as unknown as PublicClient;
+  return { client, seen };
+}
+
+const quoteInput = (tokenIn: Address, tokenOut: Address, exactIn: boolean, amount: bigint) => ({
+  type: exactIn ? ("EXACT_INPUT" as const) : ("EXACT_OUTPUT" as const),
+  amount,
+  tokenIn,
+  tokenOut,
+  chainId: 1,
+  swapper: ACCOUNT,
+  slippageBps: 50,
+});
+
+/** A one-hop path is 20 + 3 + 20 bytes. */
+const ONE_HOP_HEX = 2 + 43 * 2;
+
+describe("quoting onchain", () => {
+  test("exact in: the amount is the input; the output gets the slippage floor", async () => {
+    const { client, seen } = scriptedChain(() => ({ amount: 2_000n }));
+    const q = await quoteDirect(client, mainnet, quoteInput(NATIVE_TOKEN, USDC, true, 1_000n));
+    expect(q).toMatchObject({
+      source: "direct",
+      tokenIn: NATIVE_TOKEN,
+      amountIn: 1_000n,
+      amountOut: 2_000n,
+      minimumOut: minimumOutFor(2_000n, 50),
+      maximumIn: 1_000n,
+      blockNumber: 100n,
+    });
+    // ETH is quoted as WETH, in swap order.
+    expect(seen).toEqual([{ path: encodePath(q.hops), amount: 1_000n, exactIn: true }]);
+    expect(q.hops[0]).toMatchObject({ tokenIn: WETH, tokenOut: USDC, fee: 500 });
   });
 
-  test("a call that never answered is the RPC's failure, and its URL is not repeated", () => {
-    const timeout = new BaseError("call failed", {
-      cause: new TimeoutError({ body: {}, url: secret }),
+  test("exact out: the amount is the output; the input gets the slippage ceiling", async () => {
+    const { client, seen } = scriptedChain(() => ({ amount: 1_000n }));
+    const q = await quoteDirect(client, mainnet, quoteInput(NATIVE_TOKEN, USDC, false, 2_000n));
+    expect(q).toMatchObject({
+      amountIn: 1_000n,
+      amountOut: 2_000n,
+      minimumOut: 2_000n,
+      maximumIn: maximumInFor(1_000n, 50),
     });
-    const e = noQuoteError([timeout, timeout]);
-    expect(e.code).toBe("UpstreamError");
-    expect(e.message).toContain("took too long");
-    expect(JSON.stringify(e)).not.toContain("secret-key");
-    expect(noQuoteError([reverted(), new Error("socket hang up")]).message).toContain(
-      "could not answer",
-    );
+    expect(seen).toEqual([{ path: encodeReversedPath(q.hops), amount: 2_000n, exactIn: false }]);
+  });
+
+  test("the route through WETH wins when it returns more", async () => {
+    const { client, seen } = scriptedChain((path) => ({
+      amount: path.length === ONE_HOP_HEX ? 90n : 95n,
+    }));
+    const q = await quoteDirect(client, mainnet, quoteInput(UNI, USDC, true, 100n));
+    expect(seen.length).toBe(2);
+    expect(q.amountOut).toBe(95n);
+    expect(q.hops.map((h) => h.tokenOut)).toEqual([WETH, USDC]);
+  });
+
+  test("every path reverting means no route can fill the amount", async () => {
+    const { client } = scriptedChain(() => "revert");
+    const e = await quoteDirect(client, mainnet, quoteInput(UNI, USDC, true, 100n)).catch((x) => x);
+    expect(e.code).toBe("UnavailableOnChain");
+    expect(e.message).toBe(NO_ROUTE);
+  });
+
+  test("a failed quote call is the RPC's failure, and its URL is not repeated", async () => {
+    const secret = "http://127.0.0.1:9/secret-key";
+    const failures: [unknown, string][] = [
+      [new TimeoutError({ body: {}, url: secret }), "took too long"],
+      // viem reads -32603 as a revert when it decodes a contract call; here it is not "no route".
+      [new InternalRpcError(new BaseError(`internal error at ${secret}`)), "could not answer"],
+      [new Error(`socket hang up ${secret}`), "could not answer"],
+    ];
+    for (const [failure, text] of failures) {
+      const { client } = scriptedChain(() => ({ amount: 1n }), failure);
+      const e = await quoteDirect(client, mainnet, quoteInput(UNI, USDC, true, 100n)).catch(
+        (x) => x,
+      );
+      expect(e.code).toBe("UpstreamError");
+      expect(e.message).toContain(text);
+      expect(e.message).not.toContain("secret-key");
+    }
   });
 });
 
