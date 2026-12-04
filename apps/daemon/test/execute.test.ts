@@ -118,6 +118,7 @@ describe("runner decisions", () => {
       priceImpactPct: null,
       gasFeeUsd: null,
       route: null,
+      source: "tradingApi",
     },
     steps: [
       {

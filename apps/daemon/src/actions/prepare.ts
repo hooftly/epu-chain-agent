@@ -3,14 +3,24 @@ import { evaluate, type PolicyInput } from "@epu-chain/policy";
 import {
   type Address,
   AppError,
+  type ChainProfile,
   type DecodedStep,
   type PendingAction,
   type SimResult,
   type TokenInfo,
   type TxRequest,
 } from "@epu-chain/shared";
-import { decodeStep, routerCommandNames } from "@epu-chain/uniswap";
-import { parseUnits } from "viem";
+import {
+  buildDirectSwap,
+  type ClassicQuote,
+  type DirectQuote,
+  decodeStep,
+  directApprovals,
+  type QuoteInput,
+  quoteDirect,
+  routerCommandNames,
+} from "@epu-chain/uniswap";
+import { type PublicClient, parseUnits } from "viem";
 import type { App } from "../app.ts";
 import { simulateBundle } from "./simulate.ts";
 import { resolveToken } from "./tokens.ts";
@@ -18,6 +28,13 @@ import { twapValueUsd } from "./valuation.ts";
 
 export const ACTION_TTL_MS = 10 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Router deadline for a direct swap, about as far ahead as the Trading API sets it. */
+const DIRECT_DEADLINE_S = 30n * 60n;
+/** A direct quote may return at most this much less value than it takes, at the TWAP (Req 11.8). */
+export const MAX_TWAP_SHORTFALL = 0.05;
+
+/** A quote from the Trading API, or from the direct route when there is no key. */
+export type SwapQuote = ClassicQuote | DirectQuote;
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 export function newActionId(): string {
@@ -69,14 +86,51 @@ export async function policyCheck(
   return evaluate(input);
 }
 
-/** A quote for a swap request, with the resolved tokens and the slippage actually used. */
+/**
+ * How far short of the input's value an output falls, both valued at the TWAP: 0.03 is 3% less.
+ * Null when either value is unknown.
+ */
+export function twapShortfall(valueIn: number | null, valueOut: number | null): number | null {
+  if (valueIn === null || valueOut === null || !(valueIn > 0)) return null;
+  return 1 - valueOut / valueIn;
+}
+
+/**
+ * Refuse a direct quote that returns much less value than it takes at the 30-minute TWAP: a thin
+ * or manipulated pool. Without a TWAP the Policy's valuationUnavailable decides instead.
+ */
+async function refuseOffPrice(
+  client: PublicClient,
+  profile: ChainProfile,
+  tokenIn: TokenInfo,
+  tokenOut: TokenInfo,
+  q: SwapQuote,
+): Promise<void> {
+  const [valueIn, valueOut] = await Promise.all([
+    twapValueUsd(client, profile, tokenIn, q.amountIn),
+    twapValueUsd(client, profile, tokenOut, q.amountOut),
+  ]);
+  const shortfall = twapShortfall(valueIn, valueOut);
+  if (shortfall !== null && shortfall > MAX_TWAP_SHORTFALL) {
+    const pct = (shortfall * 100).toFixed(1);
+    throw new AppError(
+      "UnavailableOnChain",
+      `the best Uniswap v3 route returns ${pct}% less value than it takes at the 30-minute average price, more than the ${MAX_TWAP_SHORTFALL * 100}% allowed without the Trading API. The pools may be thin or pushed off price; try a smaller amount, or set a Trading API key for wider routing.`,
+      { shortfallPct: Number(pct) },
+    );
+  }
+}
+
+/**
+ * A quote for a swap request, with the resolved tokens and the slippage actually used. It comes
+ * from the Trading API when the owner has set a key and the API serves the chain, and from the
+ * direct route (Uniswap v3 pools, quoted onchain) otherwise.
+ */
 export async function quoteSwap(app: App, req: SwapRequest) {
   const account = app.wallet.account();
   if (!account) throw new AppError("BadRequest", "no wallet is set up");
   const chain = await app.activeChain();
   const { client, profile } = chain;
-  if (!profile.uniswap.tradingApi)
-    throw new AppError("UnavailableOnChain", `swaps are not available on ${profile.name}`);
   const [tokenIn, tokenOut] = await Promise.all([
     resolveToken(client, profile, req.tokenIn),
     resolveToken(client, profile, req.tokenOut),
@@ -94,8 +148,7 @@ export async function quoteSwap(app: App, req: SwapRequest) {
 
   const policy = app.policy();
   const slippageBps = Math.min(req.slippageBps ?? policy.maxSlippageBps, policy.maxSlippageBps);
-  const api = app.tradingApi();
-  const quote = await api.quote({
+  const input: QuoteInput = {
     type: exactIn ? "EXACT_INPUT" : "EXACT_OUTPUT",
     amount,
     tokenIn: tokenIn.address,
@@ -103,14 +156,22 @@ export async function quoteSwap(app: App, req: SwapRequest) {
     chainId: profile.chainId,
     swapper: account,
     slippageBps,
-  });
+  };
+  const api = profile.uniswap.tradingApi ? app.tradingApi() : null;
+  let quote: SwapQuote;
+  if (api) {
+    quote = await api.quote(input);
+  } else {
+    quote = await quoteDirect(client, profile, input);
+    await refuseOffPrice(client, profile, tokenIn, tokenOut, quote);
+  }
   return { account, ...chain, api, tokenIn, tokenOut, slippageBps, quote };
 }
 
 /**
- * Build a swap as a Pending Action: quote through the Trading API, assemble the approval, permit
- * and swap transactions, decode and check each, simulate them as one bundle, and evaluate the
- * Policy. Nothing is signed here.
+ * Build a swap as a Pending Action: quote it, assemble the approval, permit and swap transactions
+ * (from the Trading API, or built here for the direct route), decode and check each, simulate them
+ * as one bundle, and evaluate the Policy. Nothing is signed here.
  */
 export async function prepareSwap(
   app: App,
@@ -120,18 +181,35 @@ export async function prepareSwap(
   const { account, client, profile, api, tokenIn, tokenOut, quote } = await quoteSwap(app, req);
 
   const steps: TxRequest[] = [];
-  if (tokenIn.address !== "0x0000000000000000000000000000000000000000") {
-    const approval = await api.checkApproval({
-      walletAddress: account,
-      token: tokenIn.address,
-      amount: quote.maximumIn,
-      chainId: profile.chainId,
-    });
-    if (approval.cancel) steps.push(approval.cancel);
-    if (approval.approval) steps.push(approval.approval);
+  let swap: TxRequest;
+  if (quote.source === "tradingApi") {
+    if (!api) throw new AppError("UpstreamError", "the Trading API client is missing");
+    if (tokenIn.address !== "0x0000000000000000000000000000000000000000") {
+      const approval = await api.checkApproval({
+        walletAddress: account,
+        token: tokenIn.address,
+        amount: quote.maximumIn,
+        chainId: profile.chainId,
+      });
+      if (approval.cancel) steps.push(approval.cancel);
+      if (approval.approval) steps.push(approval.approval);
+    }
+    if (quote.permitTransaction) steps.push(quote.permitTransaction);
+    swap = await api.swap({ quote });
+  } else {
+    const nowS = BigInt(Math.floor(Date.now() / 1000));
+    const deadline = nowS + DIRECT_DEADLINE_S;
+    steps.push(
+      ...(await directApprovals(client, profile, {
+        account,
+        token: tokenIn.address,
+        amount: quote.maximumIn,
+        deadline,
+        now: nowS,
+      })),
+    );
+    swap = buildDirectSwap(profile, quote, { account, deadline });
   }
-  if (quote.permitTransaction) steps.push(quote.permitTransaction);
-  const swap = await api.swap({ quote });
   if (
     swap.to !== profile.uniswap.universalRouter.address ||
     swap.from !== account ||
@@ -180,10 +258,14 @@ export async function prepareSwap(
         (routerStep?.kind === "routerExecute"
           ? routerCommandNames(routerStep.commands).join(" → ")
           : null),
+      source: quote.source,
     },
     steps,
     decoded,
-    quote: { requestId: quote.requestId, amountOut: quote.amountOut },
+    quote: {
+      requestId: quote.source === "tradingApi" ? quote.requestId : null,
+      amountOut: quote.amountOut,
+    },
     sim,
     createdAt: now,
     expiresAt,

@@ -310,6 +310,7 @@ describe("Property 1: no Secret egress", () => {
         priceImpactPct: null,
         gasFeeUsd: null,
         route: null,
+        source: "tradingApi",
       },
       steps: [{ to: account, from: account, data: "0x", value: 0n, chainId: 1 }],
       decoded: [],

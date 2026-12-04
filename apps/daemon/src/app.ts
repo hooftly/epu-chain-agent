@@ -139,10 +139,10 @@ export class App {
   }
 
   /** The Trading API client, built from the vault's key and reused while the key is unchanged. */
-  tradingApi(): TradingApi {
+  /** The Trading API client when the owner has set a key; without one, swaps use the direct route. */
+  tradingApi(): TradingApi | null {
     const key = this.wallet.vault().get("uniswap.tradingApiKey");
-    if (!key)
-      throw new AppError("BadRequest", "set the uniswap.tradingApiKey secret to get quotes");
+    if (!key) return null;
     if (this.#trading?.key !== key) this.#trading = { key, api: new TradingApi({ apiKey: key }) };
     return this.#trading.api;
   }
