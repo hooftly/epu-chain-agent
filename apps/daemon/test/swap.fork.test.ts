@@ -162,6 +162,49 @@ describe.skipIf(!upstream || !apiKey || !anvil)(
       expect(h.app.store.spentSince(0)).toBeGreaterThan(0);
     });
 
+    test("an action prepared for one keystore is never signed by another", async () => {
+      const prepared = await prepareSwap(
+        h.app,
+        { tokenIn: "ETH", tokenOut: "USDC", amount: "0.01", side: "exactIn" },
+        null,
+      );
+      const waiting = submitPrepared(h.app, prepared, "agent");
+      expect(waiting.status).toBe("awaiting_approval");
+      // While it waits, the owner adds a second fork-only keystore and switches to it.
+      const call = async (method: string, path: string, token: string | null, body: unknown) =>
+        h.fetch(`http://127.0.0.1:4870${path}`, {
+          method,
+          headers: {
+            host: "127.0.0.1:4870",
+            "content-type": "application/json",
+            ...(token ? { authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+      const login = await call("POST", "/api/owner/login", null, { password: PASSWORD });
+      const { ownerToken } = (await login.json()) as { ownerToken: string };
+      const keystore = { mode: "create", name: "second", password: PASSWORD, forkOnly: true };
+      expect((await call("POST", "/api/owner/keystores", ownerToken, keystore)).status).toBe(201);
+      const switchTo = (name: string) =>
+        call("POST", "/api/owner/keystores/active", ownerToken, {
+          name,
+          currentPassword: PASSWORD,
+          newPassword: PASSWORD,
+        });
+      expect((await switchTo("second")).status).toBe(200);
+      expect(h.app.wallet.account()).not.toBe(account);
+
+      const { done } = await approve(h.app, waiting.id, PASSWORD, "ui");
+      const final = await done;
+      expect(final.status).toBe("refused_by_policy");
+      expect(final.txHashes).toEqual([]);
+      const refusal = h.app.store
+        .listActivity({ types: ["action.refused"] })
+        .find((e) => e.actionId === waiting.id);
+      expect(String(refusal?.detail.reason)).toContain("not the account this action is for");
+      expect((await switchTo("fork")).status).toBe(200);
+    }, 120_000);
+
     test("a mainnet profile never pairs with this fork-only key", async () => {
       await expect(
         h.app.wallet.signTransaction(h.app.profile("mainnet"), {
