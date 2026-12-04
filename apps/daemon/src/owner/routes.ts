@@ -7,10 +7,13 @@ import {
 } from "@epu-chain/chain";
 import { isTightening, samePolicy } from "@epu-chain/policy";
 import { ActivityType, type Address, AppError, Hex, Policy } from "@epu-chain/shared";
+import { v4Positions } from "@epu-chain/uniswap";
+import { maxUint256 } from "viem";
 import { z } from "zod";
 import { type App, sourceOf } from "../app.ts";
 import { json, type Route, readJson } from "../http.ts";
-import { portfolio } from "../mcp/views.ts";
+import { positionsView, savedV4Ids, setV4Ids } from "../mcp/positions.ts";
+import { portfolio, requireAccount } from "../mcp/views.ts";
 
 const Password = z.string().min(1);
 const KeystoreName = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
@@ -344,6 +347,58 @@ export function ownerRoutes(app: App): Route[] {
           // An RPC failure says what went wrong, with Secrets removed, rather than "internal error".
           throw new AppError("UpstreamError", `could not read the portfolio: ${app.errorText(e)}`);
         }
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/owner/positions",
+      auth: "owner",
+      handler: async ({ url }) => {
+        try {
+          return json(await positionsView(app, url.searchParams.get("chain") ?? undefined));
+        } catch (e) {
+          if (e instanceof AppError) throw e;
+          throw new AppError("UpstreamError", `could not read positions: ${app.errorText(e)}`);
+        }
+      },
+    },
+    {
+      method: "PUT",
+      path: "/api/owner/positions/v4",
+      auth: "owner",
+      // Replace the v4 position IDs listed for the account on the active chain (Req 24.1). An ID
+      // is accepted only while the account owns it.
+      handler: async ({ req }) => {
+        const { ids } = await readJson(
+          req,
+          z.object({
+            ids: z
+              .array(
+                z
+                  .string()
+                  .regex(/^\d{1,78}$/)
+                  .refine((x) => BigInt(x) <= maxUint256, "a position ID is a uint256"),
+              )
+              .max(100),
+          }),
+        );
+        const { client, profile } = await app.activeChain();
+        const account = requireAccount(app);
+        const wanted = [...new Set(ids)].map(BigInt);
+        const added = wanted.filter(
+          (id) => !savedV4Ids(app, profile.id, account).some((x) => x === id),
+        );
+        if (added.length) {
+          const { notOwned } = await v4Positions(client, profile, account, added);
+          if (notOwned.length) {
+            throw new AppError(
+              "BadRequest",
+              `this account does not own v4 position ${notOwned.map(String).join(", ")}`,
+            );
+          }
+        }
+        setV4Ids(app, profile.id, account, wanted);
+        return json({ ids: wanted.map(String) });
       },
     },
     {
