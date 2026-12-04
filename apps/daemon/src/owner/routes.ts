@@ -319,6 +319,16 @@ export function ownerRoutes(app: App): Route[] {
             explorer: p.explorer,
             nativeSymbol: p.nativeSymbol,
             router: p.uniswap.universalRouter,
+            // The contracts Settings lets the owner allow or remove (Req 24.9).
+            contracts: [
+              { name: "Uniswap Universal Router", address: p.uniswap.universalRouter.address },
+              { name: "Permit2", address: p.uniswap.permit2 },
+              { name: `W${p.nativeSymbol}`, address: p.wrappedNative },
+              { name: "Uniswap v3 position manager", address: p.uniswap.v3PositionManager },
+              ...(p.uniswap.v4PositionManager
+                ? [{ name: "Uniswap v4 PositionManager", address: p.uniswap.v4PositionManager }]
+                : []),
+            ],
             active: p.id === activeId,
             rpcSet: vault?.has(p.rpcSecret as never) ?? false,
           })),

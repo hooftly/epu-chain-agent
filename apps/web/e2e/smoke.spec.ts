@@ -443,3 +443,81 @@ test("the Portfolio page lists a liquidity position with its range", async ({ pa
   await section.getByRole("button", { name: "Add" }).click();
   await expect(section.getByText("this account does not own v4 position 1")).toBeVisible();
 });
+
+test("a liquidity position opened from the chat is approved on its card and listed", async ({
+  page,
+}) => {
+  const shot = (name: string) =>
+    shots ? page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }) : undefined;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "New conversation" }).click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Claude subscription" })
+    .getByRole("button", { name: "Start" })
+    .click();
+  const composer = page.getByPlaceholder("Message the agent");
+  await composer.fill("Provide 0.5 WETH and USDC liquidity");
+  await composer.press("Enter");
+
+  const card = page.locator("main section.approval").first();
+  await expect(card.getByText("Awaiting your approval")).toBeVisible({ timeout: 60_000 });
+  await expect(card.locator(".approval-title")).toContainText("OpenWETH/USDC 0.05%v3 position");
+  await expect(card.getByText("Within your policy")).toBeVisible();
+  await expect(card.getByText("this account only, which receives the position NFT")).toBeVisible();
+  await expect(card.getByText("Not counted: the liquidity stays yours.")).toBeVisible();
+  await expect(card.getByRole("img", { name: /^Range .* USDC per WETH; now / })).toBeVisible();
+  await expect(
+    card.getByText(/^Open a v3 position through the Uniswap v3 position manager \(0x/),
+  ).toBeVisible();
+  await shot("15-liquidity-card");
+  await card.getByRole("button", { name: "Approve" }).click();
+  await card.getByLabel("Wallet password").fill(PASSWORD);
+  await card.getByRole("button", { name: "Sign and send" }).click();
+  await expect(card.getByText("Confirmed", { exact: true })).toBeVisible({ timeout: 90_000 });
+
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Portfolio", exact: true })
+    .click();
+  const listed = page.getByRole("region", { name: "Liquidity positions" }).locator("li.position");
+  // The position the earlier test minted, and this one.
+  await expect(listed).toHaveCount(2, { timeout: 30_000 });
+  await shot("16-two-positions");
+});
+
+test("removing an allowed contract saves at once; allowing it again asks for the password", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: /Settings/ })
+    .click();
+  await page.getByRole("tab", { name: "Policy" }).click();
+  const fork = page.getByRole("group", { name: /Ethereum \(local fork\)/ });
+  const v4 = fork.getByRole("checkbox", { name: /Uniswap v4 PositionManager/ });
+  await expect(v4).toBeChecked();
+  await expect(fork.getByRole("checkbox", { name: /Uniswap v3 position manager/ })).toBeChecked();
+
+  await v4.uncheck();
+  await page.getByRole("button", { name: "Save policy" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+  await v4.check();
+  await page.getByRole("button", { name: "Save policy" }).click();
+  await expect(
+    page.getByText("This loosens your policy. Confirm with your password."),
+  ).toBeVisible();
+  if (shots) await page.screenshot({ path: `${shots}/17-allowed-contracts.png`, fullPage: true });
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(v4).toBeChecked();
+});
