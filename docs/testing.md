@@ -75,8 +75,8 @@ With the desktop app added, on 2026-12-04 and with none set: 255 pass, 38 skippe
 
 With swaps without a Trading API key added, on 2026-12-04:
 
-- with none set: 287 pass, 49 skipped, 0 fail;
-- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 322 pass, 3 skipped (the local-model tests, `EPU_INKLING_URL` not set), 0 fail;
+- with none set: 288 pass, 49 skipped, 0 fail;
+- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 323 pass, 3 skipped (the local-model tests, `EPU_INKLING_URL` not set), 0 fail;
 - the browser tests pass on a fork (2 of 2).
 
 CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.

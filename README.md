@@ -201,9 +201,9 @@ The line ranges below are for this commit.
 **Direct route, without a key** ([`packages/uniswap/src/direct.ts`](packages/uniswap/src/direct.ts))
 
 - [L136–L152](packages/uniswap/src/direct.ts#L136-L152): candidate paths. Every v3 pool for the pair with liquidity, and the two deepest pools of each leg through WETH.
-- [L222–L317](packages/uniswap/src/direct.ts#L222-L317): `quoteDirect`. QuoterV2 quotes every path in one Multicall3 call at one block, and the best route that fills completely is kept ([L177–L188](packages/uniswap/src/direct.ts#L177-L188)). An RPC failure is reported as one ([L193–L205](packages/uniswap/src/direct.ts#L193-L205)), not as a route that cannot fill.
-- [L328–L379](packages/uniswap/src/direct.ts#L328-L379): `directApprovals`. It reads both allowances and returns only the approvals the swap needs: a reset for USDT-like tokens, Permit2, and a Permit2 allowance for exactly the amount.
-- [L381–L429](packages/uniswap/src/direct.ts#L381-L429): `buildDirectSwap`. One `execute` for ERC-20 or ETH in or out, exact in or out. The router wraps and unwraps, refunds unused ETH, and returns any WETH an exact-input swap leaves behind. v3 inputs carry Universal Router 2.1's per-hop price field, empty ([L61–L67](packages/uniswap/src/direct.ts#L61-L67)).
+- [L222–L319](packages/uniswap/src/direct.ts#L222-L319): `quoteDirect`. QuoterV2 quotes every path in one Multicall3 call at one block, and the best route that fills completely is kept ([L177–L188](packages/uniswap/src/direct.ts#L177-L188)). An RPC failure is reported as one ([L193–L205](packages/uniswap/src/direct.ts#L193-L205)), not as a route that cannot fill.
+- [L330–L381](packages/uniswap/src/direct.ts#L330-L381): `directApprovals`. It reads both allowances and returns only the approvals the swap needs: a reset for USDT-like tokens, Permit2, and a Permit2 allowance for exactly the amount.
+- [L383–L431](packages/uniswap/src/direct.ts#L383-L431): `buildDirectSwap`. One `execute` for ERC-20 or ETH in or out, exact in or out. The router wraps and unwraps, refunds unused ETH, and returns any WETH an exact-input swap leaves behind. v3 inputs carry Universal Router 2.1's per-hop price field, empty ([L61–L67](packages/uniswap/src/direct.ts#L61-L67)).
 
 **Calldata decoder** ([`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts))
 
