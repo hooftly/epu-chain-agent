@@ -23,7 +23,20 @@ export type Intent =
   | { kind: "wrap" | "unwrap"; amount: bigint }
   | { kind: "send"; token: Address; recipient: Address; amount: bigint }
   | { kind: "call"; target: Address; value: bigint }
-  | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" };
+  | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" }
+  | {
+      kind: "liquidity";
+      op: "open" | "add" | "remove" | "collect";
+      version: "v3" | "v4";
+      manager: Address;
+      tokenId: bigint | null;
+      /** The pool's tokens; on v4 the native asset is the zero address. */
+      token0: Address;
+      token1: Address;
+      /** The most of each token the action may take; zero for remove and collect. */
+      amount0Max: bigint;
+      amount1Max: bigint;
+    };
 
 export interface PolicyInput {
   policy: Policy;
@@ -43,6 +56,11 @@ export interface PolicyInput {
    */
   outflowUsdTwap: number | null;
   spentLast24hUsd: number;
+  /**
+   * The current owner of the position a liquidity action changes, read onchain. Anyone may add to
+   * a v3 position, so an add to a position the account does not own would pay someone else.
+   */
+  positionOwner?: Address | null;
 }
 
 export interface PolicyResult {
@@ -94,10 +112,25 @@ export function intentOf(a: PendingAction): Intent {
         spender: a.summary.spender,
         via: a.summary.via,
       };
+    case "liquidity":
+      return {
+        kind: "liquidity",
+        op: a.summary.op,
+        version: a.summary.version,
+        manager: a.summary.manager,
+        tokenId: a.summary.tokenId,
+        token0: a.summary.token0,
+        token1: a.summary.token1,
+        amount0Max: a.summary.amount0Max,
+        amount1Max: a.summary.amount1Max,
+      };
   }
 }
 
-/** Whether a kind's outflow counts toward the per-transaction and daily caps (Req 23.9). */
+/**
+ * Whether a kind's outflow counts toward the per-transaction and daily caps (Req 23.9). Liquidity
+ * stays the account's, so opening, adding to, removing and collecting count nothing (Req 24.8).
+ */
 export function countsTowardCaps(kind: Intent["kind"]): boolean {
   return kind === "swap" || kind === "send" || kind === "call";
 }
@@ -268,6 +301,80 @@ function checkRevoke(
   return new Map();
 }
 
+/**
+ * A liquidity action (Req 24.5–24.11): approvals of its own tokens to the spender its version uses,
+ * then one call to the profile's position manager for its version, which pays only the account.
+ * Positions in pools with hooks are never changed. Opening and adding may take at most the
+ * action's maximums; removing and collecting take nothing.
+ */
+function checkLiquidity(
+  i: PolicyInput,
+  intent: Extract<Intent, { kind: "liquidity" }>,
+  found: Set<Violation>,
+): Outflows {
+  const { policy, profile, account } = i;
+  const permit2 = profile.uniswap.permit2;
+  const contracts = policy.allowedContracts[profile.id];
+  const manager =
+    intent.version === "v3" ? profile.uniswap.v3PositionManager : profile.uniswap.v4PositionManager;
+  if (!manager || !eq(intent.manager, manager)) found.add("contractNotAllowed");
+  if (!includes(contracts, intent.manager)) found.add("contractNotAllowed");
+  const adds = intent.op === "open" || intent.op === "add";
+  const paid = [intent.token0, intent.token1].filter((t) => !eq(t, NATIVE_TOKEN));
+  // v3 takes tokens with an ERC-20 allowance; v4 through Permit2.
+  const erc20Spender = intent.version === "v3" ? intent.manager : permit2;
+
+  let calls = 0;
+  for (const { to, decoded: d } of i.action.steps) {
+    switch (d.kind) {
+      case "erc20Approve":
+        if (!eq(to, d.token) || !includes(paid, d.token)) found.add("contractNotAllowed");
+        if (!adds || !eq(d.spender, erc20Spender)) found.add("unexpectedSpender");
+        break;
+      case "permit2Approve":
+        if (intent.version !== "v4" || !eq(to, permit2) || !includes(contracts, permit2))
+          found.add("contractNotAllowed");
+        if (!adds || !includes(paid, d.token) || !eq(d.spender, intent.manager))
+          found.add("unexpectedSpender");
+        break;
+      case "liquidity": {
+        calls++;
+        const sameToken = (a: Address | null, b: Address) => a === null || eq(a, b);
+        if (
+          !eq(to, intent.manager) ||
+          !eq(d.manager, intent.manager) ||
+          d.version !== intent.version ||
+          d.op !== intent.op ||
+          (intent.op === "open" ? d.tokenId !== null : d.tokenId !== intent.tokenId) ||
+          !sameToken(d.token0, intent.token0) ||
+          !sameToken(d.token1, intent.token1) ||
+          (d.hooks !== null && BigInt(d.hooks) !== 0n)
+        ) {
+          found.add("contractNotAllowed");
+        }
+        if (d.recipients.some((r) => !eq(r, account))) found.add("unexpectedRecipient");
+        break;
+      }
+      default:
+        found.add("contractNotAllowed");
+    }
+  }
+  if (calls !== 1) found.add("contractNotAllowed");
+  if (intent.tokenId !== null && !(i.positionOwner && eq(i.positionOwner, account))) {
+    found.add("unexpectedRecipient");
+  }
+  const tokens = policy.allowedTokens[profile.id];
+  if (!includes(tokens, intent.token0) || !includes(tokens, intent.token1)) {
+    found.add("tokenNotAllowed");
+  }
+  return adds
+    ? new Map([
+        [intent.token0.toLowerCase(), intent.amount0Max],
+        [intent.token1.toLowerCase(), intent.amount1Max],
+      ])
+    : new Map();
+}
+
 /** Check an action against the Policy. Pure; returns every violation, in a fixed order. */
 export function evaluate(i: PolicyInput): PolicyResult {
   const { policy, profile, action, sim } = i;
@@ -293,6 +400,9 @@ export function evaluate(i: PolicyInput): PolicyResult {
       break;
     case "revoke":
       outflows = checkRevoke(i, intent, found);
+      break;
+    case "liquidity":
+      outflows = checkLiquidity(i, intent, found);
       break;
   }
 

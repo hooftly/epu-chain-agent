@@ -188,6 +188,8 @@ export const LiquiditySummary = z.object({
   tickSpacing: z.number().int().positive(),
   tickLower: z.number().int(),
   tickUpper: z.number().int(),
+  /** The pool's tick when the action was prepared. */
+  tick: z.number().int(),
   /** Prices of `base` in `quote` at the range's ends and now, for display. */
   base: z.string(),
   quote: z.string(),
@@ -253,6 +255,7 @@ export const PendingAction = z.discriminatedUnion("kind", [
   ActionBase.extend({ kind: z.literal("send"), summary: SendSummary }),
   ActionBase.extend({ kind: z.literal("call"), summary: CallSummary }),
   ActionBase.extend({ kind: z.literal("revoke"), summary: RevokeSummary }),
+  ActionBase.extend({ kind: z.literal("liquidity"), summary: LiquiditySummary }),
 ]);
 export type PendingAction = z.output<typeof PendingAction>;
 export type ActionKind = PendingAction["kind"];

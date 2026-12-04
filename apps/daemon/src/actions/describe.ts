@@ -29,5 +29,21 @@ export function actionTitle(a: PendingAction): string {
       const s = a.summary;
       return `revoke ${s.symbol} allowance of ${s.spenderName ?? short(s.spender)}${s.via === "permit2" ? " (Permit2)" : ""}`;
     }
+    case "liquidity": {
+      const s = a.summary;
+      const pool = `${s.symbol0}/${s.symbol1} ${s.fee / 10_000}%`;
+      const id = s.tokenId === null ? "" : ` #${s.tokenId}`;
+      const amounts = `${formatUnits(s.amount0, s.decimals0)} ${s.symbol0} + ${formatUnits(s.amount1, s.decimals1)} ${s.symbol1}`;
+      switch (s.op) {
+        case "open":
+          return `open ${s.version} ${pool} position with ${amounts}`;
+        case "add":
+          return `add ${amounts} to ${s.version} position${id}`;
+        case "remove":
+          return `remove ${s.percent ?? 100}% of ${s.version} position${id}`;
+        case "collect":
+          return `collect fees of ${s.version} position${id}`;
+      }
+    }
   }
 }
