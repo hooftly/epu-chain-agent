@@ -196,7 +196,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 1. THE Daemon SHALL provide a portfolio Tool. It SHALL return the active account's native and ERC-20 balances on a chain, with USD values and a total.
 2. Every valuation SHALL state its price source and block number.
 3. THE Daemon SHALL provide a swap quote Tool that uses the Uniswap Trading API with the user's API key.
-4. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE swap quote Tool SHALL quote onchain against the Uniswap v3 and v4 pools listed in the Chain Profile.
+4. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE swap quote Tool SHALL quote onchain through the Chain Profile's Uniswap v3 quoter. It SHALL consider every v3 pool for the pair and routes through the wrapped native token. Uniswap v4 pools are deferred.
 5. THE Daemon SHALL provide token lookup by symbol or address, and pool lookup for a token pair.
 6. THE Daemon SHALL provide price history for a token pair over a selectable window.
 7. *(Should)* THE Daemon SHALL list the account's Uniswap v3 liquidity positions with their in-range status and value. Uniswap v4 positions are deferred, because the v4 position manager cannot list an owner's positions onchain.
@@ -206,7 +206,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 
 **User Story:** As a user, I want the agent to prepare trades for me, so that I only have to check and approve them.
 
-*Priority: Must (swap), Should (wrap and unwrap ETH), Stretch (add and remove liquidity)*
+*Priority: Must (swap), Should (wrap and unwrap ETH; swaps without a Trading API key, requested 2026-12-04), Stretch (add and remove liquidity)*
 
 #### Acceptance Criteria
 
@@ -220,6 +220,9 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 4. A Pending Action SHALL expire after a set time, and SHALL NOT be signed after it expires.
 5. Prepare Tools SHALL NOT sign or broadcast.
 6. A Pending Action SHALL settle entirely onchain in the transactions it contains. Prepare Tools SHALL NOT create off-chain orders, such as signed intents that a third party fills later.
+7. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE prepare-swap Tool SHALL build the swap itself from the onchain quote (10.4). It SHALL use only the Universal Router commands and approvals the decoder already accepts, and the swap SHALL pass the same simulation and Policy checks as one from the Trading API.
+8. IF an onchain quote returns more than 5% less value than it takes, valued at the 30-minute TWAP, THEN THE Daemon SHALL refuse to quote or prepare it, because the pool may be thin or pushed off price.
+9. Every quote and Pending Action SHALL say whether its route came from the Trading API or from the Daemon's own onchain quote.
 
 ### Requirement 12: Approval and signing
 
