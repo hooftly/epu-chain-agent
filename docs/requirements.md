@@ -200,14 +200,14 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 4. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE swap quote Tool SHALL quote onchain through the Chain Profile's Uniswap v3 quoter. It SHALL consider every v3 pool for the pair and routes through the wrapped native token. Uniswap v4 pools are deferred.
 5. THE Daemon SHALL provide token lookup by symbol or address, and pool lookup for a token pair.
 6. THE Daemon SHALL provide price history for a token pair over a selectable window.
-7. *(Should)* THE Daemon SHALL list the account's Uniswap v3 liquidity positions with their in-range status and value. Uniswap v4 positions are deferred, because the v4 position manager cannot list an owner's positions onchain.
+7. *(Should)* THE Daemon SHALL list the account's Uniswap v3 and v4 liquidity positions with their range, in-range status, amounts, fees and value, as Requirement 24 describes.
 8. Read Tools SHALL NOT change chain state or Daemon state.
 
 ### Requirement 11: Prepare Tools
 
 **User Story:** As a user, I want the agent to prepare trades for me, so that I only have to check and approve them.
 
-*Priority: Must (swap), Should (wrap and unwrap ETH; swaps without a Trading API key, requested 2026-12-04), Stretch (add and remove liquidity)*
+*Priority: Must (swap), Should (wrap and unwrap ETH; swaps without a Trading API key, requested 2026-12-04), liquidity actions are in Requirement 24*
 
 #### Acceptance Criteria
 
@@ -217,7 +217,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
    - simulate them;
    - store a Pending Action;
    - return its identifier with a plain summary: amounts, minimum received, price impact, fees and balance changes.
-3. A swap, wrap or unwrap SHALL pay its output only to the active account. Only a send or a contract call (Requirement 23) may move funds to another address.
+3. A swap, wrap, unwrap or liquidity action SHALL pay its output only to the active account. Only a send or a contract call (Requirement 23) may move funds to another address.
 4. A Pending Action SHALL expire after a set time, and SHALL NOT be signed after it expires.
 5. Prepare Tools SHALL NOT sign or broadcast.
 6. A Pending Action SHALL settle entirely onchain in the transactions it contains. Prepare Tools SHALL NOT create off-chain orders, such as signed intents that a third party fills later.
@@ -410,3 +410,27 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 8. A revoke SHALL only set an allowance to zero. A wrap or unwrap SHALL only convert between the native asset and the wrapped native token. Autopilot MAY approve either within the Policy.
 9. Sends and contract calls SHALL count their outflow, valued at the 30-minute TWAP, toward the per-transaction and daily caps. Wraps, unwraps and revokes SHALL count nothing.
 
+### Requirement 24: Liquidity positions
+
+**User Story:** As a user, I want the agent to show and manage my Uniswap liquidity positions, so that I can provide liquidity by asking, under the same checks as a swap.
+
+*Priority: Should (requested 2026-12-04)*
+
+#### Acceptance Criteria
+
+1. THE Daemon SHALL list the account's Uniswap v3 positions, enumerated through the v3 position manager. Because the v4 position manager cannot list an owner's positions, THE Daemon SHALL list the v4 positions it minted for the account, the v4 position IDs the owner saved, and any v4 position ID an agent names.
+2. Each listed position SHALL show its pair, fee tier, price range, whether the current price is inside the range, its token amounts, its uncollected fees, and its USD value with the price source and block. Closed positions, with no liquidity and no fees, SHALL be counted but not listed.
+3. Pool lookup SHALL include v4 pools without hooks at the standard fee tiers. On v4, the native asset and the wrapped native token are different pools.
+4. THE Portfolio page SHALL list the positions and include their value in the total. A `position_range` chart SHALL show the pair's price history with the position's range marked.
+5. THE Daemon SHALL provide Prepare Tools, on v3 pools and on v4 pools without hooks, to:
+   - open a position, with the range given as minimum and maximum prices, as a percentage either side of the current price, or as the full range;
+   - add to a position;
+   - remove part or all of a position, collecting its fees; removing all of it closes it;
+   - collect a position's fees.
+   THE Daemon SHALL build these transactions itself. On v3, the native asset is used as the wrapped native token.
+6. A liquidity action SHALL pay the position NFT, every withdrawal and every fee claim only to the active account. THE Policy SHALL refuse any other recipient, even with the owner's approval.
+7. Minimum amounts SHALL follow the Policy's maximum slippage. THE Daemon SHALL refuse to open or add to a position while the pool's price is more than 2% from the 30-minute TWAP of the pair's deepest v3 pool, or when the pair has no v3 pool to check against.
+8. Opening, adding to, removing and collecting from positions SHALL NOT count toward the per-transaction and daily caps. Autopilot MAY approve them within the rest of the Policy.
+9. THE position managers SHALL be allowed contracts. Settings SHALL let the owner allow or remove each of the Chain Profile's Uniswap contracts; allowing one is a Loosening Change.
+10. *(Should)* THE Daemon SHALL provide a Prepare Tool that rebalances a position: remove it, swap to the ratio the new range needs, and open the new range, shown and approved as one action. Nothing SHALL rebalance on its own.
+11. v2 pools and v4 pools with hooks SHALL NOT be used for liquidity actions. A v4 position in a pool with hooks SHALL be listed but not changed.
