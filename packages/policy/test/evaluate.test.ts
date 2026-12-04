@@ -27,7 +27,11 @@ describe("evaluate", () => {
    * Each mutation makes exactly one condition true on an otherwise valid scenario. Together with
    * the test above, this shows each violation fires exactly when its condition holds.
    */
-  const mutations: Record<Violation, fc.Arbitrary<(s: Scenario) => Scenario | null>> = {
+  /** Every violation a swap can have; the recipient and call violations belong to other kinds. */
+  const mutations: Record<
+    Exclude<Violation, "unexpectedRecipient" | "recipientNotSaved" | "ownerApprovalOnly">,
+    fc.Arbitrary<(s: Scenario) => Scenario | null>
+  > = {
     chainNotAllowed: fc.constant((s) => ({ ...s, policy: { ...s.policy, allowedChains: [] } })),
     contractNotAllowed: strangerArb.map((to) => (s) => ({
       ...s,
@@ -86,8 +90,8 @@ describe("evaluate", () => {
   };
 
   for (const [violation, mutation] of Object.entries(mutations) as [
-    Violation,
-    (typeof mutations)[Violation],
+    keyof typeof mutations,
+    (typeof mutations)[keyof typeof mutations],
   ][]) {
     test(`${violation} fires alone when only its condition holds`, () => {
       fc.assert(
