@@ -429,7 +429,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
    - collect a position's fees.
    THE Daemon SHALL build these transactions itself. On v3, the native asset is used as the wrapped native token.
 6. A liquidity action SHALL pay the position NFT, every withdrawal and every fee claim only to the active account. THE Policy SHALL refuse any other recipient, even with the owner's approval.
-7. Minimum amounts SHALL follow the Policy's maximum slippage. THE Daemon SHALL refuse to open or add to a position while the pool's price is more than 2% from the 30-minute TWAP of the pair's deepest v3 pool, or when the pair has no v3 pool to check against.
+7. Minimum amounts SHALL follow the Policy's maximum slippage. Before opening or adding to a position, THE Daemon SHALL quote the pair both ways for the deposit's value, from the source a swap would use, and SHALL refuse the deposit when the pool's price is further from the middle of those quotes than the pool's fee plus the Policy's maximum slippage, or when the pair cannot be quoted.
 8. Opening, adding to, removing and collecting from positions SHALL NOT count toward the per-transaction and daily caps. Autopilot MAY approve them within the rest of the Policy.
 9. THE position managers SHALL be allowed contracts. Settings SHALL let the owner allow or remove each of the Chain Profile's Uniswap contracts; allowing one is a Loosening Change.
 10. *(Should)* THE Daemon SHALL provide a Prepare Tool that rebalances a position: remove it, swap to the ratio the new range needs, and open the new range, shown and approved as one action. Nothing SHALL rebalance on its own.

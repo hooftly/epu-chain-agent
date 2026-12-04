@@ -11,7 +11,7 @@ import {
 import {
   amountsForLiquidity,
   decodeStep,
-  deepest,
+  deepestByReserves,
   directApprovals,
   findV3Pools,
   findV4Pools,
@@ -29,7 +29,6 @@ import {
   sqrtRatioAtTick,
   TICK_SPACINGS,
   tickBounds,
-  twapPrice,
   v3Approvals,
   v3IncreaseData,
   v3MintData,
@@ -42,12 +41,17 @@ import {
 } from "@epu-chain/uniswap";
 import { formatUnits, type Hex, type PublicClient, parseAbi, zeroAddress } from "viem";
 import type { App } from "../app.ts";
-import { rangePrices, token } from "../mcp/positions.ts";
-import { ACTION_TTL_MS, finishAction, newActionId, OWNER_OF_ABI, parseAmount } from "./prepare.ts";
+import { quoteIsToken0, rangePrices, token } from "../mcp/positions.ts";
+import {
+  ACTION_TTL_MS,
+  finishAction,
+  marketQuote,
+  newActionId,
+  OWNER_OF_ABI,
+  parseAmount,
+} from "./prepare.ts";
 import { resolveToken } from "./tokens.ts";
 
-/** Opening or adding is refused while the pool is further than this from the v3 TWAP (Req 24.7). */
-export const MAX_TWAP_DEVIATION_PCT = 2;
 /** Position manager deadline, as for a direct swap. */
 const DEADLINE_S = 30n * 60n;
 
@@ -55,6 +59,10 @@ const SLOT0_ABI = parseAbi([
   "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16, uint16, uint16, uint8, bool)",
 ]);
 const BALANCE_ABI = parseAbi(["function balanceOf(address) view returns (uint256)"]);
+const POOL_LIQUIDITY_ABI = parseAbi(["function liquidity() view returns (uint128)"]);
+const STATE_VIEW_LIQUIDITY_ABI = parseAbi([
+  "function getLiquidity(bytes32 poolId) view returns (uint128)",
+]);
 
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -67,6 +75,8 @@ interface PoolState {
   decimals1: number;
   sqrtPriceX96: bigint;
   tick: number;
+  /** The pool's liquidity at the current price. */
+  liquidity: bigint;
 }
 
 /** A range: prices of tokenA in tokenB, a percentage either side of the current price, or full. */
@@ -113,7 +123,8 @@ async function openPool(
     const [ta, tb] = [poolToken(profile, a.address), poolToken(profile, b.address)];
     if (eq(ta, tb)) throw new AppError("BadRequest", "a pool needs two different tokens");
     const pools = await findV3Pools(client, profile, ta, tb);
-    const pool = fee === null ? deepest(pools) : pools.find((p) => p.fee === fee);
+    const pool =
+      fee === null ? await deepestByReserves(client, pools) : pools.find((p) => p.fee === fee);
     if (!pool) throw new AppError("BadRequest", `no v3 ${a.symbol}/${b.symbol} pool${tier}`);
     const [sqrtPriceX96, tick] = await client.readContract({
       address: pool.address,
@@ -137,6 +148,7 @@ async function openPool(
       decimals1: pool.decimals1,
       sqrtPriceX96,
       tick,
+      liquidity: pool.liquidity,
     };
   }
   const manager = profile.uniswap.v4PositionManager;
@@ -163,6 +175,7 @@ async function openPool(
     decimals1: pool.decimals1,
     sqrtPriceX96: pool.sqrtPriceX96,
     tick: pool.tick,
+    liquidity: pool.liquidity,
   };
 }
 
@@ -208,34 +221,112 @@ export function rangeTicks(
   return { tickLower, tickUpper };
 }
 
+/** The market price a deposit's pool was checked against, in token1 per token0. */
+export interface MarketCheck {
+  /** The market price: the middle of the best prices to sell and to buy token0. */
+  mid: number;
+  /** The band the pool's price must be in: the market price less and plus the tolerance. */
+  low: number;
+  high: number;
+  /** The pool's price. */
+  price: number;
+  source: "tradingApi" | "direct";
+}
+
 /**
- * How far the pool's price is from the 30-minute TWAP of the pair's deepest v3 pool, in percent.
- * Refuses when it is more than 2%, or when there is no v3 pool or TWAP to check against (Req 24.7).
+ * Check a deposit's pool against the market (Req 24.7). The market is quoted both ways for the
+ * deposit's whole value, from the source a swap would use, and its price is the middle of the best
+ * price selling token0 fetches and the best price buying it costs. The pool's price must be within
+ * the pool's fee plus the Policy's slippage limit of it: a pool sits off the market by about its
+ * fee before arbitrage pays, and a deposit may be off by no more than a swap may slip. A pool
+ * further off is stale or pushed, and a deposit there would be traded against at the wrong price.
+ *
+ * The middle, rather than requiring the pool between the two quotes, keeps a thin pool that lags
+ * the market from failing every deposit: it offers a better price one way for a small amount, so
+ * the quotes can cross. A pool pushed off price pulls one quote with it, so the middle moves half
+ * as far as the pool; a push of up to twice the tolerance can pass, and the Autopilot deposit
+ * limit bounds what that can cost. Quoting the whole value means a push must be at least that
+ * large to carry the quote.
  */
-export async function checkTwap(
+export async function checkMarket(
+  app: App,
   client: PublicClient,
   profile: ChainProfile,
+  account: Address,
   pool: PoolState,
-  symbols: [string, string],
-): Promise<number> {
-  const [t0, t1] = [poolToken(profile, pool.key.currency0), poolToken(profile, pool.key.currency1)];
-  const deep = deepest(await findV3Pools(client, profile, t0, t1));
-  const twap = deep && deep.liquidity > 0n ? await twapPrice(client, deep, t0) : null;
-  if (!twap) {
+  expected: { amount0: bigint; amount1: bigint },
+  names: Labels,
+): Promise<MarketCheck> {
+  const [d0, d1] = [pool.decimals0, pool.decimals1];
+  const price = priceFromSqrt(pool.sqrtPriceX96, d0, d1);
+  const e0 = Number(expected.amount0) / 10 ** d0;
+  const e1 = Number(expected.amount1) / 10 ** d1;
+  const raw = (x: number, d: number) => {
+    const v = BigInt(Math.floor(x * 10 ** d));
+    return v > 0n ? v : 1n;
+  };
+  const sell0 = raw(e0 + e1 / price, d0);
+  const sell1 = raw(e1 + e0 * price, d1);
+  const pair = `${names.t0.symbol}/${names.t1.symbol}`;
+  let quotes: Awaited<ReturnType<typeof marketQuote>>[];
+  try {
+    quotes = await Promise.all([
+      marketQuote(app, client, profile, account, pool.key.currency0, pool.key.currency1, sell0),
+      marketQuote(app, client, profile, account, pool.key.currency1, pool.key.currency0, sell1),
+    ]);
+  } catch (e) {
     throw new AppError(
-      "BadRequest",
-      `there is no v3 ${symbols[0]}/${symbols[1]} TWAP to check this pool's price against, so the app will not add liquidity to it`,
+      "UnavailableOnChain",
+      `the app could not quote ${pair} to check this pool's price against the market, so it will not add liquidity now: ${e instanceof Error ? e.message : String(e)}`,
     );
   }
-  const spot = priceFromSqrt(pool.sqrtPriceX96, pool.decimals0, pool.decimals1);
-  const deviation = Math.abs(spot / twap.price - 1) * 100;
-  if (!(deviation <= MAX_TWAP_DEVIATION_PCT)) {
+  const [q01, q10] = quotes as [(typeof quotes)[number], (typeof quotes)[number]];
+  const bid = Number(q01.amountOut) / 10 ** d1 / (Number(sell0) / 10 ** d0);
+  const ask = Number(sell1) / 10 ** d1 / (Number(q10.amountOut) / 10 ** d0);
+  const tolerance = pool.key.fee / 1_000_000 + app.policy().maxSlippageBps / 10_000;
+  const mid = Math.sqrt(bid * ask);
+  const check: MarketCheck = {
+    mid,
+    low: mid * (1 - tolerance),
+    high: mid * (1 + tolerance),
+    price,
+    source: q01.source,
+  };
+  const ok =
+    q01.amountOut > 0n &&
+    q10.amountOut > 0n &&
+    Number.isFinite(check.low) &&
+    Number.isFinite(check.high) &&
+    check.low <= price &&
+    price <= check.high;
+  if (!ok) {
+    const flip = quoteIsToken0(profile, names.t0, names.t1);
+    const [base, quote] = flip
+      ? [names.t1.symbol, names.t0.symbol]
+      : [names.t0.symbol, names.t1.symbol];
+    const shown = orient(check, flip);
+    const by = check.source === "tradingApi" ? "the Trading API" : "the direct route";
+    const off = Math.abs(shown.price / shown.mid - 1) * 100;
     throw new AppError(
       "BadRequest",
-      `the pool's price is ${deviation.toFixed(2)}% from the pair's 30-minute TWAP, more than the ${MAX_TWAP_DEVIATION_PCT}% allowed; it may have been pushed off price, so the app will not add liquidity now`,
+      `this pool's price, ${sig(shown.price)} ${quote} per ${base}, is ${Number.isFinite(off) ? off.toFixed(2) : "?"}% from the market's ${sig(shown.mid)} (quoted by ${by}), more than the ${(tolerance * 100).toFixed(2)}% its fee and the slippage limit allow. The pool is stale or pushed off price, so the app will not add liquidity to it now`,
     );
   }
-  return Number(deviation.toPrecision(4));
+  return check;
+}
+
+/** A market check in the display orientation: quote per base. */
+function orient(m: MarketCheck, flip: boolean): MarketCheck {
+  return flip ? { ...m, mid: 1 / m.mid, low: 1 / m.high, high: 1 / m.low, price: 1 / m.price } : m;
+}
+
+const sig = (x: number) => Number(x.toPrecision(6));
+
+/** A deposit's share of the pool's liquidity at the current price, in percent; null out of range. */
+function poolShare(pool: PoolState, tickLower: number, tickUpper: number, liquidity: bigint) {
+  if (!(tickLower <= pool.tick && pool.tick < tickUpper) || liquidity === 0n) return null;
+  const share = (Number(liquidity) / Number(pool.liquidity + liquidity)) * 100;
+  return Number(share.toPrecision(3));
 }
 
 /** Refuse when the account holds less than `need` of a token. */
@@ -406,11 +497,15 @@ function summaryOf(
     | "priceLower"
     | "priceUpper"
     | "price"
+    | "market"
   >,
+  market: MarketCheck | null = null,
 ): LiquiditySummary {
   const r = rangePrices(profile, t0, t1, { ...s, ...pool });
+  const m = market && orient(market, r.flip);
   return {
     ...s,
+    market: m && { price: sig(m.mid), low: sig(m.low), high: sig(m.high), source: m.source },
     version: pool.version,
     manager: pool.manager,
     token0: pool.key.currency0,
@@ -482,7 +577,7 @@ export async function prepareOpen(
     bps,
     symbols,
   );
-  const twapDeviationPct = await checkTwap(client, profile, pool, symbols);
+  const market = await checkMarket(app, client, profile, account, pool, size.expected, names);
   await requireBalance(
     client,
     profile,
@@ -533,23 +628,29 @@ export async function prepareOpen(
     });
     steps.push(step(profile, account, pool.manager, data, value));
   }
-  const summary = summaryOf(profile, pool, names, {
-    op: "open",
-    tokenId: null,
-    tickLower,
-    tickUpper,
-    liquidity: size.liquidity,
-    amount0: size.expected.amount0,
-    amount1: size.expected.amount1,
-    amount0Max: size.max.amount0,
-    amount1Max: size.max.amount1,
-    amount0Min: size.min.amount0,
-    amount1Min: size.min.amount1,
-    fees0: 0n,
-    fees1: 0n,
-    percent: null,
-    twapDeviationPct,
-  });
+  const summary = summaryOf(
+    profile,
+    pool,
+    names,
+    {
+      op: "open",
+      tokenId: null,
+      tickLower,
+      tickUpper,
+      liquidity: size.liquidity,
+      amount0: size.expected.amount0,
+      amount1: size.expected.amount1,
+      amount0Max: size.max.amount0,
+      amount1Max: size.max.amount1,
+      amount0Min: size.min.amount0,
+      amount1Min: size.min.amount1,
+      fees0: 0n,
+      fees1: 0n,
+      percent: null,
+      poolShare: poolShare(pool, tickLower, tickUpper, size.liquidity),
+    },
+    market,
+  );
   return draftOf(app, sessionId, account, profile, summary, steps);
 }
 
@@ -592,11 +693,29 @@ export async function ownedPosition(app: App, version: "v3" | "v4", id: bigint):
   return p;
 }
 
-function poolOf(profile: ChainProfile, p: Position): PoolState {
+/** The pool a position is in, with its liquidity at the current price. */
+async function positionPool(
+  client: PublicClient,
+  profile: ChainProfile,
+  p: Position,
+): Promise<PoolState> {
   const manager =
     p.version === "v3"
       ? profile.uniswap.v3PositionManager
       : (profile.uniswap.v4PositionManager as Address);
+  const liquidity =
+    p.version === "v3"
+      ? await client.readContract({
+          address: p.pool as Address,
+          abi: POOL_LIQUIDITY_ABI,
+          functionName: "liquidity",
+        })
+      : await client.readContract({
+          address: profile.uniswap.v4StateView as Address,
+          abi: STATE_VIEW_LIQUIDITY_ABI,
+          functionName: "getLiquidity",
+          args: [p.pool as Hex],
+        });
   return {
     version: p.version,
     manager,
@@ -611,6 +730,7 @@ function poolOf(profile: ChainProfile, p: Position): PoolState {
     decimals1: p.decimals1,
     sqrtPriceX96: p.sqrtPriceX96,
     tick: p.tick,
+    liquidity,
   };
 }
 
@@ -623,7 +743,7 @@ export async function prepareAdd(
   const { account, client, profile } = await context(app);
   const id = BigInt(req.positionId);
   const p = await ownedPosition(app, req.version, id);
-  const pool = poolOf(profile, p);
+  const pool = await positionPool(client, profile, p);
   const names = await labels(client, profile, pool);
   const symbols: [string, string] = [names.t0.symbol, names.t1.symbol];
   const t = await resolveToken(client, profile, req.token);
@@ -645,7 +765,7 @@ export async function prepareAdd(
     bps,
     symbols,
   );
-  const twapDeviationPct = await checkTwap(client, profile, pool, symbols);
+  const market = await checkMarket(app, client, profile, account, pool, size.expected, names);
   await requireBalance(
     client,
     profile,
@@ -690,24 +810,30 @@ export async function prepareAdd(
     });
     steps.push(step(profile, account, pool.manager, data, value));
   }
-  const summary = summaryOf(profile, pool, names, {
-    op: "add",
-    tokenId: id,
-    tickLower: p.tickLower,
-    tickUpper: p.tickUpper,
-    liquidity: size.liquidity,
-    amount0: size.expected.amount0,
-    amount1: size.expected.amount1,
-    amount0Max: size.max.amount0,
-    amount1Max: size.max.amount1,
-    amount0Min: size.min.amount0,
-    amount1Min: size.min.amount1,
-    // On v4, adding also collects the position's fees, which CLOSE_CURRENCY pays to the account.
-    fees0: pool.version === "v4" ? p.fees0 : 0n,
-    fees1: pool.version === "v4" ? p.fees1 : 0n,
-    percent: null,
-    twapDeviationPct,
-  });
+  const summary = summaryOf(
+    profile,
+    pool,
+    names,
+    {
+      op: "add",
+      tokenId: id,
+      tickLower: p.tickLower,
+      tickUpper: p.tickUpper,
+      liquidity: size.liquidity,
+      amount0: size.expected.amount0,
+      amount1: size.expected.amount1,
+      amount0Max: size.max.amount0,
+      amount1Max: size.max.amount1,
+      amount0Min: size.min.amount0,
+      amount1Min: size.min.amount1,
+      // On v4, adding also collects the position's fees, which CLOSE_CURRENCY pays to the account.
+      fees0: pool.version === "v4" ? p.fees0 : 0n,
+      fees1: pool.version === "v4" ? p.fees1 : 0n,
+      percent: null,
+      poolShare: poolShare(pool, p.tickLower, p.tickUpper, size.liquidity),
+    },
+    market,
+  );
   return draftOf(app, sessionId, account, profile, summary, steps);
 }
 
@@ -723,7 +849,7 @@ export async function prepareRemove(
   const { account, client, profile } = await context(app);
   const id = BigInt(req.positionId);
   const p = await ownedPosition(app, req.version, id);
-  const pool = poolOf(profile, p);
+  const pool = await positionPool(client, profile, p);
   const names = await labels(client, profile, pool);
   const collectOnly = req.percent === null;
   if (!collectOnly && !(req.percent !== null && req.percent > 0 && req.percent <= 100))
@@ -778,7 +904,7 @@ export async function prepareRemove(
     fees0: p.fees0,
     fees1: p.fees1,
     percent: collectOnly ? null : percent,
-    twapDeviationPct: null,
+    poolShare: null,
   });
   return draftOf(app, sessionId, account, profile, summary, [
     step(profile, account, pool.manager, data),

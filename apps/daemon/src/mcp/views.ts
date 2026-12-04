@@ -297,7 +297,8 @@ function actionDetail(a: PendingAction): Record<string, unknown> {
             fees: f1(s.fees1),
           },
           percentRemoved: s.percent,
-          twapDeviationPct: s.twapDeviationPct,
+          market: s.market,
+          poolShare: s.poolShare,
         },
       };
     }

@@ -515,7 +515,7 @@ export function prepareRemove(app, { version, positionId, percent: number | null
 - The encoding must be canonical and `hookData` empty.
 - The step records the op, the version, the manager, the token ID, the pair, the hooks, the liquidity, every address paid (`recipients`) and the value.
 
-**Sizing a deposit.** The pool is the v3 or hookless v4 pool for the pair at the fee asked, or the one with the most liquidity.
+**Sizing a deposit.** The pool is the v3 or hookless v4 pool for the pair at the fee asked. Otherwise it is the v3 pool holding the most of both tokens (`deepestByReserves`, the largest product of its two balances; in-range liquidity is not used, since a narrow position at the current price inflates it cheaply), or the v4 pool with the most liquidity.
 - Minimum and maximum prices are prices of `tokenA` in `tokenB`. A percentage is taken either side of the current price. The range is rounded to the pool's tick spacing, and is at least one spacing wide.
 - With one amount, the other is what the range needs at the current price.
 - On v4, the liquidity is the smallest that both amounts afford anywhere in the slippage band. The maximum amounts are what that liquidity could cost anywhere in the band (`sqrtPriceBounds` and `maxAmountsForLiquidity`), so v4 deposits have maximums and no minimums.
@@ -523,7 +523,14 @@ export function prepareRemove(app, { version, positionId, percent: number | null
 - A withdrawal's minimums are `minAmountsForLiquidity` at the edges of the band.
 - The balance is checked first. Too little WETH for a v3 deposit suggests `prepare_wrap`.
 
-**The TWAP check.** Before opening or adding, the pool's current price is compared with the 30-minute TWAP of the pair's deepest v3 pool. More than `MAX_TWAP_DEVIATION_PCT` (2%) apart, or no v3 pool to compare with, refuses the request with both prices. The deviation is shown on the card. A price moved after preparing is bounded by the slippage band.
+**The market check** (`checkMarket`). A deposit is traded against at the pool's price, so a pool that is stale or pushed off price would sell the deposit at the wrong price as soon as arbitrage reaches it. Slippage cannot catch this: it bounds how far the price moves after it is read, not whether it was right.
+- Before opening or adding, the pair is quoted both ways for the deposit's whole value, from the source a swap would use (`marketQuote`: the Trading API on mainnet with a key, the direct route otherwise and always on a fork).
+- The market price is the middle (geometric mean) of the price selling token0 fetches and the price buying it costs.
+- The pool's price must be within the pool's fee plus the Policy's maximum slippage of it. A pool sits off the market by about its fee before arbitrage pays, and a deposit may be off by no more than a swap may slip.
+- Otherwise, or when the pair cannot be quoted, the request is refused with both prices. The card shows the market price, the band and who quoted it.
+- **Why the middle.** Requiring the pool between the two quotes fails whenever a thin pool lags the market: it offers a better price one way for a small amount, and the quotes cross. A pushed pool pulls one quote with it, so the middle moves half as far as the pool, and a push of up to twice the tolerance can pass. The Autopilot deposit limit bounds what that can cost. Quoting the whole value means a push must hold at least that much to carry the quote.
+- A price moved after preparing is bounded by the slippage band, as before.
+- The card also shows the deposit's share of the pool's liquidity at the current price.
 
 **Positions changed.** `ownedPosition` refuses a position the account does not own, a closed one, and a v4 position in a pool with hooks. Removing 100% leaves an empty position, which then counts as closed.
 
@@ -717,7 +724,7 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `prepare_contract_call` | prepare | `{ to, signature?, args?, data?, value? }` | Pending Action id and summary; always waits for the owner | 23.2, 23.6–23.7 |
 | `prepare_revoke` | prepare | `{ token, spender, via? }` | Pending Action id and summary | 23.2, 23.8 |
 | `prepare_wrap` | prepare | `{ direction: "wrap"\|"unwrap", amount }` | Pending Action id and summary | 11, 23.8 |
-| `prepare_open_position` | prepare | `{ tokenA, tokenB, version, feePct?, range, amountA?, amountB? }`; `range` is `{ min, max }`, `{ percent }` or `"full"` | Pending Action id and summary: pool, ticks, prices, amounts with maximums and minimums, TWAP deviation | 24.5–24.8 |
+| `prepare_open_position` | prepare | `{ tokenA, tokenB, version, feePct?, range, amountA?, amountB? }`; `range` is `{ min, max }`, `{ percent }` or `"full"` | Pending Action id and summary: pool, ticks, prices, amounts with maximums and minimums, the market price checked against, the deposit's share of the pool | 24.5–24.8 |
 | `prepare_add_liquidity` | prepare | `{ version, positionId, token, amount }` | Pending Action id and summary | 24.5–24.8 |
 | `prepare_remove_liquidity` | prepare | `{ version, positionId, percent }` | Pending Action id and summary, with fees collected | 24.5–24.8 |
 | `prepare_collect_fees` | prepare | `{ version, positionId }` | Pending Action id and summary | 24.5–24.8 |
@@ -885,7 +892,7 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - It opens in the main area. A **Back** button returns to the view it was opened from.
 - **Approval card:**
   - a title for its kind: a swap, a wrap or unwrap, a send with its recipient's Address Book label or a "not saved" mark and a contract mark, a contract call with its function, a revoke, or a liquidity action with its pool;
-  - for a liquidity action, the range bar, the deposit or withdrawal with its maximums and minimums, fees collected, the distance from the TWAP, that it pays only the account, and that it counts nothing toward the caps;
+  - for a liquidity action, the range bar, the deposit or withdrawal with its maximums and minimums, fees collected, the market price the pool was checked against and the deposit's share of the pool, that it pays only the account, and that it counts nothing toward the caps;
   - each decoded step in plain words, naming the Chain Profile's contracts;
   - the simulated deltas;
   - the router address and version;

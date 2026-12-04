@@ -125,6 +125,40 @@ export async function findV3Pools(
   }));
 }
 
+/**
+ * The pool holding the most of both tokens (the largest product of its two balances), among pools
+ * with liquidity at the current price, or null. A pool's in-range liquidity can be inflated
+ * cheaply by a narrow position at the current price; its balances take real capital to raise.
+ */
+export async function deepestByReserves(
+  client: PublicClient,
+  pools: V3Pool[],
+  blockNumber?: bigint,
+): Promise<V3Pool | null> {
+  const live = pools.filter((p) => p.liquidity > 0n);
+  if (live.length <= 1) return live[0] ?? null;
+  const balances = await Promise.all(
+    live.flatMap((p) =>
+      [p.token0, p.token1].map((t) =>
+        client.readContract({
+          address: t,
+          abi: ERC20_ABI,
+          functionName: "balanceOf",
+          args: [p.address],
+          blockNumber,
+        }),
+      ),
+    ),
+  );
+  let best: V3Pool | null = null;
+  let most = -1n;
+  live.forEach((p, i) => {
+    const score = (balances[2 * i] as bigint) * (balances[2 * i + 1] as bigint);
+    if (score > most) [best, most] = [p, score];
+  });
+  return best;
+}
+
 /** The pool with the most in-range liquidity, or null. */
 export function deepest(pools: V3Pool[]): V3Pool | null {
   return pools.reduce<V3Pool | null>(

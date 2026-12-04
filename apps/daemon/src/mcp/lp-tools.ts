@@ -47,7 +47,7 @@ const LP_NOTE =
 const prepareOpenPosition = defineTool({
   name: "prepare_open_position",
   tier: "prepare",
-  description: `Propose opening a Uniswap liquidity position in a pool without hooks. The range is given as min and max prices of tokenA in tokenB, as a percent either side of the current price, or "full". Give amountA, amountB or both; the other is worked out from the range, and nothing more than an amount given is taken. The app picks the deepest pool unless feePct is given, refuses while the pool is more than 2% from the pair's 30-minute TWAP, and sets the minimums from the owner's maximum slippage. ${LP_NOTE}`,
+  description: `Propose opening a Uniswap liquidity position in a pool without hooks. The range is given as min and max prices of tokenA in tokenB, as a percent either side of the current price, or "full". Give amountA, amountB or both; the other is worked out from the range, and nothing more than an amount given is taken. The app picks the pool holding the most of both tokens unless feePct is given, refuses when the pool's price is further from the market (quoted both ways for the deposit's value) than the pool's fee plus the owner's slippage limit, and sets the minimums from that slippage limit. ${LP_NOTE}`,
   input: z.object({
     tokenA: z.string().min(1).max(64).describe("Token symbol or address"),
     tokenB: z.string().min(1).max(64).describe("Token symbol or address"),
@@ -78,7 +78,7 @@ const prepareOpenPosition = defineTool({
 const prepareAddLiquidity = defineTool({
   name: "prepare_add_liquidity",
   tier: "prepare",
-  description: `Propose adding to one of the account's liquidity positions. Give an amount of one of its tokens; the other is worked out from the position's range at the current price. Refused while the pool is more than 2% from the pair's 30-minute TWAP. On v4, adding also collects the position's fees. ${LP_NOTE}`,
+  description: `Propose adding to one of the account's liquidity positions. Give an amount of one of its tokens; the other is worked out from the position's range at the current price. Refused when the pool's price is further from the market than the pool's fee plus the owner's slippage limit. On v4, adding also collects the position's fees. ${LP_NOTE}`,
   input: z.object({
     version: versionArg,
     positionId: positionArg,

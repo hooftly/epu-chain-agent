@@ -115,9 +115,7 @@ export const SAFETY: ReadonlySet<string> = SAFETY_VIOLATIONS;
 
 /** Who routed a swap, for the approval card. Actions stored before the field existed came from the API. */
 export function quotedBy(source: "tradingApi" | "direct" | undefined): string {
-  return source === "direct"
-    ? "This app, from Uniswap v3 pools onchain (no Trading API key)"
-    : "Uniswap Trading API";
+  return source === "direct" ? "This app, from Uniswap v3 pools onchain" : "Uniswap Trading API";
 }
 
 /**

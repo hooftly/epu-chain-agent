@@ -12,6 +12,7 @@ import { api, type ChainView, type PendingAction } from "../api.ts";
 import {
   countdown,
   MAX_UINT160,
+  num,
   quotedBy,
   routeText,
   SAFETY,
@@ -458,10 +459,23 @@ function Details({
               <dd>{pairAmounts(s, s.fees0, s.fees1)}</dd>
             </>
           ) : null}
-          {s.twapDeviationPct !== null ? (
+          {s.market ? (
             <>
-              <dt>Price check</dt>
-              <dd>{Number(s.twapDeviationPct).toFixed(2)}% from the 30-minute TWAP (at most 2%)</dd>
+              <dt>Market price</dt>
+              <dd>
+                {num(s.market.price)} {s.quote} per {s.base}. The pool's {num(s.price)} is within
+                its {s.fee / 10_000}% fee and your slippage limit of it ({num(s.market.low)} to{" "}
+                {num(s.market.high)}).{" "}
+                <span className="muted">
+                  {s.market.source === "direct" ? "Quoted onchain." : "Quoted by the Trading API."}
+                </span>
+              </dd>
+            </>
+          ) : null}
+          {s.poolShare !== null ? (
+            <>
+              <dt>Pool share</dt>
+              <dd>{s.poolShare}% of the pool's liquidity at this price</dd>
             </>
           ) : null}
           <dt>Pays</dt>
