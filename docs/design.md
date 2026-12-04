@@ -194,7 +194,7 @@ packages/
   uniswap/           Trading API client, onchain reads, calldata decoders
   policy/            pure Policy evaluation and tighten/loosen ordering
 chains/              chain profile JSON (mainnet, mainnet-fork)
-scripts/             demo fork setup
+scripts/             demo fork setup (`demo-fork.ts`)
 docs/                requirements.md, design.md, tasks.md, AI attribution
 ```
 
@@ -701,6 +701,25 @@ epu-chain login codex            # run `codex login` with the App's CODEX_HOME, 
 ```
 
 The CLI refuses to prompt unless stdin is a TTY. It has no `--password` flag and reads no password from the environment (Req 5.1–5.2, 17).
+
+### Demo fork (`scripts/demo-fork.ts`)
+
+`bun run demo-fork` sets up the running App for a demo on a local fork of Ethereum mainnet (Req 19.1). It runs in its own terminal and keeps the fork alive until Ctrl-C:
+
+1. **Start the fork.** Anvil forks mainnet at the latest block (or `--block N`) on loopback port 8546 (or `--port N`).
+   - The mainnet RPC URL comes from `EPU_FORK_RPC_URL`. It often carries an API key, so it never goes on a command line, where other local users could read it from the process list.
+   - Instead, Anvil forks from a loopback relay inside the script, which forwards JSON-RPC to the URL held in memory. The relay never echoes the URL, even in errors.
+2. **Make a fork-only Keystore active.**
+   - A fresh App gets a new fork-only Keystore, `demo-fork`, through the setup route, with a password typed twice at a no-echo prompt.
+   - Otherwise the script signs in with the wallet password. If the active Keystore is not fork-only, it asks before creating `demo-fork` with the same password, or before switching to an existing fork-only Keystore. Saying no stops the script with nothing changed. The owner can switch back in Settings → Keystores.
+3. **Point the App at the fork.**
+   - Store the fork's loopback URL as `rpc.mainnet-fork`.
+   - If the Trading API key is not set, offer a hidden prompt for it; it can be skipped.
+   - Fund the account with `anvil_setBalance` (10 ETH, or `--eth N`).
+   - Activate `mainnet-fork`.
+4. **Print the next steps.** These are the App's URL, the funded address and a few prompts to try. Nothing secret is printed.
+
+The task plan named a shell script; it is TypeScript instead, so it can reuse the CLI's no-echo prompt and the loopback check on the App's URL.
 
 ## Data Models
 
