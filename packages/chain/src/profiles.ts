@@ -90,7 +90,12 @@ export async function activateProfile(
   const chain = toViemChain(profile, rpcUrl);
   const client = createPublicClient({
     chain,
-    transport: http(rpcUrl, { timeout: opts.timeoutMs ?? 10_000, retryCount: 1 }),
+    // Concurrent requests share one JSON-RPC batch (price history reads 48 past blocks at once).
+    transport: http(rpcUrl, {
+      timeout: opts.timeoutMs ?? 10_000,
+      retryCount: 1,
+      batch: { batchSize: 100 },
+    }),
   });
   let reported: number;
   try {
