@@ -25,6 +25,8 @@ export interface WalletOptions {
   profiles: () => ChainProfile[];
   scryptN?: number;
   now?: () => number;
+  /** Called when the auto-lock timer fires. */
+  onAutoLock?: () => void;
 }
 
 /** Sealed → Locked (vault open) → Unlocked (key in memory). Pausing is separate (see the Policy). */
@@ -155,7 +157,10 @@ export class Wallet {
     if (minutes !== null) {
       const ms = minutes * 60_000;
       this.#unlockedUntil = (this.#o.now ?? Date.now)() + ms;
-      this.#lockTimer = setTimeout(() => this.lock(), ms);
+      this.#lockTimer = setTimeout(() => {
+        this.lock();
+        this.#o.onAutoLock?.();
+      }, ms);
       this.#lockTimer.unref?.();
     }
     this.#emit();
