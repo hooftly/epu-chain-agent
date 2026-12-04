@@ -159,6 +159,7 @@ export class Conversations {
     }
     this.#app.store.updateConversation(conversationId, {});
     this.#app.emit({ type: "message", message: m });
+    this.#app.emit({ type: "conversation", conversation: this.get(conversationId) });
   }
 
   #flush(conversationId: string, r: Running) {
@@ -258,6 +259,8 @@ export class Conversations {
     try {
       for await (const event of r.run.events) {
         if (event.type === "text") {
+          // A piece of text is placed at its first delta, so it sorts after earlier tool calls.
+          if (!r.pending.text) r.pending.at = Date.now();
           r.pending.text += event.delta;
           emit(event);
         } else if (event.type === "tool_use") {
