@@ -39,6 +39,14 @@ export interface Harness {
  * A daemon with temp storage and cheap scrypt, called in-process. With `serve`, it also listens
  * on a random loopback port for clients in other processes.
  */
+/** A port the kernel reports free; a random pick could land on a socket already in use. */
+function freePort(): number {
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = probe.port as number;
+  probe.stop(true);
+  return port;
+}
+
 export async function startDaemon(
   opts: {
     serve?: boolean;
@@ -50,7 +58,7 @@ export async function startDaemon(
     anthropicBase?: string;
   } = {},
 ): Promise<Harness> {
-  const port = opts.serve ? (opts.port ?? 20_000 + Math.floor(Math.random() * 20_000)) : PORT;
+  const port = opts.serve ? (opts.port ?? freePort()) : PORT;
   const dir = await mkdtemp(join(tmpdir(), "epu-chain-daemon-"));
   const config: Config = {
     host: "127.0.0.1",
