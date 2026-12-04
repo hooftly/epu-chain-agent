@@ -1,8 +1,10 @@
 //! The Desktop App: a window around the Daemon's UI. It starts the Daemon (or uses one this user
-//! already runs), and stops the Daemon it started when the window closes.
+//! already runs), and stops the Daemon it started when the window closes. It defines no commands
+//! and grants no capabilities, so the pages it shows cannot call into it.
 
 mod daemon;
 mod http;
+mod nav;
 mod path_env;
 mod ports;
 
@@ -11,8 +13,10 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use tauri::webview::NewWindowResponse;
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 
 const MAIN: &str = "main";
 /// How long quitting waits for the Daemon to stop before giving up on it.
@@ -35,13 +39,39 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        // The plugin's own link script would ask for `open_url` over IPC, which the pages are not
+        // allowed; links that open a new window reach `on_new_window` below instead.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .manage(Lifecycle::default())
         .setup(move |app| {
+            // An invalid port still gets a window, to say so.
+            let ui_port = *port.as_ref().unwrap_or(&daemon::DEFAULT_PORT);
+            let on_nav = app.handle().clone();
+            let on_new = app.handle().clone();
             let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
                 .title("EPU Chain Agent")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(960.0, 640.0)
                 .background_color(Color(17, 17, 17, 255))
+                .on_navigation(move |url| match nav::decide(url, ui_port) {
+                    nav::Nav::Allow => true,
+                    nav::Nav::External => {
+                        let _ = on_nav.opener().open_url(url.as_str(), None::<&str>);
+                        false
+                    }
+                    nav::Nav::Deny => false,
+                })
+                // Links with target="_blank" and window.open never open a second window.
+                .on_new_window(move |url, _features| {
+                    if matches!(url.scheme(), "http" | "https") {
+                        let _ = on_new.opener().open_url(url.as_str(), None::<&str>);
+                    }
+                    NewWindowResponse::Deny
+                })
                 .build()?;
             app.manage(LoadingPage(window.url()?));
 
