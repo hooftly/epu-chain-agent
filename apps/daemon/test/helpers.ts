@@ -7,7 +7,8 @@ import { App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import type { Route } from "../src/http.ts";
 import { mcpRoutes } from "../src/mcp/server.ts";
-import { ownerRoutes, pendingRoutes } from "../src/owner/routes.ts";
+import { ownerRoutes } from "../src/owner/routes.ts";
+import { relayRoutes } from "../src/relay/relay.ts";
 import { createHandler } from "../src/server.ts";
 
 export const PORT = 4870;
@@ -47,7 +48,12 @@ export async function startDaemon(opts: { serve?: boolean } = {}): Promise<Harne
     scryptN: 1 << 10,
   };
   const app = await App.create(config);
-  const routes = [...ownerRoutes(app), ...actionRoutes(app), ...mcpRoutes(app), ...pendingRoutes()];
+  const routes = [
+    ...ownerRoutes(app),
+    ...actionRoutes(app),
+    ...mcpRoutes(app),
+    ...relayRoutes(app),
+  ];
   const logs: Record<string, unknown>[] = [];
   const handler = createHandler({
     port,

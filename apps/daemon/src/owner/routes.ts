@@ -340,20 +340,3 @@ export function ownerRoutes(app: App): Route[] {
     },
   ];
 }
-
-/** Placeholders so the route families exist for authorization before their handlers land. */
-export function pendingRoutes(): Route[] {
-  const notYet = () =>
-    json({ error: { code: "NotImplemented", message: "not implemented yet" } }, 501);
-  return [
-    { method: "POST", path: "/relay/anthropic/v1/messages", auth: "relay", handler: notYet },
-    {
-      method: "POST",
-      path: "/relay/anthropic/v1/messages/count_tokens",
-      auth: "relay",
-      handler: notYet,
-    },
-    { method: "POST", path: "/relay/openai/v1/chat/completions", auth: "relay", handler: notYet },
-    { method: "GET", path: "/relay/openai/v1/models", auth: "relay", handler: notYet },
-  ];
-}

@@ -15,6 +15,7 @@ import { TokenStore } from "./auth/tokens.ts";
 import { type Config, paths } from "./config.ts";
 import { redact } from "./http.ts";
 import { Wallet } from "./owner/wallet.ts";
+import type { Upstream } from "./relay/relay.ts";
 import { Store } from "./store/db.ts";
 
 /** A running Harness session and the conversation it serves. */
@@ -41,6 +42,7 @@ export class App {
   #trading: { key: string; api: TradingApi } | null = null;
   readonly #readChains = new Map<string, Promise<ActiveChain>>();
   readonly #sessions = new Map<string, Session>();
+  readonly #relays = new Map<string, Upstream>();
   readonly #listeners = new Set<(e: AppEvent) => void>();
 
   private constructor(config: Config, store: Store, profiles: Map<string, ChainProfile>) {
@@ -98,7 +100,22 @@ export class App {
 
   closeSession(sessionId: string): void {
     this.#sessions.delete(sessionId);
+    this.#relays.delete(sessionId);
     this.tokens.revokeSession(sessionId);
+  }
+
+  /**
+   * Give a session a Relay Token for one upstream. Only API-key and keyless OpenAI-compatible
+   * sources use the relay; a subscription session never gets one.
+   */
+  openRelay(sessionId: string, upstream: Upstream): string {
+    if (!this.#sessions.has(sessionId)) throw new AppError("BadRequest", "no such session");
+    this.#relays.set(sessionId, upstream);
+    return this.tokens.issue("relay", sessionId);
+  }
+
+  relayUpstream(sessionId: string): Upstream | null {
+    return this.#sessions.has(sessionId) ? (this.#relays.get(sessionId) ?? null) : null;
   }
 
   session(sessionId: string): Session | null {
