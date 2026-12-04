@@ -126,6 +126,37 @@ describe("owner flow", () => {
     ).toEqual(["autopilot.resume", "autopilot.pause"]);
   });
 
+  test("saving the policy never changes the pause; that takes pause or resume", async () => {
+    const policy = h.app.policy();
+    await h.call("POST", "/api/pause");
+    // A page that loaded the policy before the pause saves a tighter cap.
+    const stale = { ...policy, paused: false, perTxCapUsd: policy.perTxCapUsd / 2 };
+    const res = await h.call("PUT", "/api/owner/policy", { token: owner, body: { policy: stale } });
+    expect(res.status).toBe(200);
+    expect(h.app.policy()).toMatchObject({ paused: true, perTxCapUsd: policy.perTxCapUsd / 2 });
+    h.app.store.setPolicy(policy);
+  });
+
+  test("a pause during a loosening's password check is not undone", async () => {
+    const policy = h.app.policy();
+    const looser = { ...policy, perTxCapUsd: policy.perTxCapUsd * 2 };
+    const put = h.call("PUT", "/api/owner/policy", {
+      token: owner,
+      body: { policy: looser, password: PASSWORD },
+    });
+    // The pause lands while the loosening is in flight.
+    await h.call("POST", "/api/pause");
+    const res = await put;
+    // Either the save is refused as stale, or it is saved and the pause kept; never resumed.
+    if (res.status !== 200)
+      expect(((await res.json()) as { error: { message: string } }).error.message).toContain(
+        "changed while the password was checked",
+      );
+    const after = h.app.policy();
+    h.app.store.setPolicy(policy);
+    expect(after.paused).toBe(true);
+  });
+
   test("unlock and lock move the wallet and are logged", async () => {
     expect(
       (await h.call("POST", "/api/owner/unlock", { token: owner, body: { password: "nope" } }))

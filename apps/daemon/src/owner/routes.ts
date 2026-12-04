@@ -158,19 +158,28 @@ export function ownerRoutes(app: App): Route[] {
           z.object({ policy: Policy, password: Password.optional() }),
         );
         const current = app.policy();
-        if (samePolicy(current, body.policy)) return json(current);
-        const loosening = !isTightening(current, body.policy);
+        // Pause and resume have their own routes. A page holding an older copy of the policy must
+        // not resume Autopilot by saving some other change.
+        const next = { ...body.policy, paused: current.paused };
+        if (samePolicy(current, next)) return json(current);
+        const loosening = !isTightening(current, next);
         if (loosening) {
           if (!body.password)
             throw new AppError("WrongPassword", "loosening the policy needs the password");
           await slowFail(app.wallet.checkPassword(body.password));
+          // A pause during the password check must not be undone by this write.
+          if (!samePolicy(app.policy(), current))
+            throw new AppError(
+              "BadRequest",
+              "the policy changed while the password was checked; review it and try again",
+            );
         }
-        app.store.setPolicy(body.policy);
+        app.store.setPolicy(next);
         app.log("policy.change", sourceOf(req), {
           loosening,
-          fields: changedFields(current, body.policy),
+          fields: changedFields(current, next),
         });
-        return json(body.policy);
+        return json(next);
       },
     },
     {
