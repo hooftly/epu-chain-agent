@@ -414,7 +414,7 @@ export function decodeStep(p: ChainProfile, tx: TxRequest): DecodedStep; // thro
 
 **Building a swap without a key** (the direct route, Req 11.7). The Trading API is used when a key is set and the profile's `uniswap.tradingApi` is true; otherwise the Daemon routes the swap itself:
 1. Resolve the tokens and the slippage as above. Native ETH swaps through the wrapped native token.
-2. `quoteDirect` picks the path with the most output (exact input) or the least input (exact output). If every path reverts, no v3 route can fill the amount (`UnavailableOnChain`). If the quote call itself fails, the error says the RPC did not answer (`UpstreamError`) and leaves out the RPC's own error text, which can carry its URL. A fork profile's RPC timeout is 60 seconds instead of 10, since a fresh fork loads the state a large quote touches from its upstream. `minimumOut` is `amountOut × (1 − slippage)`, rounded up; `maximumIn` is `amountIn × (1 + slippage)`, rounded down.
+2. `quoteDirect` picks the path with the most output (exact input) or the least input (exact output). QuoterV2 does not revert when an exact-input swap runs out of liquidity; it quotes the part that fills, and a minimum set from that part would let the swap leave the rest unswapped. So a route where any hop's price ends at the swap's price limit (TickMath's bound, one step in) is dropped. The quoter calls go to Multicall3's `aggregate3` in one `eth_call`, not through viem's multicall, which reads some RPC errors as reverts. If every path reverts, no v3 route can fill the amount (`UnavailableOnChain`). If the call itself fails, the error says the RPC did not answer (`UpstreamError`) and leaves out the RPC's own error text, which can carry its URL. A fork profile's RPC timeout is 60 seconds instead of 10, since a fresh fork loads the state a large quote touches from its upstream. `minimumOut` is `amountOut × (1 − slippage)`, rounded up; `maximumIn` is `amountIn × (1 + slippage)`, rounded down.
 3. Value both sides at the 30-minute TWAP. If the output is worth more than 5% less than the input, refuse (Req 11.8). A missing TWAP leaves the Policy's `valuationUnavailable` to decide.
 4. For ERC-20 input, `directApprovals` returns, as needed:
    - `approve(Permit2, 0)` when an allowance is set but too small, for tokens like USDT that refuse to change a non-zero allowance;
@@ -425,11 +425,13 @@ export function decodeStep(p: ChainProfile, tx: TxRequest): DecodedStep; // thro
    | Swap | Commands | Value |
    |---|---|---|
    | ERC-20 → ERC-20, exact in | `V3_SWAP_EXACT_IN(MSG_SENDER, amountIn, minimumOut, path, payerIsUser)` | 0 |
-   | ETH → ERC-20, exact in | `WRAP_ETH(ADDRESS_THIS, amountIn)`, `V3_SWAP_EXACT_IN(MSG_SENDER, …, router pays)` | amountIn |
+   | ETH → ERC-20, exact in | `WRAP_ETH(ADDRESS_THIS, amountIn)`, `V3_SWAP_EXACT_IN(MSG_SENDER, …, router pays)`, `UNWRAP_WETH(MSG_SENDER, 0)` to return any WETH left | amountIn |
    | ERC-20 → ETH, exact in | `V3_SWAP_EXACT_IN(ADDRESS_THIS, …, payerIsUser)`, `UNWRAP_WETH(MSG_SENDER, minimumOut)` | 0 |
    | ERC-20 → ERC-20, exact out | `V3_SWAP_EXACT_OUT(MSG_SENDER, amountOut, maximumIn, reversed path, payerIsUser)` | 0 |
    | ETH → ERC-20, exact out | `WRAP_ETH(ADDRESS_THIS, maximumIn)`, `V3_SWAP_EXACT_OUT(MSG_SENDER, …, router pays)`, `UNWRAP_WETH(MSG_SENDER, 0)` to refund what was not used | maximumIn |
    | ERC-20 → ETH, exact out | `V3_SWAP_EXACT_OUT(ADDRESS_THIS, …, payerIsUser)`, `UNWRAP_WETH(MSG_SENDER, amountOut)` | 0 |
+
+   An ERC-20 → ERC-20 exact-input swap routed through WETH also ends with `UNWRAP_WETH(MSG_SENDER, 0)`. The router's v3 exact-input swap does not require the whole input to be used, so a hop that fills only partly (within the slippage allowed) would otherwise leave WETH in the router, where anyone could take it. The quote already drops partly filled routes (step 2); this covers a pool that changes before the swap lands.
 
    Since Universal Router 2.1, each v3 swap input also ends with `uint256[] minHopPriceX36`, per-hop price floors. It is sent empty, as the Trading API sends it; the swap's own limit and the simulation bound the result. A unit test checks the layout against a recorded Trading API swap.
 
