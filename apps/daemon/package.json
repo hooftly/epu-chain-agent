@@ -1,0 +1,18 @@
+{
+  "name": "@epu-chain/daemon",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@epu-chain/chain": "workspace:*",
+    "@epu-chain/policy": "workspace:*",
+    "@epu-chain/shared": "workspace:*",
+    "@epu-chain/uniswap": "workspace:*",
+    "@modelcontextprotocol/server": "2.4.0",
+    "viem": "2.58.8",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {}
+}
