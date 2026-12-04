@@ -55,6 +55,7 @@
     "packages/shared": {
       "name": "@epu-chain/shared",
       "dependencies": {
+        "viem": "2.58.8",
         "zod": "4.6.7",
       },
     },
