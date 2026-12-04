@@ -62,6 +62,8 @@ const getStatus = defineTool({
             perTxCapUsd: policy.perTxCapUsd,
             dailyCapUsd: policy.dailyCapUsd,
             spentLast24hUsd: round(app.store.spentSince(Date.now() - 86_400_000), 8),
+            autopilotDepositDailyUsd: policy.autopilotDepositDailyUsd,
+            depositedLast24hUsd: round(app.store.depositedSince(Date.now() - 86_400_000), 8),
             maxSlippageBps: policy.maxSlippageBps,
           }
         : null,

@@ -13,7 +13,7 @@ import {
   toHex,
 } from "viem";
 import { prepareAdd, prepareOpen, prepareRemove } from "../src/actions/liquidity.ts";
-import { submitPrepared } from "../src/actions/runner.ts";
+import { approve, submitPrepared } from "../src/actions/runner.ts";
 import { positionsView, savedV4Ids } from "../src/mcp/positions.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
 
@@ -135,8 +135,12 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
     await rpc("anvil_setBalance", [account, toHex(parseEther("10"))]);
     await setBalance(USDC, account, 9n, parseUnits("20000", 6));
     await setBalance(WETH, account, 3n, parseEther("5"));
-    // Autopilot, with the default caps.
-    h.app.store.setPolicy({ ...h.app.policy(), approvalMode: "autopilot" });
+    // Autopilot, with the default caps; deposits are limited only by a later test.
+    h.app.store.setPolicy({
+      ...h.app.policy(),
+      approvalMode: "autopilot",
+      autopilotDepositDailyUsd: 1_000_000,
+    });
     await h.app.wallet.unlock(PASSWORD, null);
 
     await rpc("anvil_impersonateAccount", [FUNDER]);
@@ -334,6 +338,42 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
     expect(view.positions.some((x) => x.version === "v4")).toBe(false);
     expect(view.closed.v4).toBe(1);
   }, 240_000);
+
+  test("past the Autopilot deposit limit, a deposit waits for the owner, who may sign it", async () => {
+    const DAY = 86_400_000;
+    // The v3 position opened above was worth more than $1,000, and counts toward the limit.
+    const deposited = h.app.store.depositedSince(Date.now() - DAY);
+    expect(deposited).toBeGreaterThan(1_000);
+    const before = h.app.policy();
+    h.app.store.setPolicy({ ...before, autopilotDepositDailyUsd: deposited + 1 });
+    try {
+      const prepared = await prepareOpen(
+        h.app,
+        {
+          tokenA: "WETH",
+          tokenB: "USDC",
+          version: "v3",
+          feePct: 0.05,
+          range: { percent: 5 },
+          amountA: "0.01",
+        },
+        "s",
+      );
+      const a = submitPrepared(h.app, prepared, "agent");
+      expect({ status: a.status, violations: a.policy.violations }).toEqual({
+        status: "awaiting_approval",
+        violations: ["depositLimitExceeded"],
+      });
+      const { done } = await approve(h.app, a.id, undefined, "ui");
+      expect((await done).status).toBe("confirmed");
+      // Counted too: the owner's deposit, 0.01 WETH and the USDC to match, adds about $30.
+      const after = h.app.store.depositedSince(Date.now() - DAY);
+      expect(after - deposited).toBeGreaterThan(5);
+      expect(after - deposited).toBeLessThan(50);
+    } finally {
+      h.app.store.setPolicy(before);
+    }
+  }, 180_000);
 
   test("a position the account does not own is refused by name", async () => {
     await expect(

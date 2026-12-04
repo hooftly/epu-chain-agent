@@ -30,7 +30,7 @@ import {
   routerCommandNames,
   type TradingApi,
 } from "@epu-chain/uniswap";
-import { type PublicClient, parseAbi, parseUnits } from "viem";
+import { formatUnits, type PublicClient, parseAbi, parseUnits } from "viem";
 import type { App } from "../app.ts";
 import { type ExpectedSpenders, simulateBundle } from "./simulate.ts";
 import { nativeToken, resolveToken } from "./tokens.ts";
@@ -156,14 +156,65 @@ export async function capValueUsd(
   }
 }
 
+/**
+ * USD value of an amount of a token, quoted into the profile's reference stablecoin (taken as one
+ * dollar) from the source a swap would use. Null when it cannot be quoted.
+ */
+export async function quoteValueUsd(
+  app: App,
+  swapper: Address,
+  token: Address,
+  decimals: number,
+  amount: bigint,
+): Promise<number | null> {
+  if (amount <= 0n) return 0;
+  const { client, profile } = await app.activeChain();
+  const stable = profile.tokens.find(
+    (t) => t.address.toLowerCase() === profile.referenceStable.toLowerCase(),
+  );
+  if (!stable) return null;
+  if (token.toLowerCase() === stable.address.toLowerCase())
+    return Number(formatUnits(amount, decimals));
+  try {
+    const q = await marketQuote(app, client, profile, swapper, token, stable.address, amount);
+    return Number(formatUnits(q.amountOut, stable.decimals));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * For a deposit into a liquidity position, the USD value of the most it may take, for the
+ * Autopilot deposit limit; null when it cannot be valued, and zero for any other action.
+ */
+export async function depositValueUsd(
+  app: App,
+  a: Pick<PendingAction, "kind" | "summary" | "account">,
+): Promise<number | null> {
+  if (a.kind !== "liquidity") return 0;
+  const s = a.summary as Extract<PendingAction, { kind: "liquidity" }>["summary"];
+  if (s.op !== "open" && s.op !== "add") return 0;
+  const [v0, v1] = await Promise.all([
+    quoteValueUsd(app, a.account, s.token0, s.decimals0, BigInt(s.amount0Max)),
+    quoteValueUsd(app, a.account, s.token1, s.decimals1, BigInt(s.amount1Max)),
+  ]);
+  return v0 === null || v1 === null ? null : v0 + v1;
+}
+
 /** Run the Policy on an action, as prepared or just before signing, with the value it counts. */
 export async function policyCheck(
   app: App,
   a: Draft,
   sim: SimResult,
-): Promise<{ result: PolicyResult; capUsd: number | null; spentUsd: number }> {
+): Promise<{
+  result: PolicyResult;
+  capUsd: number | null;
+  spentUsd: number;
+  depositUsd: number | null;
+}> {
   const { profile } = await app.activeChain();
   const { usd: capUsd, known: spentUsd } = await capValueUsd(app, a, sim);
+  const depositUsd = await depositValueUsd(app, a as PendingAction);
   const input: PolicyInput = {
     policy: app.policy(),
     profile,
@@ -177,9 +228,11 @@ export async function policyCheck(
     sim,
     outflowUsdTwap: capUsd,
     spentLast24hUsd: app.store.spentSince(Date.now() - DAY_MS),
+    depositUsd,
+    depositedLast24hUsd: app.store.depositedSince(Date.now() - DAY_MS),
     positionOwner: await positionOwner(app, a),
   };
-  return { result: evaluate(input), capUsd, spentUsd };
+  return { result: evaluate(input), capUsd, spentUsd, depositUsd };
 }
 
 /** Symbol and decimals for every token an action names or its simulation moves. */

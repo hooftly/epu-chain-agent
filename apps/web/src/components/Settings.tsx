@@ -461,7 +461,7 @@ function PolicyForm() {
 
   const numberField = (
     label: string,
-    key: "perTxCapUsd" | "dailyCapUsd" | "maxSlippageBps",
+    key: "perTxCapUsd" | "dailyCapUsd" | "autopilotDepositDailyUsd" | "maxSlippageBps",
     hint?: string,
   ) => (
     <Field label={label} hint={hint}>
@@ -487,6 +487,11 @@ function PolicyForm() {
       <div className="grid2">
         {numberField("Per-transaction limit (USD)", "perTxCapUsd")}
         {numberField("Daily limit (USD)", "dailyCapUsd")}
+        {numberField(
+          "Autopilot liquidity deposits a day (USD)",
+          "autopilotDepositDailyUsd",
+          "Deposits stay yours and count nothing toward the limits above; past this, they wait for you",
+        )}
         {numberField("Maximum slippage (basis points)", "maxSlippageBps", "100 = 1%")}
         <Field
           label="Lock after (minutes)"

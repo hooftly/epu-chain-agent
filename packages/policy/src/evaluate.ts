@@ -57,6 +57,13 @@ export interface PolicyInput {
   outflowUsdTwap: number | null;
   spentLast24hUsd: number;
   /**
+   * For a deposit into a liquidity position, the USD value of the most it may take, and of the
+   * deposits signed in the last 24 hours, for the Autopilot deposit limit. Missing or null when
+   * it could not be valued.
+   */
+  depositUsd?: number | null;
+  depositedLast24hUsd?: number;
+  /**
    * The current owner of the position a liquidity action changes, read onchain. Anyone may add to
    * a v3 position, so an add to a position the account does not own would pay someone else.
    */
@@ -445,6 +452,17 @@ export function evaluate(i: PolicyInput): PolicyResult {
       const spent = toMicros(i.spentLast24hUsd, "up");
       if (outflow > toMicros(policy.perTxCapUsd, "down")) found.add("perTxCapExceeded");
       if (spent + outflow > toMicros(policy.dailyCapUsd, "down")) found.add("dailyCapExceeded");
+    }
+  }
+
+  // Deposits count nothing toward the caps, but Autopilot signs only so much of them a day.
+  if (intent.kind === "liquidity" && (intent.op === "open" || intent.op === "add")) {
+    if (!isUsd(i.depositUsd) || !isUsd(i.depositedLast24hUsd)) {
+      found.add("valuationUnavailable");
+    } else {
+      const total = toMicros(i.depositedLast24hUsd, "up") + toMicros(i.depositUsd, "up");
+      if (total > toMicros(policy.autopilotDepositDailyUsd, "down"))
+        found.add("depositLimitExceeded");
     }
   }
 

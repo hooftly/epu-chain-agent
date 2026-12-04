@@ -567,6 +567,7 @@ export interface Policy {
   allowedContracts: Record<string, Address[]>;     // defaults: router, Permit2, wrappedNative, position managers
   perTxCapUsd: number;
   dailyCapUsd: number;
+  autopilotDepositDailyUsd: number;                // liquidity deposits Autopilot may sign a day; default 1000
   maxSlippageBps: number;
   autoLockMinutes: number | null;
   recipients: { address: Address; label: string }[];  // the Address Book; [] when unset
@@ -586,12 +587,14 @@ export interface PolicyInput {
   sim: SimResult;
   outflowUsdTwap: number | null;                   // value counted toward the caps; null → TWAP unavailable
   spentLast24hUsd: number;
+  depositUsd?: number | null;                      // a liquidity deposit's quoted value; missing or null → unvalued
+  depositedLast24hUsd?: number;                    // deposits submitted in the last 24 hours
   positionOwner?: Address | null;                  // ownerOf(tokenId) for a liquidity action; null → unreadable
 }
 export type Violation =
   | "chainNotAllowed" | "contractNotAllowed" | "tokenNotAllowed" | "unexpectedSpender"
   | "simulationFailed" | "unexpectedOutflow" | "outputBelowMinimum" | "perTxCapExceeded"
-  | "dailyCapExceeded" | "valuationUnavailable" | "expired" | "foreignApproval"
+  | "dailyCapExceeded" | "depositLimitExceeded" | "valuationUnavailable" | "expired" | "foreignApproval"
   | "unexpectedRecipient" | "recipientNotSaved" | "ownerApprovalOnly";
 export function evaluate(i: PolicyInput): { ok: boolean; violations: Violation[] };
 export function isTightening(prev: Policy, next: Policy): boolean;
@@ -630,6 +633,10 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - A liquidity action's manager must be the profile's position manager for its version and be in `allowedContracts`. Its one `liquidity` step must match the intent's op, token ID and pair, with no hooks. An ERC-20 approval may go only to the v3 position manager or to Permit2, and a Permit2 approval only to the v4 PositionManager, each for one of the pair's tokens and only when opening or adding. Anything else gives `contractNotAllowed` or `unexpectedSpender`.
 - Every address a liquidity step pays must be the account, and for an existing position `positionOwner` must be the account; otherwise `unexpectedRecipient`. Anyone may add to a v3 position, so this keeps an agent from depositing into someone else's. The owner is read again in the check before signing, and a failed read counts as another owner.
 - Both tokens of a liquidity action must be allowed. It counts nothing toward the caps, because the liquidity stays the account's; Autopilot may sign it within the rest of the Policy.
+- An ERC-20 approval to the v3 position manager, and a Permit2 approval to the v4 PositionManager, may each cover at most the deposit's maximum of that token (or reset to zero). The ETH a liquidity step sends may be at most the deposit's native maximum, and nothing when removing or collecting. Otherwise `contractNotAllowed`. The ERC-20 approval to Permit2 itself stays unlimited, as for swaps.
+- **The Autopilot deposit limit.** A deposit is not spending, but one into a pool priced wrongly loses part of its value to arbitrage, and Autopilot could repeat it. So `depositUsd + depositedLast24hUsd` above `autopilotDepositDailyUsd` gives `depositLimitExceeded`, and an unvalued deposit `valuationUnavailable`. Neither is a safety violation, so the deposit waits for the owner, who may approve it. Removing and collecting are never limited.
+  - `depositUsd` is the value of the deposit's maximum amounts, each quoted into the reference stablecoin from the source a swap would use (`depositValueUsd`), so no pool TWAP is involved.
+  - Each deposit's value is logged with its last submitted step, and `depositedSince` adds them up. Every deposit counts, the owner's too, as for spending, so the limit errs toward asking.
 
 **Known limits of the wallet tools.**
 - Gas is not capped or counted toward the caps. Autopilot signs only sends, wraps, unwraps and revokes of allowed tokens and recipients, so an agent cannot point it at a contract of its choosing.

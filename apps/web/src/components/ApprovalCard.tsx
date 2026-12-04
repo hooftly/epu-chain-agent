@@ -489,7 +489,12 @@ function Details({
             </>
           ) : null}
           <dt>Spending caps</dt>
-          <dd className="muted">Not counted: the liquidity stays yours.</dd>
+          <dd className="muted">
+            Not counted: the liquidity stays yours.
+            {s.op === "open" || s.op === "add"
+              ? " The deposit counts toward what Autopilot may deposit in a day."
+              : null}
+          </dd>
           {s.version === "v3" && (s.symbol0 === `W${native}` || s.symbol1 === `W${native}`) ? (
             <>
               <dt>Note</dt>

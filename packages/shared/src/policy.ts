@@ -23,6 +23,13 @@ export const Policy = z.object({
   allowedContracts: z.record(z.string(), z.array(Address)),
   perTxCapUsd: Usd,
   dailyCapUsd: Usd,
+  /**
+   * The most Autopilot may deposit into liquidity positions in 24 hours, in USD. A deposit stays
+   * the account's, so it counts nothing toward the caps above; this bounds what a pool priced
+   * wrongly can cost while no one is asked. Every deposit signed counts toward it, the owner's
+   * too. Past it, deposits wait for the owner, who may approve them.
+   */
+  autopilotDepositDailyUsd: Usd.default(1000),
   maxSlippageBps: z.number().int().min(0).max(10_000),
   autoLockMinutes: z.number().int().positive().nullable(),
   /** The Address Book. Adding an entry loosens the Policy; removing one tightens it. */
@@ -40,6 +47,7 @@ export const Violation = z.enum([
   "outputBelowMinimum",
   "perTxCapExceeded",
   "dailyCapExceeded",
+  "depositLimitExceeded",
   "valuationUnavailable",
   "expired",
   "foreignApproval",
