@@ -467,6 +467,48 @@ describe("liquidity", () => {
     expect(violations(input(v4, [hooked], s))).toContain("contractNotAllowed");
   });
 
+  test("approvals and the ETH a call sends are bounded by the deposit's maximums", () => {
+    const erc20 = (amount: bigint): PolicyStep => ({
+      to: USDC,
+      decoded: { kind: "erc20Approve", token: USDC, spender: V3, amount },
+    });
+    // v3: the position manager may be approved for the deposit, after a reset to zero.
+    expect(violations(input(open, [erc20(0n), erc20(3_000_000n), call()], spends))).toEqual([]);
+    expect(violations(input(open, [erc20(3_000_001n), call()], spends))).toContain(
+      "contractNotAllowed",
+    );
+    // v4: the Permit2 allowance and the ETH sent are bounded by each side's maximum.
+    const v4: Intent = {
+      ...open,
+      version: "v4",
+      manager: V4,
+      token0: NATIVE,
+      token1: USDC,
+      amount0Max: 10n ** 18n,
+      amount1Max: 3_000_000n,
+    };
+    const permit = (amount: bigint): PolicyStep => ({
+      to: PERMIT2,
+      decoded: { kind: "permit2Approve", token: USDC, spender: V4, amount, expiration: 9 },
+    });
+    const mint = (value: bigint) =>
+      call({ manager: V4, version: "v4", token0: NATIVE, token1: USDC, value });
+    const s = sim({ [NATIVE]: -1n, [USDC]: -1n });
+    expect(violations(input(v4, [permit(3_000_000n), mint(10n ** 18n)], s))).toEqual([]);
+    expect(violations(input(v4, [permit(3_000_001n), mint(0n)], s))).toContain(
+      "contractNotAllowed",
+    );
+    expect(violations(input(v4, [permit(1n), mint(10n ** 18n + 1n)], s))).toContain(
+      "contractNotAllowed",
+    );
+    // A withdrawal sends no ETH.
+    const remove: Intent = { ...open, op: "remove", tokenId: 7n, amount0Max: 0n, amount1Max: 0n };
+    const paying = call({ op: "remove", tokenId: 7n, liquidity: 5n, value: 1n });
+    expect(violations(input(remove, [paying], sim({}), { positionOwner: ACCOUNT }))).toContain(
+      "contractNotAllowed",
+    );
+  });
+
   test("only the profile's position manager, allowed, in one call", () => {
     const other: Intent = { ...open, manager: STRANGER };
     expect(violations(input(other, [call({ manager: STRANGER })], spends))).toContain(
