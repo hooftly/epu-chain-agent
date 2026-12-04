@@ -1,6 +1,7 @@
 import { AppError } from "@epu-chain/shared";
 import { bearerOf, type TokenStore } from "./auth/tokens.ts";
 import { errorResponse, json, matchPath, type Route } from "./http.ts";
+import { serveStatic } from "./static.ts";
 
 export interface ServerOptions {
   port: number;
@@ -10,6 +11,8 @@ export interface ServerOptions {
   /** Vault values, for scrubbing error messages. */
   secrets: () => readonly string[];
   log?: (line: Record<string, unknown>) => void;
+  /** Folder of the built UI, served for GET requests outside the API. */
+  staticDir?: string;
 }
 
 /**
@@ -57,8 +60,13 @@ export function createHandler(o: ServerOptions): (req: Request) => Promise<Respo
       throw new AppError("Forbidden", "cross-origin requests are refused");
 
     const candidates = o.routes.filter((r) => matchPath(r.path, url.pathname) !== null);
-    if (candidates.length === 0)
+    if (candidates.length === 0) {
+      if (req.method === "GET" && o.staticDir) {
+        const page = serveStatic(o.staticDir, url.pathname);
+        if (page) return page;
+      }
       return json({ error: { code: "NotFound", message: "no such route" } }, 404);
+    }
     const r = candidates.find((c) => c.method === req.method);
     if (!r)
       return json({ error: { code: "MethodNotAllowed", message: "method not allowed" } }, 405);
