@@ -11,6 +11,7 @@ import {
   PendingAction as PendingActionSchema,
   type PendingActionStatus,
   Policy,
+  type ToolRecord,
   toJson,
 } from "@epu-chain/shared";
 import { SCHEMA_V1, SCHEMA_VERSION } from "./schema.ts";
@@ -205,6 +206,66 @@ export class Store {
           .query<{ body: string }, []>("SELECT body FROM pending_actions ORDER BY created_at DESC")
           .all();
     return rows.map((r) => PendingActionSchema.parse(JSON.parse(r.body)));
+  }
+
+  // tool records -----------------------------------------------------------
+
+  /** Store a Tool record. Input and data that contain a vault value are refused. */
+  putToolRecord(r: ToolRecord): void {
+    const input = toJson(r.input ?? null);
+    const data = r.data === undefined ? null : toJson(r.data);
+    if (containsSecret(`${input}\n${data ?? ""}\n${r.error ?? ""}`, this.#secrets())) {
+      throw new AppError("BadRequest", "refusing to store a tool record that contains a secret");
+    }
+    this.db
+      .query(
+        `INSERT INTO tool_records (id, conversation_id, session_id, tool, input, status, data, error, started_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        r.id,
+        r.conversationId,
+        r.sessionId,
+        r.tool,
+        input,
+        r.status,
+        data,
+        r.error ?? null,
+        r.startedAt,
+        r.finishedAt,
+      );
+  }
+
+  listToolRecords(conversationId: string): ToolRecord[] {
+    return this.db
+      .query<
+        {
+          id: string;
+          conversation_id: string;
+          session_id: string;
+          tool: string;
+          input: string;
+          status: "ok" | "error";
+          data: string | null;
+          error: string | null;
+          started_at: number;
+          finished_at: number;
+        },
+        [string]
+      >("SELECT * FROM tool_records WHERE conversation_id = ? ORDER BY started_at, rowid")
+      .all(conversationId)
+      .map((r) => ({
+        id: r.id,
+        conversationId: r.conversation_id,
+        sessionId: r.session_id,
+        tool: r.tool,
+        input: JSON.parse(r.input),
+        status: r.status,
+        data: r.data === null ? null : JSON.parse(r.data),
+        ...(r.error === null ? {} : { error: r.error }),
+        startedAt: r.started_at,
+        finishedAt: r.finished_at,
+      }));
   }
 
   // activity ---------------------------------------------------------------
