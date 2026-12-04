@@ -377,6 +377,26 @@ describe("liquidity", () => {
     expect(violations({ ...ok, outflowUsdTwap: 1e9, spentLast24hUsd: 1e9 })).toEqual([]);
   });
 
+  test("a deposit may take each token only up to its maximum; a withdrawal takes nothing", () => {
+    const over = sim({ [USDC]: -3_000_001n, [WETH]: -(10n ** 18n) });
+    expect(violations(input(open, [approve(USDC, V3), call()], over))).toContain(
+      "unexpectedOutflow",
+    );
+    const DAI = mainnet.tokens.find((t) => t.symbol === "DAI")?.address as Address;
+    const other = sim({ [USDC]: -1n, [DAI]: -1n });
+    expect(violations(input(open, [approve(USDC, V3), call()], other))).toContain(
+      "unexpectedOutflow",
+    );
+    const remove: Intent = { ...open, op: "remove", tokenId: 7n, amount0Max: 0n, amount1Max: 0n };
+    const step = call({ op: "remove", tokenId: 7n, liquidity: 5n });
+    expect(
+      violations(input(remove, [step], sim({ [USDC]: 5n }), { positionOwner: ACCOUNT })),
+    ).toEqual([]);
+    expect(
+      violations(input(remove, [step], sim({ [WETH]: -1n }), { positionOwner: ACCOUNT })),
+    ).toContain("unexpectedOutflow");
+  });
+
   test("paying anyone but the account cannot be approved, even by the owner", () => {
     for (const recipients of [[STRANGER], [ACCOUNT, STRANGER], [mainnet.uniswap.permit2]]) {
       const r = evaluate(input(open, [call({ recipients })], spends));
