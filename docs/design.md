@@ -599,17 +599,25 @@ export interface HarnessRun {
 **What each setting is for:**
 - **Codex homes.**
   - A Codex home owned by the App is the only way found to stop Codex loading the user's global `AGENTS.md`. Neither `--ignore-user-config` nor `project_doc_max_bytes=0` stopped it.
-  - The user signs in once with Codex's own flow (`codex login`, run with that `CODEX_HOME`). The App never touches the resulting credential file (Req 7.2).
+  - The user signs in once with Codex's own flow: `epu-chain login codex` runs `codex login` with that `CODEX_HOME` in the user's terminal. The App never touches the resulting credential file (Req 7.2). Sign-in is read from `codex login status`.
+- **Codex turns.** `exec resume` has no `--sandbox` or `-C`, so the read-only sandbox is set with `-c sandbox_mode="read-only"` on every turn and the process runs in the session folder. The prompt goes on stdin (`-`), not in the arguments. `view_image` is not a 0.173.0 feature flag, so it is not passed.
+- **Codex tool names.** Codex offers MCP servers to the model as a deferred `mcp__epu` namespace, called from its `exec` tool as `tools.mcp__epu__<tool>`. The `AGENTS.md` written for Codex adds that sentence and the tool names to the App instructions.
 - **OMP flags.**
   - `--no-skills` is required. Without it, OMP made one model call per installed skill to summarize it (15 calls in the test), which a paid key would be billed for.
   - Its own `HOME` is required. Otherwise OMP writes every failed model request, conversation included, to `~/.omp/logs/http-400-requests/` in the user's real home.
   - MCP tools must be named in `--tools`. They are registered as `mcp__<server>_<tool>`, and without that flag they were not sent at all.
 - **The OMP agent directory** is App-owned and contains no subscription sign-ins (Req 7.4).
-- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The lockdown test checks this. The stub answers the first request with a scripted `spawn_agent` call, then captures the subagent's own model request and checks its tool list. If a subagent does not inherit the restrictions, the Codex connection is marked unavailable.
+- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The Daemon checks this at runtime, once per installed Codex version, before offering the connection or starting a conversation (`src/harness/codex-check.ts`):
+  - Codex runs once with the App's real flags, in a throwaway home, against a local scripted model on loopback. No real model is called.
+  - The model spawns a subagent and waits for it. Every model request is inspected: each agent's tools must be within the verified set (`exec`, `wait`, the user-question tools and the subagent tools), and its turn metadata must report the read-only sandbox.
+  - If the subagent makes no request or gets anything more, the connection is unavailable with reason `lockdownFailed`, and starting a Codex conversation is refused.
+  - During a turn, a `command_execution`, `file_change` or `web_search` item ends the turn with an error.
 
-**Still to confirm during implementation:**
-- `apply_patch` in Codex is refused under the read-only sandbox;
-- Codex loads `AGENTS.md` from the session folder under the isolated home.
+**Confirmed for Codex 0.173.0 (2026-12-04):**
+- `apply_patch` is refused under the read-only sandbox ("writing is blocked by read-only sandbox"), and no file is written;
+- MCP tool calls through `exec` run without an approval prompt;
+- Codex loads `AGENTS.md` from the session folder under the App-owned homes, and nothing from the user's own Codex home;
+- a subagent's request has the same tools as its parent minus the async user-question tools, under the read-only sandbox.
 
 **Turn handling.**
 - **Claude Code** keeps one process per conversation and reads one JSON user message per line on stdin.
@@ -621,6 +629,7 @@ export interface HarnessRun {
 - its version is below the tested minimum;
 - it reports it is not signed in;
 - its API key is not set yet;
+- its runtime lockdown check failed (Codex);
 - or the upstream check fails, through `GET /models` with the stored key (no model call).
 
 ### Model relay (`apps/daemon/src/relay`)
@@ -688,6 +697,7 @@ epu-chain lock                   # POST /api/lock
 epu-chain pause                  # POST /api/pause
 epu-chain resume                 # password prompt, then POST /api/owner/resume
 epu-chain daemon                 # start the Daemon in the foreground
+epu-chain login codex            # run `codex login` with the App's CODEX_HOME, in this terminal
 ```
 
 The CLI refuses to prompt unless stdin is a TTY. It has no `--password` flag and reads no password from the environment (Req 5.1–5.2, 17).
@@ -824,7 +834,7 @@ Live checks for each Harness are a manual checklist in `docs/testing.md`, and ar
 ## Open items to verify during implementation
 
 1. **Trading API permits.** *Resolved 2026-12-04:* `generatePermitAsTransaction: true` returns `permitTransaction` as an onchain `Permit2.approve` for the exact amount with `permitData: null`, so the proxy-approval flow is not needed. The decoder accepts the API's 22-byte calldata tag after the router arguments and nothing else.
-2. **Codex leftovers.** Confirm that `apply_patch` is refused under the read-only sandbox, that MCP tool calls run without an approval prompt in exec mode, and that `AGENTS.md` in the session folder is loaded. Subagent inheritance is a requirement, enforced by the lockdown test (see Harness adapters).
+2. **Codex leftovers.** *Resolved 2026-12-04:* see "Confirmed for Codex 0.173.0" under Harness adapters. Subagent inheritance is enforced at runtime by the lockdown check. A real ChatGPT sign-in through these flags is still to be tried by the owner.
 3. **Claude Code status.** Confirm that the subscription sign-in works with these settings, and find a status command that reports sign-in without reading credential files.
 4. **OMP tool names.** Read the exact `mcp__epu_…` names from OMP when the session starts (its "Unknown tools" message lists the registered names), rather than hard-coding them.
 5. **Codex terms.** Confirm OpenAI's terms for a third-party app that drives the unmodified Codex CLI with the user's own ChatGPT sign-in, before shipping that connection.
