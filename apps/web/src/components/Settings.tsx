@@ -11,7 +11,7 @@ import {
 } from "../api.ts";
 import { short } from "../format.ts";
 import { useApp } from "../state.tsx";
-import { REASONS } from "./Sidebar.tsx";
+import { reasonText } from "./Sidebar.tsx";
 import { Badge, Button, Empty, ErrorText, Field, PasswordForm } from "./ui.tsx";
 
 function secretLabel(name: string): string {
@@ -497,9 +497,7 @@ function Connections() {
               <div>
                 <div>{c.label}</div>
                 <div className="muted small">
-                  {c.available
-                    ? (c.status?.version ?? "ready")
-                    : (REASONS[c.reason ?? ""] ?? c.reason)}
+                  {c.available ? (c.status?.version ?? "ready") : reasonText(c)}
                 </div>
               </div>
             </div>

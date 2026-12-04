@@ -20,7 +20,15 @@ export const REASONS: Record<string, string> = {
   endpointUnreachable: "The endpoint could not be reached",
   keyRejected: "The API key was rejected",
   keyMissing: "Add an API key in Settings → Connections",
+  lockdownFailed: "This Codex version can't be restricted to the app's tools, so it is off",
 };
+
+/** Why a connection is unavailable, with the sign-in step for Codex. */
+export function reasonText(c: { harness: string; reason?: string }): string {
+  if (c.harness === "codex" && c.reason === "notSignedIn")
+    return "Not signed in; run `epu-chain login codex` in a terminal";
+  return REASONS[c.reason ?? ""] ?? c.reason ?? "";
+}
 
 function NewConversation({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { setView } = useApp();
@@ -80,7 +88,7 @@ function NewConversation({ open, onClose }: { open: boolean; onClose: () => void
                     ? c.status?.version
                       ? `${c.harness} ${c.status.version}`
                       : c.harness
-                    : (REASONS[c.reason ?? ""] ?? c.reason)}
+                    : reasonText(c)}
                 </div>
               </div>
             </div>
