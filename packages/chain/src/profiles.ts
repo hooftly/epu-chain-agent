@@ -90,6 +90,8 @@ export async function activateProfile(
   const chain = toViemChain(profile, rpcUrl);
   const client = createPublicClient({
     chain,
+    // A local fork mines instantly; poll receipts and blocks faster there.
+    pollingInterval: profile.fork ? 500 : 4_000,
     // Concurrent requests share one JSON-RPC batch (price history reads 48 past blocks at once).
     transport: http(rpcUrl, {
       timeout: opts.timeoutMs ?? 10_000,
