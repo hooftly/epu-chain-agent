@@ -58,7 +58,15 @@ export const SimResult = z.object({
   foreignApprovals: z.array(z.object({ token: Address, spender: Address })),
   /** ERC-721 transfers to or from the account. */
   nftTransfers: z
-    .array(z.object({ contract: Address, tokenId: UintIsh, direction: z.enum(["in", "out"]) }))
+    .array(
+      z.object({
+        contract: Address,
+        tokenId: UintIsh,
+        direction: z.enum(["in", "out"]),
+        /** How many, for an ERC-1155 token. Absent for an ERC-721 token, which is one. */
+        amount: UintIsh.optional(),
+      }),
+    )
     .default([]),
   revertReason: z.string().optional(),
 });

@@ -33,13 +33,21 @@ export function worseThanApproved(
   }
   const nftKey = (n: SimResult["nftTransfers"][number]) =>
     `${n.contract.toLowerCase()}:${n.tokenId}`;
-  const approvedOut = new Set(
-    approved.nftTransfers.filter((n) => n.direction === "out").map(nftKey),
-  );
-  const leaving = now.nftTransfers.find(
-    (n) => n.direction === "out" && !approvedOut.has(nftKey(n)),
-  );
-  if (leaving) return `NFT ${leaving.tokenId} of ${leaving.contract} would now leave the account`;
+  // How many of each NFT leave: one for ERC-721, the amount for ERC-1155.
+  const outgoing = (s: SimResult) => {
+    const m = new Map<string, bigint>();
+    for (const n of s.nftTransfers) {
+      if (n.direction === "out") m.set(nftKey(n), (m.get(nftKey(n)) ?? 0n) + (n.amount ?? 1n));
+    }
+    return m;
+  };
+  const allowedOut = outgoing(approved);
+  for (const [key, count] of outgoing(now)) {
+    if (count > (allowedOut.get(key) ?? 0n)) {
+      const [contract, tokenId] = key.split(":");
+      return `NFT ${tokenId} of ${contract} would now leave the account`;
+    }
+  }
   return null;
 }
 

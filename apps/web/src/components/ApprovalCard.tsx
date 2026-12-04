@@ -447,7 +447,9 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
                 key={`${n.contract}-${String(n.tokenId)}-${n.direction}`}
                 className={n.direction === "in" ? "good" : "bad"}
               >
-                {n.direction === "in" ? "+" : "−"} NFT #{String(n.tokenId)} of {short(n.contract)}
+                {n.direction === "in" ? "+" : "−"}
+                {n.amount !== undefined ? ` ${String(n.amount)} ×` : ""} NFT #{String(n.tokenId)} of{" "}
+                {short(n.contract)}
               </li>
             ))}
             <li className="muted small">gas not included</li>

@@ -5,7 +5,14 @@ import {
   type SimResult,
   type TxRequest,
 } from "@epu-chain/shared";
-import { decodeErrorResult, getAddress, type Hex, numberToHex, type PublicClient } from "viem";
+import {
+  decodeAbiParameters,
+  decodeErrorResult,
+  getAddress,
+  type Hex,
+  numberToHex,
+  type PublicClient,
+} from "viem";
 
 const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const APPROVAL = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925";
@@ -13,6 +20,9 @@ const APPROVAL = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3
 const PERMIT2_APPROVAL = "0xda9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b";
 /** ApprovalForAll(address indexed owner, address indexed operator, bool approved). */
 const APPROVAL_FOR_ALL = "0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31";
+/** ERC-1155 TransferSingle(operator, from, to, id, value) and TransferBatch(operator, from, to, ids, values). */
+const TRANSFER_SINGLE = "0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62";
+const TRANSFER_BATCH = "0x4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c0526c8f7fb";
 const DEPOSIT = "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c";
 const WITHDRAWAL = "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65";
 /** eth_simulateV1 reports native transfers as Transfer logs from this address. */
@@ -118,6 +128,33 @@ export async function simulateBundle(
         const contract = getAddress(log.address);
         if (eq(topicAddress(t1), from)) nfts.push({ contract, tokenId, direction: "out" });
         if (eq(topicAddress(t2), from)) nfts.push({ contract, tokenId, direction: "in" });
+      } else if (
+        (topic0 === TRANSFER_SINGLE || topic0 === TRANSFER_BATCH) &&
+        log.topics.length === 4
+      ) {
+        // ERC-1155: from and to are the second and third indexed topics; ids and values in data.
+        const contract = getAddress(log.address);
+        const [ids, values] =
+          topic0 === TRANSFER_SINGLE
+            ? (() => {
+                const [id, value] = decodeAbiParameters(
+                  [{ type: "uint256" }, { type: "uint256" }],
+                  log.data as Hex,
+                );
+                return [[id], [value]];
+              })()
+            : (decodeAbiParameters(
+                [{ type: "uint256[]" }, { type: "uint256[]" }],
+                log.data as Hex,
+              ) as [readonly bigint[], readonly bigint[]]);
+        for (const [i, tokenId] of ids.entries()) {
+          const n = values[i] ?? 0n;
+          if (n === 0n) continue;
+          if (eq(topicAddress(t2), from))
+            nfts.push({ contract, tokenId, direction: "out", amount: n });
+          if (eq(topicAddress(t3), from))
+            nfts.push({ contract, tokenId, direction: "in", amount: n });
+        }
       } else if (
         eq(log.address, profile.wrappedNative) &&
         topic0 === DEPOSIT &&
