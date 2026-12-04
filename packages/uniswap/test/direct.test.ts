@@ -28,12 +28,15 @@ import {
   encodePath,
   encodeReversedPath,
   type Hop,
+  MAX_SQRT_PRICE_LIMIT,
+  MIN_SQRT_PRICE_LIMIT,
   MSG_SENDER,
   maximumInFor,
   minimumOutFor,
   NO_ROUTE,
   type PathQuote,
   PERMIT_SECONDS,
+  partlyFilled,
   QUOTER_ABI,
   quoteDirect,
   routeString,
@@ -260,6 +263,33 @@ describe("quoting onchain", () => {
     expect(q.hops.map((h) => h.tokenOut)).toEqual([WETH, USDC]);
   });
 
+  test("a route that runs out of liquidity is not used, however much it quotes", async () => {
+    // The direct pool fills only part of the input (its price ends at the limit), so its larger
+    // output would set a minimum the full swap could never meet.
+    const { client } = scriptedChain((path) =>
+      path.length === ONE_HOP_HEX
+        ? { amount: 99n, sqrtAfter: [MAX_SQRT_PRICE_LIMIT] }
+        : { amount: 95n },
+    );
+    const q = await quoteDirect(client, mainnet, quoteInput(UNI, USDC, true, 100n));
+    expect(q.amountOut).toBe(95n);
+    expect(q.hops).toHaveLength(2);
+    // With every route partly filled, there is none.
+    const { client: dry } = scriptedChain(() => ({
+      amount: 50n,
+      sqrtAfter: [2n ** 96n, MIN_SQRT_PRICE_LIMIT],
+    }));
+    const e = await quoteDirect(dry, mainnet, quoteInput(UNI, USDC, true, 100n)).catch((x) => x);
+    expect(e.message).toBe(NO_ROUTE);
+  });
+
+  test("partly filled means a hop's price ended at a limit", () => {
+    expect(partlyFilled([2n ** 96n, 2n ** 90n])).toBe(false);
+    expect(partlyFilled([2n ** 96n, MIN_SQRT_PRICE_LIMIT])).toBe(true);
+    expect(partlyFilled([MAX_SQRT_PRICE_LIMIT])).toBe(true);
+    expect(partlyFilled([MAX_SQRT_PRICE_LIMIT + 1n, MIN_SQRT_PRICE_LIMIT - 1n])).toBe(false);
+  });
+
   test("every path reverting means no route can fill the amount", async () => {
     const { client } = scriptedChain(() => "revert");
     const e = await quoteDirect(client, mainnet, quoteInput(UNI, USDC, true, 100n)).catch((x) => x);
@@ -383,13 +413,33 @@ describe("building the swap", () => {
     ]);
   });
 
-  test("ETH to ERC-20, exact in: the router wraps the ETH sent and pays", () => {
+  test("ETH to ERC-20, exact in: the router wraps the ETH sent, pays, and returns any WETH left", () => {
     const { value, decoded } = decodeSwap(quote(NATIVE_TOKEN, USDC, true));
     expect(value).toBe(1_000n);
     expect(decoded).toEqual([
       { c: 0x0b, wrap: [router, 1_000n] },
       { c: 0x00, swap: [sender, 1_000n, 1_990n, path, false, []] },
+      { c: 0x0c, wrap: [sender, 0n] },
     ]);
+  });
+
+  test("ERC-20 to ERC-20 through WETH, exact in: returns any WETH left between the hops", () => {
+    const q: DirectQuote = {
+      ...quote(UNI, USDC, true),
+      hops: [
+        { pool: USDC, fee: 3_000, tokenIn: UNI, tokenOut: WETH },
+        { pool: USDC, fee: 500, tokenIn: WETH, tokenOut: USDC },
+      ],
+    };
+    const { value, decoded } = decodeSwap(q);
+    expect(value).toBe(0n);
+    expect(decoded).toEqual([
+      { c: 0x00, swap: [sender, 1_000n, 1_990n, encodePath(q.hops), true, []] },
+      { c: 0x0c, wrap: [sender, 0n] },
+    ]);
+    // Exact output takes only what the hops need, so nothing is left to return.
+    const out = decodeSwap({ ...q, tradeType: "EXACT_OUTPUT", maximumIn: 1_005n });
+    expect(out.decoded.map((d) => d.c)).toEqual([0x01]);
   });
 
   test("ERC-20 to ETH, exact in: the router takes the WETH and unwraps at least the minimum", () => {

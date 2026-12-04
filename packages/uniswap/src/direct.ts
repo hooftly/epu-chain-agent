@@ -174,6 +174,19 @@ export function bestQuote(quotes: readonly PathQuote[], exactIn: boolean): PathQ
   return best;
 }
 
+/**
+ * The price limits a v3 swap runs to when no limit is given (TickMath's bounds, one step in), as
+ * QuoterV2 and the Universal Router both set them. A hop whose price ends at one ran out of
+ * liquidity, so it used only part of its input.
+ */
+export const MIN_SQRT_PRICE_LIMIT = 4295128739n + 1n;
+export const MAX_SQRT_PRICE_LIMIT = 1461446703485210103287273052203988822378723970342n - 1n;
+
+/** True when a hop of an exact-input quote ran out of liquidity and filled only partly. */
+export function partlyFilled(sqrtPricesAfter: readonly bigint[]): boolean {
+  return sqrtPricesAfter.some((p) => p === MIN_SQRT_PRICE_LIMIT || p === MAX_SQRT_PRICE_LIMIT);
+}
+
 /** Every path was quoted and none can fill the amount. */
 export const NO_ROUTE = "no Uniswap v3 route can fill this amount; try a smaller one";
 
@@ -269,11 +282,15 @@ export async function quoteDirect(
   const quotes: PathQuote[] = [];
   answers.forEach((r, k) => {
     if (!r.success) return;
-    const [amount, , , gasEstimate] = decodeFunctionResult({
+    const [amount, sqrtPricesAfter, , gasEstimate] = decodeFunctionResult({
       abi: QUOTER_ABI,
       functionName,
       data: r.returnData,
     });
+    // QuoterV2 does not revert when exact input fills only partly; it quotes the part that fills.
+    // A minimum set from that part would let the swap leave the rest of the input unswapped.
+    // (Exact output reverts in the quoter when the full amount cannot be bought.)
+    if (exactIn && partlyFilled(sqrtPricesAfter)) return;
     quotes.push({ hops: paths[k] as Hop[], amount, gasEstimate });
   });
   const best = bestQuote(quotes, exactIn);
@@ -364,7 +381,9 @@ export async function directApprovals(
 /**
  * One Universal Router `execute` for the quote, paying the output to the account. ETH in is
  * wrapped by the router; ETH out is unwrapped by it; an exact-output swap from ETH refunds what
- * it did not use. See the table in docs/design.md.
+ * it did not use. An exact-input swap that leaves WETH in the router (ETH in, or a route through
+ * WETH) ends by returning any left there, in case a hop fills only partly within the slippage
+ * allowed. See the table in docs/design.md.
  */
 export function buildDirectSwap(
   profile: ChainProfile,
@@ -397,7 +416,7 @@ export function buildDirectSwap(
     inputs.push(
       encodeAbiParameters(WRAP_PARAMS, [MSG_SENDER, exactIn ? q.minimumOut : q.amountOut]),
     );
-  } else if (ethIn && !exactIn) {
+  } else if (ethIn || (exactIn && q.hops.length > 1)) {
     commands.push(COMMAND.UNWRAP_WETH);
     inputs.push(encodeAbiParameters(WRAP_PARAMS, [MSG_SENDER, 0n]));
   }
