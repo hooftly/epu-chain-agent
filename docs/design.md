@@ -583,7 +583,7 @@ export interface HarnessRun {
   - The files are rewritten at every launch. Each Harness keeps its own session history in its own home.
 - **Environment.** The environment is built from an allowlist: `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `XDG_RUNTIME_DIR`. Then the adapter sets `HOME` and its own variables.
 - **No Secrets.** Before spawning, the Daemon scans the arguments and environment for any vault value, and aborts on a match.
-- **MCP shim.** Every Harness gets the same MCP entry: `bun <app>/apps/shim/dist/shim.js`, with `EPU_MCP_URL` and `EPU_SESSION_TOKEN` in its environment.
+- **MCP shim.** Every Harness gets the same MCP entry: the Daemon's own Bun running the shim, bundled once per start into `$XDG_RUNTIME_DIR/epu-chain-agent/shim/shim.js`, with `EPU_MCP_URL` and `EPU_SESSION_TOKEN` in its environment.
 
 #### Verified lockdown (2026-12-03)
 
@@ -592,9 +592,9 @@ export interface HarnessRun {
 | Harness | Launch | What the model saw |
 |---|---|---|
 | Claude Code 2.1.336 | flags: `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --tools "" --strict-mcp-config --mcp-config <dir>/mcp.json --allowedTools "mcp__epu__*" --permission-mode dontAsk --setting-sources project --disable-slash-commands --system-prompt <App instructions> [--resume <id>]`; env: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; `HOME` is the user's real home, so their own sign-in works | Our MCP tools, plus Claude Code's inert `DeferredToolPlaceholder` ("never call this tool"). No user `CLAUDE.md`, memory, skills or hooks. The context is our prompt plus an environment block. |
-| Claude Code, API-key mode | the same, plus `--bare`; env `ANTHROPIC_BASE_URL=<relay>/relay/anthropic`, `ANTHROPIC_API_KEY=<relay token>` (`--bare` accepts only an API key or `apiKeyHelper`, and the relay accepts the token in `x-api-key`) | Our MCP tools only, with a 393-character system prompt before ours. |
+| Claude Code, API-key mode | the same, plus `--bare` and `--model <model>`; env `ANTHROPIC_BASE_URL=<relay>/relay/anthropic`, `ANTHROPIC_API_KEY=<relay token>`, and `HOME=<state>/home` (App-owned, since no sign-in is needed) (`--bare` accepts only an API key or `apiKeyHelper`, and the relay accepts the token in `x-api-key`) | Our MCP tools only, with a 393-character system prompt before ours. |
 | Codex CLI 0.173.0 | `codex exec --json --ignore-rules --skip-git-repo-check --sandbox read-only -C <dir>`; `--disable` each of `shell_tool unified_exec apps browser_use browser_use_external in_app_browser computer_use image_generation memories plugins hooks tool_suggest skill_search sleep_tool goals view_image`; `-c web_search="disabled"`; `-c mcp_servers.epu.{command,args,env}=…`; env `CODEX_HOME=<app>/codex-home`, `HOME=<app>/codex-user-home`; one process per turn, continued with `exec resume <id>` | Codex's code-mode `exec` tool (a JavaScript isolate with no file system or network) that calls nested tools. The nested tools left are `apply_patch`, the MCP resource readers and a clock. Top-level tools left: `wait`, `request_user_input`, `send_message_to_user_async`, and the subagent tools (`spawn_agent` and others), which `--disable multi_agent` did not remove. Our server appears as a deferred namespace. Four bundled Codex skills are described. There is no shell, web, browser or image tool, and no user `AGENTS.md` or skills. |
-| OMP 19.4.1 | `omp --mode rpc --no-ui --no-title --offline --no-skills --no-extensions --no-rules --no-context-files --no-lsp --cwd <dir> --model epu-relay/<model> --tools <mcp__epu_… names> --system-prompt <App instructions> --config <overlay: mcp.startupTimeoutMs 10000>`; env `PI_CODING_AGENT_DIR=<app>/omp-agent` (holds `models.yml` and `mcp.json`), `HOME=<app>/omp-home` | Our MCP tools, plus OMP's `report_issue`, which records a tool complaint locally. No user context files, skills or rules. |
+| OMP 19.4.1 | `omp --mode rpc --no-ui --no-title --offline --no-skills --no-extensions --no-rules --no-context-files --no-lsp --cwd <dir> --model epu-relay/<model> --tools <mcp__epu_… names> --system-prompt <App instructions> --config <overlay: mcp.startupTimeoutMs 10000>`; env `PI_CODING_AGENT_DIR=<state>/agent` (holds `models.yml` and `mcp.json`), `HOME=<state>/home`, where `<state>` is the conversation's App-owned folder | Our MCP tools, plus OMP's `report_issue`, which records a tool complaint locally. No user context files, skills or rules. |
 
 **What each setting is for:**
 - **Codex homes.**
@@ -620,7 +620,8 @@ export interface HarnessRun {
 - the Harness is not installed;
 - its version is below the tested minimum;
 - it reports it is not signed in;
-- or the relay's upstream check fails, through `GET /models` or a 1-token request.
+- its API key is not set yet;
+- or the upstream check fails, through `GET /models` with the stored key (no model call).
 
 ### Model relay (`apps/daemon/src/relay`)
 
@@ -729,10 +730,11 @@ CREATE INDEX activity_at ON activity(at);
 | `~/.foundry/keystores/<name>` | 0600 | Web3 Secret Storage v3 (scrypt) |
 | `$XDG_DATA_HOME/epu-chain-agent/vault.json` | 0600 | `VaultFile` |
 | `$XDG_DATA_HOME/epu-chain-agent/app.db` | 0600 | SQLite, no Secrets |
-| `$XDG_RUNTIME_DIR/epu-chain-agent/sessions/<id>/` | 0700 | `mcp.json` or `.omp/mcp.json`, `AGENTS.md`; rewritten at each launch |
+| `$XDG_RUNTIME_DIR/epu-chain-agent/sessions/<id>/` | 0700 | `mcp.json`, OMP's config overlay, `AGENTS.md`; created at each launch and removed when the session ends |
+| `$XDG_RUNTIME_DIR/epu-chain-agent/shim/shim.js` | 0700 dir | the MCP shim, bundled at Daemon start |
 | `$XDG_DATA_HOME/epu-chain-agent/codex-home/` | 0700 | Codex's own state and the user's Codex sign-in (written by `codex login`, never read by the App) |
-| `$XDG_DATA_HOME/epu-chain-agent/codex-user-home/`, `omp-home/` | 0700 | `HOME` for Codex and OMP, so they never read or write the user's real home |
-| `$XDG_DATA_HOME/epu-chain-agent/omp-agent/` | 0700 | `models.yml` (relay URL and Relay Token only), `mcp.json`, OMP sessions |
+| `$XDG_DATA_HOME/epu-chain-agent/codex-user-home/` | 0700 | `HOME` for Codex, so it never reads or writes the user's real home |
+| `$XDG_DATA_HOME/epu-chain-agent/harness/<conversation>/` | 0700 | per conversation: `home/` (`HOME` for OMP, and for Claude Code in API-key mode), `agent/` (OMP's `models.yml` with the relay URL and Relay Token only, `mcp.json`, OMP sessions) |
 | `chains/*.json` (repo) and `$XDG_CONFIG_HOME/epu-chain-agent/chains/*.json` (user) | – | Chain Profiles (no RPC URLs) |
 
 ## Correctness Properties

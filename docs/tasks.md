@@ -292,9 +292,9 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
     - _Requirements: 6.2, 6.5, 7.1–7.3, 14.5_
   - [ ] 14.3 Implement the OMP adapter in `src/harness/omp.ts`
     - Details:
-      - Write `omp-agent/models.yml` (provider `epu-relay`, `openai-completions`, relay URL and Relay Token) and `mcp.json`.
-      - Set `HOME` to `omp-home`.
-      - Read the `mcp__epu_…` tool names at startup.
+      - Write `agent/models.yml` (provider `epu-relay`, `openai-completions`, relay URL and Relay Token) and `mcp.json` in the conversation's App-owned folder.
+      - Set `HOME` to that folder's `home/`.
+      - Name the `mcp__epu_…` tools from the Daemon's registry.
       - Launch with the design's verified flags in RPC mode.
       - Map RPC events and use `prompt` and `abort`.
       - Model list from the relay's `/v1/models`.
