@@ -177,6 +177,50 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
     expect((await balanceOf(UNI)) - before).toBe(parseUnits("1", 18));
   }, 180_000);
 
+  test("USDC to ETH, exact out: unwraps exactly the amount bought", async () => {
+    const usdc = await balanceOf(USDC);
+    const ethBefore = await ethBalance();
+    const prepared = await prepareSwap(
+      h.app,
+      { tokenIn: "USDC", tokenOut: "ETH", amount: "0.001", side: "exactOut" },
+      null,
+    );
+    // The last Permit2 allowance was for the previous swap's maximum, so a new one is needed.
+    expect(prepared.decoded.map((d) => d.kind)).toEqual(["permit2Approve", "routerExecute"]);
+    expect(prepared.sim.revertReason).toBeUndefined();
+    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    const final = await run(prepared);
+    expect(final.status).toBe("confirmed");
+    const { client } = await h.app.activeChain();
+    let gas = 0n;
+    for (const hash of final.txHashes) {
+      const r = await client.getTransactionReceipt({ hash: hash as `0x${string}` });
+      gas += r.gasUsed * r.effectiveGasPrice;
+    }
+    expect((await ethBalance()) - ethBefore + gas).toBe(parseUnits("0.001", 18));
+    expect(usdc - (await balanceOf(USDC))).toBe(prepared.summary.amountIn);
+  }, 180_000);
+
+  test("UNI to USDC, exact in: a new input token gets both approvals", async () => {
+    const usdc = await balanceOf(USDC);
+    const prepared = await prepareSwap(
+      h.app,
+      { tokenIn: "UNI", tokenOut: "USDC", amount: "1", side: "exactIn" },
+      null,
+    );
+    expect(prepared.decoded.map((d) => d.kind)).toEqual([
+      "erc20Approve",
+      "permit2Approve",
+      "routerExecute",
+    ]);
+    expect(prepared.sim.revertReason).toBeUndefined();
+    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    const final = await run(prepared);
+    expect(final.status).toBe("confirmed");
+    expect(await balanceOf(UNI)).toBe(0n);
+    expect((await balanceOf(USDC)) - usdc).toBeGreaterThanOrEqual(prepared.summary.minimumOut);
+  }, 180_000);
+
   test("a quote far off the 30-minute average price is refused before anything is prepared", async () => {
     // Thousands of ETH move the UNI pools well past the 5% limit.
     await expect(
@@ -186,7 +230,7 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
 
   test("the activity log has the trail and no RPC URL", () => {
     const events = h.app.store.listActivity({ limit: 1000 });
-    expect(events.filter((e) => e.type === "action.confirmed").length).toBe(4);
+    expect(events.filter((e) => e.type === "action.confirmed").length).toBe(6);
     expect(JSON.stringify(events)).not.toContain(url);
   });
 });
