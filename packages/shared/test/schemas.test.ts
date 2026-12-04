@@ -90,6 +90,8 @@ describe("PendingAction JSON round trip", () => {
         tokenOut: WETH,
         symbolIn: "ETH",
         symbolOut: "USDC",
+        decimalsIn: 18,
+        decimalsOut: 6,
         amountIn: 10n ** 18n,
         amountOut: 3_000_000_000n,
         minimumOut: 2_985_000_000n,

@@ -53,6 +53,8 @@ export const SwapSummary = z.object({
   tokenOut: Address,
   symbolIn: z.string(),
   symbolOut: z.string(),
+  decimalsIn: z.number().int().min(0).max(36),
+  decimalsOut: z.number().int().min(0).max(36),
   amountIn: UintIsh,
   amountOut: UintIsh,
   minimumOut: UintIsh,
