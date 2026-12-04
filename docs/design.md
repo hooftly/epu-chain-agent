@@ -414,7 +414,7 @@ export function decodeStep(p: ChainProfile, tx: TxRequest): DecodedStep; // thro
 
 **Building a swap without a key** (the direct route, Req 11.7). The Trading API is used when a key is set and the profile's `uniswap.tradingApi` is true; otherwise the Daemon routes the swap itself:
 1. Resolve the tokens and the slippage as above. Native ETH swaps through the wrapped native token.
-2. `quoteDirect` picks the path with the most output (exact input) or the least input (exact output). `minimumOut` is `amountOut × (1 − slippage)`, rounded up; `maximumIn` is `amountIn × (1 + slippage)`, rounded down.
+2. `quoteDirect` picks the path with the most output (exact input) or the least input (exact output). If every path reverts, no v3 route can fill the amount (`UnavailableOnChain`). If the quote call itself fails, the error says the RPC did not answer (`UpstreamError`) and leaves out the RPC's own error text, which can carry its URL. A fork profile's RPC timeout is 60 seconds instead of 10, since a fresh fork loads the state a large quote touches from its upstream. `minimumOut` is `amountOut × (1 − slippage)`, rounded up; `maximumIn` is `amountIn × (1 + slippage)`, rounded down.
 3. Value both sides at the 30-minute TWAP. If the output is worth more than 5% less than the input, refuse (Req 11.8). A missing TWAP leaves the Policy's `valuationUnavailable` to decide.
 4. For ERC-20 input, `directApprovals` returns, as needed:
    - `approve(Permit2, 0)` when an allowance is set but too small, for tokens like USDT that refuse to change a non-zero allowance;
@@ -430,6 +430,8 @@ export function decodeStep(p: ChainProfile, tx: TxRequest): DecodedStep; // thro
    | ERC-20 → ERC-20, exact out | `V3_SWAP_EXACT_OUT(MSG_SENDER, amountOut, maximumIn, reversed path, payerIsUser)` | 0 |
    | ETH → ERC-20, exact out | `WRAP_ETH(ADDRESS_THIS, maximumIn)`, `V3_SWAP_EXACT_OUT(MSG_SENDER, …, router pays)`, `UNWRAP_WETH(MSG_SENDER, 0)` to refund what was not used | maximumIn |
    | ERC-20 → ETH, exact out | `V3_SWAP_EXACT_OUT(ADDRESS_THIS, …, payerIsUser)`, `UNWRAP_WETH(MSG_SENDER, amountOut)` | 0 |
+
+   Since Universal Router 2.1, each v3 swap input also ends with `uint256[] minHopPriceX36`, per-hop price floors. It is sent empty, as the Trading API sends it; the swap's own limit and the simulation bound the result. A unit test checks the layout against a recorded Trading API swap.
 
 6. From here the steps go through the same checks as a Trading API swap: target, sender and chain, decoding, bundle simulation and the Policy. The Pending Action's summary carries `source: "direct"`, and its route string names the pools.
 

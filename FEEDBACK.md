@@ -39,4 +39,10 @@ Entries are added as each part of the integration lands.
   - `[v4] 100.00% = [0.05%] [10] [0x000…] 0x<poolId>` for V4, which appears to add the tick spacing and the hooks address.
 
   We turn these into plain words ("65% through one Uniswap v3 pool (0.05% fee)") and fall back to the raw string for any other shape. A short grammar in the docs, or a structured route field next to it, would let clients rely on it.
-Integration code: [`packages/uniswap/src/trading-api.ts`](packages/uniswap/src/trading-api.ts) and [`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts).
+### 2026-12-04: Swaps without a Trading API key
+
+For users without a key, the app quotes Uniswap v3 pools through QuoterV2 and encodes the Universal Router call itself.
+
+- **Universal Router 2.1 changed the v3 swap input.** `V3_SWAP_EXACT_IN` and `V3_SWAP_EXACT_OUT` now take a sixth field, `uint256[] minHopPriceX36`. Input encoded with the earlier five fields reverts with `SliceOutOfBounds()`, which does not point at the cause. We found it by decoding a `/swap` response and then reading `Dispatcher.sol`. A note in the command reference, plus a changelog entry for integrators who build calldata themselves, would save that detour. We send the array empty, as the Trading API does.
+
+Integration code: [`packages/uniswap/src/trading-api.ts`](packages/uniswap/src/trading-api.ts), [`packages/uniswap/src/direct.ts`](packages/uniswap/src/direct.ts) and [`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts).
