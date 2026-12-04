@@ -41,6 +41,7 @@
         "@epu-chain/shared": "workspace:*",
         "ethers": "6.17.0",
         "viem": "2.58.8",
+        "zod": "4.6.7",
       },
     },
     "packages/policy": {
