@@ -1,11 +1,25 @@
 import { AppError, NATIVE_TOKEN } from "@epu-chain/shared";
-import { deepest, findV3Pools, HISTORY_WINDOWS, poolToken, spotPrice } from "@epu-chain/uniswap";
+import {
+  deepest,
+  findV3Pools,
+  findV4Pools,
+  HISTORY_WINDOWS,
+  poolToken,
+  priceFromSqrt,
+  spotPrice,
+} from "@epu-chain/uniswap";
 import { isAddress } from "viem";
 import { z } from "zod";
 import { prepareSwap, quoteSwap } from "../actions/prepare.ts";
 import { submitPrepared } from "../actions/runner.ts";
 import { nativeToken, resolveToken } from "../actions/tokens.ts";
-import { allocationChart, priceHistoryChart, quoteBreakdownChart } from "./charts.ts";
+import {
+  allocationChart,
+  positionRangeChart,
+  priceHistoryChart,
+  quoteBreakdownChart,
+} from "./charts.ts";
+import { LP_TOOLS } from "./lp-tools.ts";
 import { defineTool, summary, type Tool } from "./registry.ts";
 import { actionView, pairHistory, portfolio, quoteView, referenceStable, round } from "./views.ts";
 import { WALLET_TOOLS } from "./wallet-tools.ts";
@@ -128,7 +142,7 @@ const findPools = defineTool({
   name: "find_pools",
   tier: "read",
   description:
-    "Uniswap v3 pools for a token pair across the standard fee tiers, with in-range liquidity and the spot price in the deepest pool.",
+    "Uniswap pools for a token pair: v3 pools across the standard fee tiers, with in-range liquidity and the spot price in the deepest pool, and v4 pools without hooks. On v4, ETH and WETH pools are different pools.",
   input: z.object({
     tokenA: tokenArg("First token"),
     tokenB: tokenArg("Second token"),
@@ -140,7 +154,10 @@ const findPools = defineTool({
       resolveToken(client, profile, tokenA),
       resolveToken(client, profile, tokenB),
     ]);
-    const pools = await findV3Pools(client, profile, a.address, b.address);
+    const [pools, v4] = await Promise.all([
+      findV3Pools(client, profile, a.address, b.address),
+      findV4Pools(client, profile, a.address, b.address).catch(() => []),
+    ]);
     const best = deepest(pools);
     const spot = best
       ? await spotPrice(client, best, poolToken(profile, a.address)).catch(() => null)
@@ -160,6 +177,18 @@ const findPools = defineTool({
         best && spot
           ? { price: round(spot.price), source: spot.source, blockNumber: spot.blockNumber }
           : null,
+      v4Pools: v4
+        .sort((x, y) => (y.liquidity > x.liquidity ? 1 : y.liquidity < x.liquidity ? -1 : 0))
+        .map((p) => ({
+          id: p.id,
+          feePct: p.key.fee / 10_000,
+          tickSpacing: p.key.tickSpacing,
+          liquidity: p.liquidity,
+          // token1 per token0, in the pool's own order.
+          price: `${round(priceFromSqrt(p.sqrtPriceX96, p.decimals0, p.decimals1))} ${
+            p.key.currency1 === b.address ? b.symbol : a.symbol
+          } per ${p.key.currency0 === a.address ? a.symbol : b.symbol}`,
+        })),
     };
     return { text: summary(data), data };
   },
@@ -216,9 +245,9 @@ const showChart = defineTool({
   name: "show_chart",
   tier: "read",
   description:
-    "Show the user a chart. The app computes the data itself from fresh reads: allocation (params: chain?), price_history (params: base, quote?, window), quote_breakdown (params: tokenIn, tokenOut, amount, side?).",
+    "Show the user a chart. The app computes the data itself from fresh reads: allocation (params: chain?), price_history (params: base, quote?, window), quote_breakdown (params: tokenIn, tokenOut, amount, side?), position_range (params: version, positionId, window?) for a liquidity position's range against the price.",
   input: z.object({
-    kind: z.enum(["allocation", "price_history", "quote_breakdown"]),
+    kind: z.enum(["allocation", "price_history", "quote_breakdown", "position_range"]),
     params: z
       .object({
         chain: chainArg,
@@ -229,6 +258,8 @@ const showChart = defineTool({
         tokenOut: z.string().optional(),
         amount: z.string().optional(),
         side: z.enum(["exactIn", "exactOut"]).optional(),
+        version: z.enum(["v3", "v4"]).optional(),
+        positionId: z.string().regex(/^\d+$/).optional(),
       })
       .default({}),
   }),
@@ -241,6 +272,19 @@ const showChart = defineTool({
         throw new AppError("BadRequest", "price_history needs params.base and params.window");
       }
       chart = await priceHistoryChart(app, params.base, params.quote, params.window);
+    } else if (kind === "position_range") {
+      if (!params.version || !params.positionId) {
+        throw new AppError(
+          "BadRequest",
+          "position_range needs params.version and params.positionId",
+        );
+      }
+      chart = await positionRangeChart(
+        app,
+        params.version,
+        BigInt(params.positionId),
+        params.window ?? "7d",
+      );
     } else {
       const amount = amountArg.safeParse(params.amount);
       if (!params.tokenIn || !params.tokenOut || !amount.success) {
@@ -348,5 +392,6 @@ export const TOOLS: readonly Tool[] = [
   listActivity,
   prepareSwapTool,
   ...WALLET_TOOLS,
+  ...LP_TOOLS,
   pauseAutopilot,
 ];
