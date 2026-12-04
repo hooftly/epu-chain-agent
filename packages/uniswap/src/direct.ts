@@ -6,6 +6,8 @@ import {
   TxRequest,
 } from "@epu-chain/shared";
 import {
+  BaseError,
+  ContractFunctionRevertedError,
   encodeAbiParameters,
   encodeFunctionData,
   encodePacked,
@@ -15,6 +17,7 @@ import {
   type PublicClient,
   parseAbi,
   parseAbiParameters,
+  TimeoutError,
   toHex,
 } from "viem";
 import { ERC20_APPROVE_ABI, PERMIT2_APPROVE_ABI, ROUTER_EXECUTE_ABI } from "./decode.ts";
@@ -54,8 +57,12 @@ export const COMMAND = {
 /** Universal Router recipient constants: the caller, and the router itself. */
 export const MSG_SENDER = "0x0000000000000000000000000000000000000001";
 export const ADDRESS_THIS = "0x0000000000000000000000000000000000000002";
+/**
+ * Since Universal Router 2.1 a v3 swap also takes per-hop price floors. They are left empty, as the
+ * Trading API sends them: the swap's own limit and the Policy's simulation bound the result.
+ */
 export const V3_SWAP_PARAMS = parseAbiParameters(
-  "address recipient, uint256 amount, uint256 limit, bytes path, bool payerIsUser",
+  "address recipient, uint256 amount, uint256 limit, bytes path, bool payerIsUser, uint256[] minHopPriceX36",
 );
 export const WRAP_PARAMS = parseAbiParameters("address recipient, uint256 amountMin");
 /** How long a Permit2 allowance to the router lasts, as the Trading API's permits do. */
@@ -166,6 +173,31 @@ export function bestQuote(quotes: readonly PathQuote[], exactIn: boolean): PathQ
   return best;
 }
 
+/**
+ * Why no path gave a quote. If every path reverted, no v3 route can fill the amount. If the call
+ * itself failed (viem then marks every path failed with the same network error), the chain did not
+ * answer; saying "no route" would be wrong. viem's own text is left out: it can carry the RPC URL.
+ */
+export function noQuoteError(failures: readonly unknown[]): AppError {
+  const unanswered = failures.find(
+    (e) => !(e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionRevertedError)),
+  );
+  if (unanswered === undefined) {
+    return new AppError(
+      "UnavailableOnChain",
+      "no Uniswap v3 route can fill this amount; try a smaller one",
+    );
+  }
+  const timedOut =
+    unanswered instanceof BaseError && unanswered.walk((x) => x instanceof TimeoutError) !== null;
+  return new AppError(
+    "UpstreamError",
+    timedOut
+      ? "the RPC took too long to answer the onchain quote; try again"
+      : "the RPC could not answer the onchain quote; try again",
+  );
+}
+
 /** quoted × (1 − bps), rounded up: the same floor the Policy checks against. */
 export function minimumOutFor(quoted: bigint, slippageBps: number): bigint {
   return (quoted * (10_000n - BigInt(slippageBps)) + 9_999n) / 10_000n;
@@ -234,18 +266,17 @@ export async function quoteDirect(
     blockNumber,
   });
   const quotes: PathQuote[] = [];
+  const failures: unknown[] = [];
   results.forEach((r, k) => {
-    if (r.status !== "success") return;
+    if (r.status !== "success") {
+      failures.push(r.error);
+      return;
+    }
     const [amount, , , gasEstimate] = r.result as readonly [bigint, unknown, unknown, bigint];
     quotes.push({ hops: paths[k] as Hop[], amount, gasEstimate });
   });
   const best = bestQuote(quotes, exactIn);
-  if (!best) {
-    throw new AppError(
-      "UnavailableOnChain",
-      "no Uniswap v3 route can fill this amount; try a smaller one",
-    );
-  }
+  if (!best) throw noQuoteError(failures);
 
   const amountIn = exactIn ? i.amount : best.amount;
   const amountOut = exactIn ? best.amount : i.amount;
@@ -356,8 +387,8 @@ export function buildDirectSwap(
     encodeAbiParameters(
       V3_SWAP_PARAMS,
       exactIn
-        ? [recipient, q.amountIn, q.minimumOut, encodePath(q.hops), !ethIn]
-        : [recipient, q.amountOut, q.maximumIn, encodeReversedPath(q.hops), !ethIn],
+        ? [recipient, q.amountIn, q.minimumOut, encodePath(q.hops), !ethIn, []]
+        : [recipient, q.amountOut, q.maximumIn, encodeReversedPath(q.hops), !ethIn, []],
     ),
   );
   if (ethOut) {

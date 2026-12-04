@@ -3,12 +3,17 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Address, ChainProfile, NATIVE_TOKEN } from "@epu-chain/shared";
 import {
+  BaseError,
+  ContractFunctionRevertedError,
   decodeAbiParameters,
   decodeFunctionData,
+  encodeAbiParameters,
   getAddress,
   type Hex,
   maxUint256,
   type PublicClient,
+  parseAbi,
+  TimeoutError,
 } from "viem";
 import { decodeStep, ROUTER_EXECUTE_ABI } from "../src/decode.ts";
 import {
@@ -24,6 +29,7 @@ import {
   MSG_SENDER,
   maximumInFor,
   minimumOutFor,
+  noQuoteError,
   type PathQuote,
   PERMIT_SECONDS,
   routeString,
@@ -135,6 +141,40 @@ describe("choosing a quote", () => {
   });
 });
 
+describe("when no path quotes", () => {
+  const abi = parseAbi([
+    "function quoteExactInput(bytes path, uint256 amountIn) view returns (uint256)",
+  ]);
+  const reverted = () =>
+    new BaseError("call failed", {
+      cause: new ContractFunctionRevertedError({
+        abi,
+        functionName: "quoteExactInput",
+        data: "0x",
+      }),
+    });
+  const secret = "http://127.0.0.1:9/secret-key";
+
+  test("every path reverting means no route can fill the amount", () => {
+    const e = noQuoteError([reverted(), reverted()]);
+    expect(e.code).toBe("UnavailableOnChain");
+    expect(e.message).toContain("no Uniswap v3 route");
+  });
+
+  test("a call that never answered is the RPC's failure, and its URL is not repeated", () => {
+    const timeout = new BaseError("call failed", {
+      cause: new TimeoutError({ body: {}, url: secret }),
+    });
+    const e = noQuoteError([timeout, timeout]);
+    expect(e.code).toBe("UpstreamError");
+    expect(e.message).toContain("took too long");
+    expect(JSON.stringify(e)).not.toContain("secret-key");
+    expect(noQuoteError([reverted(), new Error("socket hang up")]).message).toContain(
+      "could not answer",
+    );
+  });
+});
+
 describe("slippage bounds", () => {
   test("minimum out rounds up, maximum in rounds down", () => {
     expect(minimumOutFor(10_000n, 50)).toBe(9_950n);
@@ -195,6 +235,26 @@ function decodeSwap(q: DirectQuote) {
 }
 
 describe("building the swap", () => {
+  test("a v3 swap input has the router's layout, as in a recorded Trading API swap", () => {
+    // USDC to ETH: commands 0x00 (V3_SWAP_EXACT_IN), 0x0c (UNWRAP_WETH). The calldata ends with
+    // the API's 22-byte suffix.
+    const recorded = JSON.parse(
+      readFileSync(join(import.meta.dir, "fixtures", "trading-api", "swap-usdc-eth.json"), "utf8"),
+    ).response.swap.data as string;
+    const { args } = decodeFunctionData({
+      abi: ROUTER_EXECUTE_ABI,
+      data: recorded.slice(0, -44) as Hex,
+    });
+    const [commands, inputs] = args as [Hex, readonly Hex[], bigint];
+    expect(commands).toBe("0x000c");
+    const swap = inputs[0] as Hex;
+    const fields = decodeAbiParameters(V3_SWAP_PARAMS, swap);
+    expect(encodeAbiParameters(V3_SWAP_PARAMS, fields)).toBe(swap);
+    expect(fields[5]).toEqual([]);
+    const unwrap = inputs[1] as Hex;
+    expect(encodeAbiParameters(WRAP_PARAMS, decodeAbiParameters(WRAP_PARAMS, unwrap))).toBe(unwrap);
+  });
+
   const sender = getAddress(MSG_SENDER);
   const router = getAddress(ADDRESS_THIS);
   const path = encodePath([{ pool: USDC, fee: 500, tokenIn: WETH, tokenOut: USDC }]);
@@ -204,7 +264,10 @@ describe("building the swap", () => {
     const { value, decoded } = decodeSwap(quote(UNI, USDC, true));
     expect(value).toBe(0n);
     expect(decoded).toEqual([
-      { c: 0x00, swap: [sender, 1_000n, 1_990n, encodePath(quote(UNI, USDC, true).hops), true] },
+      {
+        c: 0x00,
+        swap: [sender, 1_000n, 1_990n, encodePath(quote(UNI, USDC, true).hops), true, []],
+      },
     ]);
   });
 
@@ -213,7 +276,7 @@ describe("building the swap", () => {
     expect(value).toBe(1_000n);
     expect(decoded).toEqual([
       { c: 0x0b, wrap: [router, 1_000n] },
-      { c: 0x00, swap: [sender, 1_000n, 1_990n, path, false] },
+      { c: 0x00, swap: [sender, 1_000n, 1_990n, path, false, []] },
     ]);
   });
 
@@ -221,7 +284,7 @@ describe("building the swap", () => {
     const { value, decoded } = decodeSwap(quote(USDC, NATIVE_TOKEN, true));
     expect(value).toBe(0n);
     expect(decoded).toEqual([
-      { c: 0x00, swap: [router, 1_000n, 1_990n, back, true] },
+      { c: 0x00, swap: [router, 1_000n, 1_990n, back, true, []] },
       { c: 0x0c, wrap: [sender, 1_990n] },
     ]);
   });
@@ -231,7 +294,7 @@ describe("building the swap", () => {
     const { value, decoded } = decodeSwap(q);
     expect(value).toBe(0n);
     expect(decoded).toEqual([
-      { c: 0x01, swap: [sender, 2_000n, 1_005n, encodeReversedPath(q.hops), true] },
+      { c: 0x01, swap: [sender, 2_000n, 1_005n, encodeReversedPath(q.hops), true, []] },
     ]);
   });
 
@@ -248,6 +311,7 @@ describe("building the swap", () => {
           1_005n,
           encodePath([{ pool: USDC, fee: 500, tokenIn: USDC, tokenOut: WETH }]),
           false,
+          [],
         ],
       },
       { c: 0x0c, wrap: [sender, 0n] },
@@ -259,7 +323,7 @@ describe("building the swap", () => {
     const { value, decoded } = decodeSwap(q);
     expect(value).toBe(0n);
     expect(decoded).toEqual([
-      { c: 0x01, swap: [router, 2_000n, 1_005n, encodeReversedPath(q.hops), true] },
+      { c: 0x01, swap: [router, 2_000n, 1_005n, encodeReversedPath(q.hops), true, []] },
       { c: 0x0c, wrap: [sender, 2_000n] },
     ]);
   });
