@@ -341,7 +341,7 @@ export class Conversations {
       let apiReason = (await harnessReason("claude-code", api)).reason;
       if (!apiReason && !key) apiReason = "keyMissing";
       if (!apiReason && key)
-        apiReason = await this.#check(`${ANTHROPIC_API}/models`, {
+        apiReason = await this.#check(`${this.#o.anthropicBase ?? ANTHROPIC_API}/models`, {
           "x-api-key": key,
           "anthropic-version": "2023-06-01",
         });
