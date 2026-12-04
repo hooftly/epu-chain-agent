@@ -66,10 +66,16 @@ function forwardHeaders(req: Request): Headers {
   return out;
 }
 
-function responseHeaders(res: Response): Headers {
+/** An error body larger than this is cut before it is checked and returned. */
+const MAX_ERROR_BODY = 256 * 1024;
+
+function responseHeaders(res: Response, secrets: readonly string[]): Headers {
   const out = new Headers();
   for (const [name, value] of res.headers) {
-    if (!DROP_RESPONSE.has(name.toLowerCase())) out.set(name, value);
+    if (DROP_RESPONSE.has(name.toLowerCase())) continue;
+    // A header that echoes a credential is dropped.
+    if (secrets.some((s) => s.length >= 8 && value.includes(s))) continue;
+    out.set(name, value);
   }
   out.set("cache-control", "no-store");
   return out;
@@ -77,8 +83,10 @@ function responseHeaders(res: Response): Headers {
 
 /**
  * The model relay. A Relay Token maps to one session's upstream; the request goes there with the
- * credential taken from the vault, and the response streams back unchanged. Nothing about the
- * request body, response body or credentials is logged.
+ * credential taken from the vault, and a successful response streams back unchanged. An error
+ * response is read whole and any Secret in it redacted first: providers often quote the key they
+ * were sent, and the Harness would pass that text on to the model. Nothing about the request
+ * body, response body or credentials is logged.
  */
 export function relayRoutes(
   app: App,
@@ -126,7 +134,14 @@ export function relayRoutes(
         await res.body?.cancel();
         throw new AppError("UpstreamError", "the model provider answered with a redirect");
       }
-      return new Response(res.body, { status: res.status, headers: responseHeaders(res) });
+      const secrets = app.wallet.secretValues();
+      const out = responseHeaders(res, secrets);
+      if (res.ok) return new Response(res.body, { status: res.status, headers: out });
+      const raw = await res.text().catch(() => "");
+      return new Response(app.redactText(raw.slice(0, MAX_ERROR_BODY)), {
+        status: res.status,
+        headers: out,
+      });
     },
   }));
 }
