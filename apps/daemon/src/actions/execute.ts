@@ -6,13 +6,37 @@ import {
   type PendingAction,
 } from "@epu-chain/shared";
 import { decodeContractCall, decodeStep } from "@epu-chain/uniswap";
-import type { Hex } from "viem";
+import { type Hex, keccak256, type TransactionReceipt, toHex } from "viem";
 import type { App } from "../app.ts";
+import { saveV4Ids } from "../mcp/positions.ts";
 import { signGate } from "./gate.ts";
 import { policyCheck, spendersFor } from "./prepare.ts";
 import { simulateBundle } from "./simulate.ts";
 
 export const RECEIPT_TIMEOUT_MS = 3 * 60 * 1000;
+const TRANSFER = keccak256(toHex("Transfer(address,address,uint256)"));
+
+/**
+ * The ID of a v4 position the receipt shows the PositionManager minting to the account, if any.
+ * The v4 PositionManager cannot list an owner's positions, so the App keeps the IDs it minted.
+ */
+function mintedV4Id(action: PendingAction, receipt: TransactionReceipt): bigint | null {
+  if (
+    action.kind !== "liquidity" ||
+    action.summary.version !== "v4" ||
+    action.summary.op !== "open"
+  )
+    return null;
+  const log = receipt.logs.find(
+    (l) =>
+      l.address.toLowerCase() === action.summary.manager.toLowerCase() &&
+      l.topics.length === 4 &&
+      l.topics[0] === TRANSFER &&
+      BigInt(l.topics[1] as Hex) === 0n &&
+      BigInt(l.topics[2] as Hex) === BigInt(action.account),
+  );
+  return log ? BigInt(log.topics[3] as Hex) : null;
+}
 
 /**
  * Decode an action's stored transactions as its kind is decoded: a contract call from the
@@ -23,9 +47,15 @@ export function decodeAction(profile: ChainProfile, a: PendingAction): DecodedSt
   return a.steps.map((s) => decodeStep(profile, s));
 }
 
-const sameDecoded = (a: DecodedStep, b: DecodedStep) =>
-  JSON.stringify(a, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) ===
-  JSON.stringify(b, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+/** JSON with object keys sorted and bigints as strings, so field order never matters. */
+const canonical = (x: unknown): string =>
+  JSON.stringify(x, (_k, v) => {
+    if (typeof v === "bigint") return v.toString();
+    if (v && typeof v === "object" && !Array.isArray(v))
+      return Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+    return v;
+  });
+const sameDecoded = (a: DecodedStep, b: DecodedStep) => canonical(a) === canonical(b);
 
 /**
  * Sign and send an approved action. Only the approve route and the Autopilot runner call this.
@@ -76,7 +106,7 @@ export async function execute(
     profile,
     action.account,
     action.steps,
-    spendersFor(action.kind),
+    spendersFor(action),
   );
   const { result: recheck, spentUsd } = await policyCheck(app, action, sim);
   const policy = app.policy();
@@ -109,6 +139,7 @@ export async function execute(
 
   action = app.saveAction({ ...action, sim, policy: recheck, status: "signing" });
   const hashes: Hex[] = [];
+  let lastReceipt: TransactionReceipt | null = null;
   try {
     for (const [i, step] of action.steps.entries()) {
       const nonce = await client.getTransactionCount({
@@ -146,6 +177,7 @@ export async function execute(
       const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
       if (receipt.status !== "success")
         throw new AppError("UpstreamError", `step ${i + 1} reverted onchain`);
+      lastReceipt = receipt;
     }
   } catch (e) {
     action = app.saveAction({ ...action, status: "failed", txHashes: hashes });
@@ -157,6 +189,8 @@ export async function execute(
     );
     return action;
   }
+  const minted = lastReceipt ? mintedV4Id(action, lastReceipt) : null;
+  if (minted !== null) saveV4Ids(app, profile.id, action.account, [minted]);
   action = app.saveAction({ ...action, status: "confirmed", txHashes: hashes });
   app.log(
     "action.confirmed",

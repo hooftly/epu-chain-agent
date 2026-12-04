@@ -66,6 +66,10 @@ const LABELS: Record<string, string> = {
   prepare_revoke: "Prepared a revoke",
   prepare_wrap: "Prepared a wrap",
   get_positions: "Read liquidity positions",
+  prepare_open_position: "Prepared a new position",
+  prepare_add_liquidity: "Prepared adding liquidity",
+  prepare_remove_liquidity: "Prepared removing liquidity",
+  prepare_collect_fees: "Prepared collecting fees",
   pause_autopilot: "Paused Autopilot",
 };
 
@@ -76,6 +80,10 @@ const ACTION_TOOLS = new Set([
   "prepare_contract_call",
   "prepare_revoke",
   "prepare_wrap",
+  "prepare_open_position",
+  "prepare_add_liquidity",
+  "prepare_remove_liquidity",
+  "prepare_collect_fees",
   "get_pending_action",
 ]);
 
