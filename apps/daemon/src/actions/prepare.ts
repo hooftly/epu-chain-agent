@@ -106,8 +106,9 @@ export async function capValueUsd(
     case "send": {
       const s = a.summary as Extract<PendingAction, { kind: "send" }>["summary"];
       const outflow = -delta(s.token);
-      // The larger of what leaves and what was asked for (bigints, so no Math.max).
-      const counted = [outflow, s.amount].reduce((m, x) => (x > m ? x : m));
+      // The larger of what leaves and what was asked for.
+      // biome-ignore lint/complexity/useMathMinMax: bigints, which Math.max does not take
+      const counted = outflow > s.amount ? outflow : s.amount;
       return value(s.token, counted);
     }
     default: {
