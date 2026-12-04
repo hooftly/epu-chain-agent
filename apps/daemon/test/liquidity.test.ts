@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { sqrtRatioAtTick } from "@epu-chain/uniswap";
 import { zeroAddress } from "viem";
-import { rangeTicks } from "../src/actions/liquidity.ts";
+import { type PoolState, rangeTicks, sizeDeposit } from "../src/actions/liquidity.ts";
 
 const pool = (tick: number, tickSpacing: number) => ({
   key: {
@@ -40,5 +41,33 @@ describe("rangeTicks", () => {
       tickLower: -887_220,
       tickUpper: 887_220,
     });
+  });
+});
+
+describe("sizeDeposit on v3", () => {
+  const v3 = (tick: number) =>
+    ({
+      ...pool(tick, 60),
+      version: "v3",
+      sqrtPriceX96: sqrtRatioAtTick(tick),
+    }) as unknown as PoolState;
+  const both = (tick: number, lo: number, hi: number) =>
+    sizeDeposit(v3(tick), lo, hi, 10n ** 18n, 10n ** 18n, 50, ["A", "B"]);
+
+  test("a range above the price offers only token0, and one below it only token1", () => {
+    const above = both(0, 600, 1200);
+    expect(above.max.amount1).toBe(0n);
+    expect(above.min.amount1).toBe(0n);
+    expect(above.max.amount0).toBe(10n ** 18n);
+    const below = both(0, -1200, -600);
+    expect(below.max.amount0).toBe(0n);
+    expect(below.max.amount1).toBe(10n ** 18n);
+  });
+
+  test("a range around the price offers both amounts given", () => {
+    const around = both(0, -600, 600);
+    expect(around.max).toEqual({ amount0: 10n ** 18n, amount1: 10n ** 18n });
+    expect(around.min.amount0).toBeGreaterThan(0n);
+    expect(around.min.amount1).toBeGreaterThan(0n);
   });
 });
