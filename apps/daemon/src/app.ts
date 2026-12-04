@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { type ActiveChain, activateProfile, loadProfiles } from "@epu-chain/chain";
 import {
   type ActivitySource,
@@ -7,6 +8,7 @@ import {
   type PendingAction,
   type Policy,
   type StatusResponse,
+  type ToolRecord,
 } from "@epu-chain/shared";
 import { TradingApi } from "@epu-chain/uniswap";
 import { TokenStore } from "./auth/tokens.ts";
@@ -15,9 +17,16 @@ import { redact } from "./http.ts";
 import { Wallet } from "./owner/wallet.ts";
 import { Store } from "./store/db.ts";
 
+/** A running Harness session and the conversation it serves. */
+export interface Session {
+  conversationId: string;
+  startedAt: number;
+}
+
 /** Events the UI stream and runners listen to. */
 export type AppEvent =
   | { type: "action"; action: PendingAction }
+  | { type: "tool"; record: ToolRecord }
   | { type: "activity"; id: number }
   | { type: "status" };
 
@@ -30,6 +39,8 @@ export class App {
   readonly profiles: Map<string, ChainProfile>;
   #active: ActiveChain | null = null;
   #trading: { key: string; api: TradingApi } | null = null;
+  readonly #readChains = new Map<string, Promise<ActiveChain>>();
+  readonly #sessions = new Map<string, Session>();
   readonly #listeners = new Set<(e: AppEvent) => void>();
 
   private constructor(config: Config, store: Store, profiles: Map<string, ChainProfile>) {
@@ -64,15 +75,42 @@ export class App {
     }
   }
 
+  /** Text with every vault value replaced. */
+  redactText(text: string): string {
+    return redact(text, this.wallet.secretValues());
+  }
+
   /** An error's message, safe for the Activity Log: first line, vault values removed, truncated. */
   errorText(e: unknown): string {
     const message = e instanceof Error ? e.message : String(e);
     return redact((message.split("\n")[0] ?? "").trim(), this.wallet.secretValues()).slice(0, 300);
   }
 
-  /** Store a Pending Action and announce it. */
+  /**
+   * Start a Harness session for a conversation: a session id and the Session Token its MCP shim
+   * presents. Ending the session revokes every token issued for it.
+   */
+  openSession(conversationId: string): { sessionId: string; sessionToken: string } {
+    const sessionId = `s_${randomBytes(9).toString("base64url")}`;
+    this.#sessions.set(sessionId, { conversationId, startedAt: Date.now() });
+    return { sessionId, sessionToken: this.tokens.issue("session", sessionId) };
+  }
+
+  closeSession(sessionId: string): void {
+    this.#sessions.delete(sessionId);
+    this.tokens.revokeSession(sessionId);
+  }
+
+  session(sessionId: string): Session | null {
+    return this.#sessions.get(sessionId) ?? null;
+  }
+
+  /** Store a Pending Action, linked to its session's conversation, and announce it. */
   saveAction(action: PendingAction): PendingAction {
-    this.store.putAction(action);
+    const conversationId = action.sessionId
+      ? (this.#sessions.get(action.sessionId)?.conversationId ?? null)
+      : null;
+    this.store.putAction(action, conversationId);
     this.emit({ type: "action", action });
     return action;
   }
@@ -141,9 +179,33 @@ export class App {
     return active;
   }
 
-  /** Forget the connection, e.g. after its RPC secret changes. */
+  /**
+   * A chain to read from: the active one, or another profile connected for reads only. Reading
+   * another chain does not change which one is active.
+   */
+  async readChain(id?: string): Promise<ActiveChain> {
+    const active = await this.activeChain();
+    if (id === undefined || id === active.profile.id) return active;
+    const profile = this.profile(id);
+    let pending = this.#readChains.get(id);
+    if (!pending) {
+      const rpc = this.wallet.vault().get(profile.rpcSecret as never);
+      if (!rpc)
+        throw new AppError(
+          "BadRequest",
+          `set the ${profile.rpcSecret} secret before using ${profile.name}`,
+        );
+      pending = activateProfile(profile, rpc);
+      this.#readChains.set(id, pending);
+      pending.catch(() => this.#readChains.delete(id));
+    }
+    return pending;
+  }
+
+  /** Forget the connections, e.g. after an RPC secret changes. */
   resetChain(): void {
     this.#active = null;
+    this.#readChains.clear();
   }
 
   #defaultProfileId(): string {
