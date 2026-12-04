@@ -202,13 +202,19 @@ export class Vault {
     await this.#persist();
   }
 
+  /** True when `password` is the one the vault is currently encrypted under. */
+  async checkPassword(password: string): Promise<boolean> {
+    if (password.length === 0) return false;
+    const key = await deriveKey(password, this.#salt, this.#kdf);
+    return timingSafeEqual(key, this.#key);
+  }
+
   /**
    * Re-encrypt the vault for a different owner account and password, with a fresh salt.
    * Requires the current password as well; the caller checks the new one against the new Keystore.
    */
   async rebind(newOwner: Address, oldPassword: string, newPassword: string): Promise<void> {
-    const current = await deriveKey(oldPassword, this.#salt, this.#kdf);
-    if (!timingSafeEqual(current, this.#key)) {
+    if (!(await this.checkPassword(oldPassword))) {
       throw new AppError("WrongPassword", "the current password does not open the vault");
     }
     const salt = randomBytes(16);

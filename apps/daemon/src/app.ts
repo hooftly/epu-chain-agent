@@ -1,0 +1,176 @@
+import { type ActiveChain, activateProfile, loadProfiles } from "@epu-chain/chain";
+import {
+  type ActivitySource,
+  type ActivityType,
+  AppError,
+  type ChainProfile,
+  type PendingAction,
+  type Policy,
+  type StatusResponse,
+} from "@epu-chain/shared";
+import { TradingApi } from "@epu-chain/uniswap";
+import { TokenStore } from "./auth/tokens.ts";
+import { type Config, paths } from "./config.ts";
+import { redact } from "./http.ts";
+import { Wallet } from "./owner/wallet.ts";
+import { Store } from "./store/db.ts";
+
+/** Events the UI stream and runners listen to. */
+export type AppEvent =
+  | { type: "action"; action: PendingAction }
+  | { type: "activity"; id: number }
+  | { type: "status" };
+
+/** Everything the routes, tools and runners share. */
+export class App {
+  readonly config: Config;
+  readonly store: Store;
+  readonly tokens: TokenStore;
+  readonly wallet: Wallet;
+  readonly profiles: Map<string, ChainProfile>;
+  #active: ActiveChain | null = null;
+  #trading: { key: string; api: TradingApi } | null = null;
+  readonly #listeners = new Set<(e: AppEvent) => void>();
+
+  private constructor(config: Config, store: Store, profiles: Map<string, ChainProfile>) {
+    this.config = config;
+    this.store = store;
+    this.profiles = profiles;
+    this.tokens = new TokenStore();
+    this.wallet = new Wallet({
+      store,
+      vaultPath: paths(config).vault,
+      keystoreDir: config.keystoreDir,
+      profiles: () => [...profiles.values()],
+      scryptN: config.scryptN,
+      onAutoLock: () => this.log("wallet.lock", "daemon", { reason: "auto-lock" }),
+    });
+    store.setSecretSource(() => this.wallet.secretValues());
+    this.wallet.onChange(() => this.emit({ type: "status" }));
+  }
+
+  subscribe(listener: (e: AppEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  emit(e: AppEvent): void {
+    for (const l of this.#listeners) {
+      try {
+        l(e);
+      } catch {
+        // A failing listener must not break the caller.
+      }
+    }
+  }
+
+  /** An error's message, safe for the Activity Log: first line, vault values removed, truncated. */
+  errorText(e: unknown): string {
+    const message = e instanceof Error ? e.message : String(e);
+    return redact((message.split("\n")[0] ?? "").trim(), this.wallet.secretValues()).slice(0, 300);
+  }
+
+  /** Store a Pending Action and announce it. */
+  saveAction(action: PendingAction): PendingAction {
+    this.store.putAction(action);
+    this.emit({ type: "action", action });
+    return action;
+  }
+
+  /** The Trading API client, built from the vault's key and reused while the key is unchanged. */
+  tradingApi(): TradingApi {
+    const key = this.wallet.vault().get("uniswap.tradingApiKey");
+    if (!key)
+      throw new AppError("BadRequest", "set the uniswap.tradingApiKey secret to get quotes");
+    if (this.#trading?.key !== key) this.#trading = { key, api: new TradingApi({ apiKey: key }) };
+    return this.#trading.api;
+  }
+
+  static async create(config: Config): Promise<App> {
+    const profiles = await loadProfiles(config.chainDirs);
+    return new App(config, Store.open(paths(config).db), profiles);
+  }
+
+  log(
+    type: ActivityType,
+    source: ActivitySource,
+    detail: Record<string, unknown> = {},
+    extra: { actionId?: string; txHash?: string; usdOut?: number } = {},
+  ): void {
+    const id = this.store.addActivity({ type, source, detail, ...extra });
+    this.emit({ type: "activity", id });
+  }
+
+  policy(): Policy {
+    const p = this.store.getPolicy();
+    if (!p) throw new AppError("BadRequest", "no policy yet: finish setup first");
+    return p;
+  }
+
+  profile(id: string): ChainProfile {
+    const p = this.profiles.get(id);
+    if (!p) throw new AppError("UnknownProfile", `no chain profile "${id}"`);
+    return p;
+  }
+
+  /** The active chain, connected. Needs the vault open for the RPC URL. */
+  async activeChain(): Promise<ActiveChain> {
+    if (this.#active) return this.#active;
+    const id = this.store.getSetting<string>("activeProfile") ?? this.#defaultProfileId();
+    return this.activate(id, null);
+  }
+
+  /** Connect a profile through its RPC secret and make it the active chain. */
+  async activate(id: string, source: ActivitySource | null): Promise<ActiveChain> {
+    const profile = this.profile(id);
+    const rpc = this.wallet.vault().get(profile.rpcSecret as never);
+    if (!rpc)
+      throw new AppError(
+        "BadRequest",
+        `set the ${profile.rpcSecret} secret before using ${profile.name}`,
+      );
+    const active = await activateProfile(profile, rpc);
+    this.#active = active;
+    this.store.setSetting("activeProfile", id);
+    if (source)
+      this.log("chain.activate", source, {
+        profileId: id,
+        chainId: profile.chainId,
+        fork: profile.fork,
+      });
+    return active;
+  }
+
+  /** Forget the connection, e.g. after its RPC secret changes. */
+  resetChain(): void {
+    this.#active = null;
+  }
+
+  #defaultProfileId(): string {
+    const first =
+      [...this.profiles.values()].find((p) => !p.fork) ?? [...this.profiles.values()][0];
+    if (!first) throw new AppError("UnknownProfile", "no chain profiles are configured");
+    return first.id;
+  }
+
+  status(): StatusResponse {
+    const policy = this.store.getPolicy();
+    const activeId = this.store.getSetting<string>("activeProfile");
+    const profile = activeId ? this.profiles.get(activeId) : undefined;
+    return {
+      wallet: this.wallet.state,
+      approvalMode: policy?.approvalMode ?? null,
+      paused: policy?.paused ?? false,
+      activeProfile: profile
+        ? { id: profile.id, chainId: profile.chainId, fork: profile.fork }
+        : null,
+      account: this.wallet.account(),
+      pendingApprovals: this.store.listActions(["awaiting_approval"]).length,
+    };
+  }
+}
+
+/** Where a request came from, for the Activity Log. Clients say so in a header; the default is the UI. */
+export function sourceOf(req: Request): ActivitySource {
+  return req.headers.get("x-epu-source") === "cli" ? "cli" : "ui";
+}
