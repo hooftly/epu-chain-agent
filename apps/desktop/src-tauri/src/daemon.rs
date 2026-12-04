@@ -24,6 +24,8 @@ const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the Daemon gets after SIGTERM to stop conversations, seal the wallet and close.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const TAIL_BYTES: u64 = 4000;
+/// How often the app checks that a Daemon it did not start still holds the port.
+const WATCH: Duration = Duration::from_secs(1);
 
 /// Why the Daemon is not available, shown on the loading page.
 #[derive(Debug)]
@@ -269,6 +271,43 @@ impl Owned {
     }
 }
 
+/// Watch a Daemon this app did not start. It is not this app's child, so the app checks who holds
+/// the port instead, and returns once the Daemon is gone or another user listens there. Otherwise
+/// the open page would send its next requests, a password among them, to whatever listens next.
+pub fn watch_attached(port: u16) -> StartError {
+    loop {
+        std::thread::sleep(WATCH);
+        let now = match listeners(port) {
+            Ok(owners) => ports::classify(&owners, current_uid()),
+            Err(e) => return e,
+        };
+        if let Some(e) = attachment_lost(now, port) {
+            return e;
+        }
+    }
+}
+
+fn attachment_lost(now: PortUse, port: u16) -> Option<StartError> {
+    match now {
+        PortUse::Ours => None,
+        PortUse::Free => Some(StartError::new(
+            "The daemon stopped",
+            format!(
+                "The daemon this app was using on 127.0.0.1:{port} is no longer running. Start it \
+                 again, then reopen the app."
+            ),
+        )),
+        PortUse::Foreign(uid) => Some(StartError::new(
+            format!("Port {port} is in use by another user"),
+            format!(
+                "The daemon this app was using stopped, and another account on this computer \
+                 (uid {uid}) is listening on 127.0.0.1:{port}. The app stopped showing it, because \
+                 a look-alike page could collect your wallet password."
+            ),
+        )),
+    }
+}
+
 fn current_uid() -> u32 {
     // SAFETY: getuid cannot fail.
     unsafe { libc::getuid() }
@@ -406,6 +445,16 @@ mod tests {
         fs::write(&log, "").unwrap();
         assert_eq!(tail(&log), None);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_attached_daemon_is_dropped_once_it_no_longer_holds_the_port() {
+        assert!(attachment_lost(PortUse::Ours, 4870).is_none());
+        let stopped = attachment_lost(PortUse::Free, 4870).unwrap();
+        assert_eq!(stopped.title, "The daemon stopped");
+        let taken = attachment_lost(PortUse::Foreign(1001), 4870).unwrap();
+        assert_eq!(taken.title, "Port 4870 is in use by another user");
+        assert!(taken.detail.contains("uid 1001"));
     }
 
     #[test]
