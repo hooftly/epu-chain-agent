@@ -1261,9 +1261,17 @@ button:focus-visible {
   background: #efefef;
 }
 .range-labels {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.5rem;
   margin-top: 0.25rem;
+}
+.range-labels > span:nth-child(2) {
+  text-align: center;
+}
+.range-labels > span:first-child,
+.range-labels > span:last-child {
+  white-space: nowrap;
 }
 .v4-add {
   display: flex;
@@ -1274,4 +1282,16 @@ button:focus-visible {
 }
 .v4-add input {
   width: 10rem;
+}
+
+fieldset.contracts {
+  border: 1px solid var(--line, #2c2c2c);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.75rem;
+  margin: 0 0 0.75rem;
+  display: grid;
+  gap: 0.35rem;
+}
+fieldset.contracts legend {
+  padding: 0 0.25rem;
 }

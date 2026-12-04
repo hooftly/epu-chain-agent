@@ -31,7 +31,7 @@ export function actionTitle(a: PendingAction): string {
     }
     case "liquidity": {
       const s = a.summary;
-      const pool = `${s.symbol0}/${s.symbol1} ${s.fee / 10_000}%`;
+      const pool = `${s.base}/${s.quote} ${s.fee / 10_000}%`;
       const id = s.tokenId === null ? "" : ` #${s.tokenId}`;
       const amounts = `${formatUnits(s.amount0, s.decimals0)} ${s.symbol0} + ${formatUnits(s.amount1, s.decimals1)} ${s.symbol1}`;
       switch (s.op) {

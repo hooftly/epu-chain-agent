@@ -280,7 +280,7 @@ function actionDetail(a: PendingAction): Record<string, unknown> {
           op: s.op,
           version: s.version,
           position: s.tokenId === null ? null : String(s.tokenId),
-          pool: `${s.symbol0}/${s.symbol1} ${s.fee / 10_000}%`,
+          pool: `${s.base}/${s.quote} ${s.fee / 10_000}%`,
           range: `${s.priceLower} to ${s.priceUpper} ${s.quote} per ${s.base}`,
           price: `${s.price} ${s.quote} per ${s.base}`,
           inRange: s.tickLower <= s.tick && s.tick < s.tickUpper,
