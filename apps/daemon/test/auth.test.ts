@@ -14,8 +14,9 @@ beforeAll(async () => {
   await h.app.wallet.setup({ mode: "create", name: "owner", password: PASSWORD });
   await h.app.wallet.login(PASSWORD);
   tokens.owner = h.app.tokens.issue("owner");
-  tokens.session = h.app.tokens.issue("session", "s1");
-  tokens.relay = h.app.tokens.issue("relay", "s1");
+  const session = h.app.openSession("c1");
+  tokens.session = session.sessionToken;
+  tokens.relay = h.app.tokens.issue("relay", session.sessionId);
   tokens.bogus = "not-a-real-token";
   tokens.none = undefined;
 });

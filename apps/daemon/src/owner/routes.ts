@@ -346,8 +346,6 @@ export function pendingRoutes(): Route[] {
   const notYet = () =>
     json({ error: { code: "NotImplemented", message: "not implemented yet" } }, 501);
   return [
-    { method: "POST", path: "/mcp", auth: "session", handler: notYet },
-    { method: "GET", path: "/mcp", auth: "session", handler: notYet },
     { method: "POST", path: "/relay/anthropic/v1/messages", auth: "relay", handler: notYet },
     {
       method: "POST",
