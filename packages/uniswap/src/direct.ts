@@ -1,5 +1,23 @@
-import { type Address, AppError, type ChainProfile, NATIVE_TOKEN } from "@epu-chain/shared";
-import { encodePacked, getAddress, type Hex, type PublicClient, parseAbi } from "viem";
+import {
+  type Address,
+  AppError,
+  type ChainProfile,
+  NATIVE_TOKEN,
+  TxRequest,
+} from "@epu-chain/shared";
+import {
+  encodeAbiParameters,
+  encodeFunctionData,
+  encodePacked,
+  getAddress,
+  type Hex,
+  maxUint256,
+  type PublicClient,
+  parseAbi,
+  parseAbiParameters,
+  toHex,
+} from "viem";
+import { ERC20_APPROVE_ABI, PERMIT2_APPROVE_ABI, ROUTER_EXECUTE_ABI } from "./decode.ts";
 import { findV3Pools, poolToken, type V3Pool } from "./onchain.ts";
 import type { QuoteInput } from "./trading-api.ts";
 
@@ -18,6 +36,31 @@ const QUOTER_ABI = parseAbi([
 
 /** The deepest pools of each leg tried for a route through the wrapped native token. */
 export const LEG_POOLS = 2;
+
+const ALLOWANCE_ABI = parseAbi([
+  "function allowance(address owner, address spender) view returns (uint256)",
+]);
+const PERMIT2_ALLOWANCE_ABI = parseAbi([
+  "function allowance(address user, address token, address spender) view returns (uint160 amount, uint48 expiration, uint48 nonce)",
+]);
+
+/** Universal Router command types this route uses. */
+export const COMMAND = {
+  V3_SWAP_EXACT_IN: 0x00,
+  V3_SWAP_EXACT_OUT: 0x01,
+  WRAP_ETH: 0x0b,
+  UNWRAP_WETH: 0x0c,
+} as const;
+/** Universal Router recipient constants: the caller, and the router itself. */
+export const MSG_SENDER = "0x0000000000000000000000000000000000000001";
+export const ADDRESS_THIS = "0x0000000000000000000000000000000000000002";
+export const V3_SWAP_PARAMS = parseAbiParameters(
+  "address recipient, uint256 amount, uint256 limit, bytes path, bool payerIsUser",
+);
+export const WRAP_PARAMS = parseAbiParameters("address recipient, uint256 amountMin");
+/** How long a Permit2 allowance to the router lasts, as the Trading API's permits do. */
+export const PERMIT_SECONDS = 30n * 24n * 60n * 60n;
+const MAX_UINT160 = (1n << 160n) - 1n;
 
 /** One pool of a path, in swap order. Tokens are pool tokens: the wrapped native token for ETH. */
 export interface Hop {
@@ -227,4 +270,109 @@ export async function quoteDirect(
 /** True when `token` is the chain's native asset as the Trading API writes it. */
 export function isNative(token: Address): boolean {
   return eq(token, NATIVE_TOKEN);
+}
+
+function tx(profile: ChainProfile, from: Address, to: Address, data: Hex, value = 0n): TxRequest {
+  return TxRequest.parse({ to, from, data, value, chainId: profile.chainId });
+}
+
+/**
+ * The approvals an ERC-20 input needs before the router can take `amount` through Permit2, read
+ * from the chain: a reset to zero when an allowance to Permit2 is set but too small (USDT and
+ * similar tokens refuse to change a non-zero allowance), an unlimited approval of Permit2 as the
+ * Trading API's check_approval gives, and a Permit2 allowance to the router for exactly `amount`
+ * when the current one is smaller or ends before the router deadline.
+ */
+export async function directApprovals(
+  client: PublicClient,
+  profile: ChainProfile,
+  i: { account: Address; token: Address; amount: bigint; deadline: bigint; now: bigint },
+): Promise<TxRequest[]> {
+  if (isNative(i.token)) return [];
+  if (i.amount > MAX_UINT160)
+    throw new AppError("BadRequest", "the amount is too large for Permit2");
+  const permit2 = profile.uniswap.permit2;
+  const router = profile.uniswap.universalRouter.address;
+  const [toPermit2, [permitted, expiration]] = await Promise.all([
+    client.readContract({
+      address: i.token,
+      abi: ALLOWANCE_ABI,
+      functionName: "allowance",
+      args: [i.account, permit2],
+    }),
+    client.readContract({
+      address: permit2,
+      abi: PERMIT2_ALLOWANCE_ABI,
+      functionName: "allowance",
+      args: [i.account, i.token, router],
+    }),
+  ]);
+  const approve = (amount: bigint) =>
+    encodeFunctionData({
+      abi: ERC20_APPROVE_ABI,
+      functionName: "approve",
+      args: [permit2, amount],
+    });
+  const steps: TxRequest[] = [];
+  if (toPermit2 < i.amount) {
+    if (toPermit2 > 0n) steps.push(tx(profile, i.account, i.token, approve(0n)));
+    steps.push(tx(profile, i.account, i.token, approve(maxUint256)));
+  }
+  if (permitted < i.amount || BigInt(expiration) <= i.deadline) {
+    const data = encodeFunctionData({
+      abi: PERMIT2_APPROVE_ABI,
+      functionName: "approve",
+      args: [i.token, router, i.amount, Number(i.now + PERMIT_SECONDS)],
+    });
+    steps.push(tx(profile, i.account, permit2, data));
+  }
+  return steps;
+}
+
+/**
+ * One Universal Router `execute` for the quote, paying the output to the account. ETH in is
+ * wrapped by the router; ETH out is unwrapped by it; an exact-output swap from ETH refunds what
+ * it did not use. See the table in docs/design.md.
+ */
+export function buildDirectSwap(
+  profile: ChainProfile,
+  q: DirectQuote,
+  i: { account: Address; deadline: bigint },
+): TxRequest {
+  const ethIn = isNative(q.tokenIn);
+  const ethOut = isNative(q.tokenOut);
+  const exactIn = q.tradeType === "EXACT_INPUT";
+  const commands: number[] = [];
+  const inputs: Hex[] = [];
+  let value = 0n;
+  if (ethIn) {
+    value = exactIn ? q.amountIn : q.maximumIn;
+    commands.push(COMMAND.WRAP_ETH);
+    inputs.push(encodeAbiParameters(WRAP_PARAMS, [ADDRESS_THIS, value]));
+  }
+  const recipient = ethOut ? ADDRESS_THIS : MSG_SENDER;
+  commands.push(exactIn ? COMMAND.V3_SWAP_EXACT_IN : COMMAND.V3_SWAP_EXACT_OUT);
+  inputs.push(
+    encodeAbiParameters(
+      V3_SWAP_PARAMS,
+      exactIn
+        ? [recipient, q.amountIn, q.minimumOut, encodePath(q.hops), !ethIn]
+        : [recipient, q.amountOut, q.maximumIn, encodeReversedPath(q.hops), !ethIn],
+    ),
+  );
+  if (ethOut) {
+    commands.push(COMMAND.UNWRAP_WETH);
+    inputs.push(
+      encodeAbiParameters(WRAP_PARAMS, [MSG_SENDER, exactIn ? q.minimumOut : q.amountOut]),
+    );
+  } else if (ethIn && !exactIn) {
+    commands.push(COMMAND.UNWRAP_WETH);
+    inputs.push(encodeAbiParameters(WRAP_PARAMS, [MSG_SENDER, 0n]));
+  }
+  const data = encodeFunctionData({
+    abi: ROUTER_EXECUTE_ABI,
+    functionName: "execute",
+    args: [toHex(Uint8Array.from(commands)), inputs, i.deadline],
+  });
+  return tx(profile, i.account, profile.uniswap.universalRouter.address, data, value);
 }

@@ -1,18 +1,34 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Address, ChainProfile } from "@epu-chain/shared";
-import { getAddress } from "viem";
+import { type Address, ChainProfile, NATIVE_TOKEN } from "@epu-chain/shared";
 import {
+  decodeAbiParameters,
+  decodeFunctionData,
+  getAddress,
+  type Hex,
+  maxUint256,
+  type PublicClient,
+} from "viem";
+import { decodeStep, ROUTER_EXECUTE_ABI } from "../src/decode.ts";
+import {
+  ADDRESS_THIS,
   bestQuote,
+  buildDirectSwap,
   candidatePaths,
+  type DirectQuote,
+  directApprovals,
   encodePath,
   encodeReversedPath,
   type Hop,
+  MSG_SENDER,
   maximumInFor,
   minimumOutFor,
   type PathQuote,
+  PERMIT_SECONDS,
   routeString,
+  V3_SWAP_PARAMS,
+  WRAP_PARAMS,
 } from "../src/direct.ts";
 import type { V3Pool } from "../src/onchain.ts";
 
@@ -127,5 +143,172 @@ describe("slippage bounds", () => {
     expect(maximumInFor(1_001n, 50)).toBe(1_006n); // 1006.005 → 1006
     expect(minimumOutFor(123n, 0)).toBe(123n);
     expect(maximumInFor(123n, 0)).toBe(123n);
+  });
+});
+
+const ACCOUNT = getAddress("0x5815b8E85E1EfC54e73F3F10c82a753198Bf7e59");
+const ROUTER = mainnet.uniswap.universalRouter.address;
+const PERMIT2 = mainnet.uniswap.permit2;
+const DEADLINE = 1_800_000_000n;
+
+function quote(tokenIn: Address, tokenOut: Address, exactIn: boolean): DirectQuote {
+  const a = tokenIn === NATIVE_TOKEN ? WETH : tokenIn;
+  const b = tokenOut === NATIVE_TOKEN ? WETH : tokenOut;
+  return {
+    source: "direct",
+    tradeType: exactIn ? "EXACT_INPUT" : "EXACT_OUTPUT",
+    tokenIn,
+    tokenOut,
+    amountIn: 1_000n,
+    amountOut: 2_000n,
+    minimumOut: exactIn ? 1_990n : 2_000n,
+    maximumIn: exactIn ? 1_000n : 1_005n,
+    hops: [{ pool: USDC, fee: 500, tokenIn: a, tokenOut: b }],
+    routeString: "",
+    priceImpactPct: null,
+    gasFeeUsd: null,
+    gasEstimate: 0n,
+    blockNumber: 1n,
+  };
+}
+
+/** The router call, decoded by the app's own decoder, then each command's input. */
+function decodeSwap(q: DirectQuote) {
+  const t = buildDirectSwap(mainnet, q, { account: ACCOUNT, deadline: DEADLINE });
+  expect(t).toMatchObject({ to: ROUTER, from: ACCOUNT, chainId: 1 });
+  const step = decodeStep(mainnet, t);
+  if (step.kind !== "routerExecute") throw new Error("not a router call");
+  expect(step.deadline).toBe(DEADLINE);
+  const [, inputs] = decodeFunctionData({ abi: ROUTER_EXECUTE_ABI, data: t.data }).args as [
+    Hex,
+    readonly Hex[],
+    bigint,
+  ];
+  const commands = (step.commands.slice(2).match(/../g) ?? []).map((c) => Number.parseInt(c, 16));
+  const decoded = commands.map((c, k) => {
+    const input = inputs[k] as Hex;
+    return c <= 1
+      ? { c, swap: decodeAbiParameters(V3_SWAP_PARAMS, input) }
+      : { c, wrap: decodeAbiParameters(WRAP_PARAMS, input) };
+  });
+  return { value: t.value, decoded };
+}
+
+describe("building the swap", () => {
+  const sender = getAddress(MSG_SENDER);
+  const router = getAddress(ADDRESS_THIS);
+  const path = encodePath([{ pool: USDC, fee: 500, tokenIn: WETH, tokenOut: USDC }]);
+  const back = encodePath([{ pool: USDC, fee: 500, tokenIn: USDC, tokenOut: WETH }]);
+
+  test("ERC-20 to ERC-20, exact in: one swap the account pays for through Permit2", () => {
+    const { value, decoded } = decodeSwap(quote(UNI, USDC, true));
+    expect(value).toBe(0n);
+    expect(decoded).toEqual([
+      { c: 0x00, swap: [sender, 1_000n, 1_990n, encodePath(quote(UNI, USDC, true).hops), true] },
+    ]);
+  });
+
+  test("ETH to ERC-20, exact in: the router wraps the ETH sent and pays", () => {
+    const { value, decoded } = decodeSwap(quote(NATIVE_TOKEN, USDC, true));
+    expect(value).toBe(1_000n);
+    expect(decoded).toEqual([
+      { c: 0x0b, wrap: [router, 1_000n] },
+      { c: 0x00, swap: [sender, 1_000n, 1_990n, path, false] },
+    ]);
+  });
+
+  test("ERC-20 to ETH, exact in: the router takes the WETH and unwraps at least the minimum", () => {
+    const { value, decoded } = decodeSwap(quote(USDC, NATIVE_TOKEN, true));
+    expect(value).toBe(0n);
+    expect(decoded).toEqual([
+      { c: 0x00, swap: [router, 1_000n, 1_990n, back, true] },
+      { c: 0x0c, wrap: [sender, 1_990n] },
+    ]);
+  });
+
+  test("ERC-20 to ERC-20, exact out: the path is reversed and the input capped", () => {
+    const q = quote(UNI, USDC, false);
+    const { value, decoded } = decodeSwap(q);
+    expect(value).toBe(0n);
+    expect(decoded).toEqual([
+      { c: 0x01, swap: [sender, 2_000n, 1_005n, encodeReversedPath(q.hops), true] },
+    ]);
+  });
+
+  test("ETH to ERC-20, exact out: wraps the most it may take and refunds the rest", () => {
+    const { value, decoded } = decodeSwap(quote(NATIVE_TOKEN, USDC, false));
+    expect(value).toBe(1_005n);
+    expect(decoded).toEqual([
+      { c: 0x0b, wrap: [router, 1_005n] },
+      {
+        c: 0x01,
+        swap: [
+          sender,
+          2_000n,
+          1_005n,
+          encodePath([{ pool: USDC, fee: 500, tokenIn: USDC, tokenOut: WETH }]),
+          false,
+        ],
+      },
+      { c: 0x0c, wrap: [sender, 0n] },
+    ]);
+  });
+
+  test("ERC-20 to ETH, exact out: unwraps exactly the amount bought", () => {
+    const q = quote(USDC, NATIVE_TOKEN, false);
+    const { value, decoded } = decodeSwap(q);
+    expect(value).toBe(0n);
+    expect(decoded).toEqual([
+      { c: 0x01, swap: [router, 2_000n, 1_005n, encodeReversedPath(q.hops), true] },
+      { c: 0x0c, wrap: [sender, 2_000n] },
+    ]);
+  });
+});
+
+describe("approvals", () => {
+  const NOW = 1_700_000_000n;
+  /** A chain that answers the two allowance reads. */
+  const chain = (toPermit2: bigint, permitted: bigint, expiration: number) =>
+    ({
+      readContract: async ({ address }: { address: Address }) =>
+        address === PERMIT2 ? [permitted, expiration, 0] : toPermit2,
+    }) as unknown as PublicClient;
+  const approvals = (client: PublicClient, token: Address = USDC) =>
+    directApprovals(client, mainnet, {
+      account: ACCOUNT,
+      token,
+      amount: 1_000n,
+      deadline: NOW + 1_800n,
+      now: NOW,
+    }).then((steps) => steps.map((s) => decodeStep(mainnet, s)));
+
+  test("a first swap approves Permit2, then lets the router take exactly the amount", async () => {
+    expect(await approvals(chain(0n, 0n, 0))).toEqual([
+      { kind: "erc20Approve", token: USDC, spender: PERMIT2, amount: maxUint256 },
+      {
+        kind: "permit2Approve",
+        token: USDC,
+        spender: ROUTER,
+        amount: 1_000n,
+        expiration: Number(NOW + PERMIT_SECONDS),
+      },
+    ]);
+  });
+
+  test("a too-small allowance is reset to zero first", async () => {
+    const kinds = (await approvals(chain(5n, 0n, 0))).map((d) =>
+      d.kind === "erc20Approve" ? `approve ${d.amount}` : d.kind,
+    );
+    expect(kinds).toEqual(["approve 0", `approve ${maxUint256}`, "permit2Approve"]);
+  });
+
+  test("a Permit2 allowance that ends before the deadline is renewed", async () => {
+    const steps = await approvals(chain(maxUint256, 5_000n, Number(NOW + 1_800n)));
+    expect(steps.map((d) => d.kind)).toEqual(["permit2Approve"]);
+  });
+
+  test("nothing is needed when both allowances cover the swap, or the input is ETH", async () => {
+    expect(await approvals(chain(maxUint256, 1_000n, Number(NOW + 86_400n)))).toEqual([]);
+    expect(await approvals(chain(0n, 0n, 0), NATIVE_TOKEN)).toEqual([]);
   });
 });
