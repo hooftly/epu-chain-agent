@@ -1,0 +1,812 @@
+# Design Document: EPU Chain Agent
+
+## Overview
+
+EPU Chain Agent is a local app with three parts: a **Daemon**, a web **UI**, and a **CLI**. The Daemon has four jobs:
+
+- it holds every Secret;
+- it serves deterministic Uniswap and portfolio Tools over MCP;
+- it relays model traffic for API-key users;
+- it signs transactions only under the owner's Policy.
+
+The App contains no agent of its own. Each conversation starts an unmodified agent CLI (a Harness), which is connected to the Daemon's tools and nothing else. The App treats every Harness as untrusted.
+
+### Key Design Decisions
+
+1. **Every agent is an outside process.** All agents reach Tools through one MCP server with a per-session token. The App has no in-process agent path, so every Harness gets the same tools and the same protections automatically (Req 6.1, 14.3).
+2. **Harness by inference vendor.**
+   - A Claude subscription or Anthropic API key runs on Claude Code.
+   - A ChatGPT subscription runs on Codex CLI.
+   - Any OpenAI-compatible endpoint, including local Inkling 2 Mini, runs on OMP.
+   - Claude on cloud providers (Bedrock, Agent Platform, Foundry) is allowed by Req 6.5 but left out of the hackathon build, because the relay would need their signing schemes.
+
+   (Req 6.2–6.5)
+3. **API keys stay behind a loopback relay.** A Harness using an API key gets the relay URL and a per-session Relay Token, not the key. Claude Code reaches the relay through its documented `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` gateway settings. OMP reaches it through a provider entry in an App-owned `models.yml`. Subscription traffic never touches the relay (Req 7.3, 8).
+4. **The owner password is the wallet password.**
+   - The active account's Foundry keystore password does three things:
+     - it opens the encrypted vault of Secrets;
+     - it signs the owner into the UI or CLI;
+     - it authorizes every Loosening Change.
+   - The user has one password to remember. An agent with shell access finds only encrypted files.
+
+   (Req 3.1, 5, 13.2)
+5. **Opening the vault is separate from unlocking signing.** After the owner signs in, Read and Prepare Tools work, but nothing signs until the owner unlocks. Locking discards the key and leaves the vault open, so agents can keep reading (Req 5.3–5.6).
+6. **Signing covers transactions only.** The Daemon never signs typed data or messages. Token approvals are plain transactions:
+   - an ERC-20 `approve` to Permit2;
+   - an onchain `Permit2.approve`, which the Trading API returns when asked with `generatePermitAsTransaction: true`.
+
+   This keeps the Policy decoder small (Req 12.4).
+7. **Classic onchain routing only.** Quotes request `protocols: ["V2","V3","V4"]`, and the Daemon rejects any quote whose `routing` is not `CLASSIC`. UniswapX orders never reach the signer (Req 11.6).
+8. **Pinned router.**
+   - Every Trading API call sends `x-universal-router-version: 2.1.2`.
+   - The Chain Profile allowlists the matching router. On mainnet that is `0x23617e59A5925b2A4Bf75d73ff6711cD0b29De85`, checked onchain on 2026-12-03: its code is present and `poolManager()` returns the v4 PoolManager.
+   - A swap whose `to` is anything else is refused.
+9. **Simulation decides; decoding confirms.**
+   - Every Pending Action is simulated as a bundle with `eth_simulateV1` and `traceTransfers: true`. On 2026-12-03 this worked on the mainnet RPC and on Anvil 1.9.0.
+   - The Policy reads the account's net token changes from that simulation. A minimal decoder confirms each transaction's target, selector and approval spender.
+   - Payment to any other recipient shows up as missing inflow.
+10. **Policy values come from a TWAP, displays from spot.** USD caps are checked against a 30-minute Uniswap v3 TWAP, so pushing a pool's spot price can't shrink a trade below the cap. Portfolio displays use the spot price at a stated block. Without a TWAP, Autopilot asks instead of signing (Req 12.3, 13.1).
+11. **Price history from the chain itself.** The Daemon samples a v3 pool's `slot0` at evenly spaced past blocks with historical `eth_call`. No third-party price API is needed. On 2026-12-03 the mainnet RPC answered calls 200,000 blocks back (Req 10.6).
+12. **Tool cards come from the Daemon's record.** The Daemon stores each Tool call it serves. The UI draws cards and charts from that record, never from a Harness's stream, so every Harness shows identical results (Req 9.3, 9.5, 15.2).
+13. **Fork keys stay on forks.** A Keystore created for the demo is marked fork-only. The signer refuses to use a fork-only Keystore on a real chain, and refuses a normal Keystore on a fork profile. A fork of mainnet keeps chain ID 1, so a transaction signed there would also be valid on mainnet (Req 19).
+14. **Every Harness gets only the App's tools.** Each Harness starts with its built-in tools turned off and its own home folders separated from the user's, so it sees only the `epu` tools and the App's instructions. This was checked on 2026-12-03 by capturing each Harness's actual model request (see Harness adapters). Even Codex loses its shell this way: with `shell_tool` and `unified_exec` turned off, it has no tool that can read local files (Req 14.5).
+15. **One schema, no migrations.** SQLite holds conversations, tool records, Pending Actions and the Activity Log. A schema version check refuses an incompatible database with reset instructions.
+
+## Architecture
+
+### Components and trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph Owner["Owner (trusted input)"]
+    UI[Web UI<br/>owner token in memory]
+    CLI[CLI<br/>TTY password prompt]
+  end
+  subgraph Daemon["Daemon (holds Secrets)"]
+    API[Owner API<br/>/api/owner/*]
+    OPEN[Open API<br/>status, lock, pause]
+    MCP[MCP server<br/>/mcp]
+    RELAY[Model relay<br/>/relay/*]
+    VAULT[(Vault<br/>AES-GCM)]
+    SIGNER[Signer<br/>key in memory]
+    POLICY[Policy engine]
+    TOOLS[Tool registry]
+    PA[(SQLite<br/>actions, log, chats)]
+  end
+  subgraph Untrusted["Harness sessions (untrusted)"]
+    CC[Claude Code]
+    CX[Codex CLI]
+    OMP[OMP]
+    SHIM[MCP stdio shim]
+  end
+  UI --> API
+  UI --> OPEN
+  CLI --> API
+  CLI --> OPEN
+  CC & CX & OMP --> SHIM --> MCP
+  CC -- API key users --> RELAY
+  OMP --> RELAY
+  CC -- subscription --> ANTH[(Anthropic)]
+  CX -- subscription --> OAI[(OpenAI)]
+  RELAY --> UP[(Anthropic API /<br/>OpenAI-compatible endpoint)]
+  MCP --> TOOLS --> PA
+  TOOLS --> RPC[(Chain RPC)]
+  TOOLS --> TAPI[(Uniswap Trading API)]
+  API --> POLICY --> SIGNER
+  SIGNER --> RPC
+  VAULT -.-> TOOLS & RELAY & SIGNER
+```
+
+Each credential reaches a different set of routes:
+
+- **No credential:** `/api/status`, the open tightening routes (`lock`, `pause`, `reject`), and first-run setup.
+- **Session Token:** `/mcp` only.
+- **Relay Token:** `/relay/*` only.
+- **Owner token:** everything under `/api/owner/*`. Loosening routes also require the password in the request body.
+
+### Vault and signer states
+
+```mermaid
+stateDiagram-v2
+  [*] --> Sealed: daemon starts
+  Sealed --> Locked: owner signs in (password)
+  Locked --> Unlocked: unlock (password)
+  Unlocked --> Locked: lock / auto-lock
+  Locked --> Sealed: daemon stops
+  Unlocked --> Sealed: daemon stops
+  note right of Locked: Vault open, Tools work,<br/>no key in memory
+  note right of Unlocked: Key in memory,<br/>signing allowed by Policy
+```
+
+Pausing is not a wallet state. It stops Autopilot only, leaves the lock state unchanged, and the owner can still approve actions by hand.
+
+### Pending Action lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> Prepared: prepare_* tool
+  Prepared --> AwaitingApproval: Ask mode, or Autopilot check fails
+  Prepared --> AutoApproved: Autopilot, unpaused, unlocked, Policy passes
+  AwaitingApproval --> Approved: owner approves in UI
+  AwaitingApproval --> Rejected: owner rejects
+  Prepared --> Expired: past expiresAt
+  AwaitingApproval --> Expired: past expiresAt
+  Approved --> Signing
+  AutoApproved --> Signing
+  Signing --> RefusedByPolicy: re-decode / re-simulate / Policy fails
+  Signing --> Submitted: tx broadcast (one per step)
+  Submitted --> Signing: next step in bundle
+  Submitted --> Confirmed: last step mined, status 1
+  Submitted --> Failed: reverted or dropped
+  RefusedByPolicy --> [*]
+  Rejected --> [*]
+  Expired --> [*]
+  Confirmed --> [*]
+  Failed --> [*]
+```
+
+### Swap sequence (Ask Every Time)
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant H as Harness
+  participant D as Daemon
+  participant T as Trading API
+  participant C as Chain RPC
+  U->>H: "swap 0.5 ETH to USDC"
+  H->>D: MCP get_quote
+  D->>T: POST /quote (protocols V2,V3,V4)
+  T-->>D: CLASSIC quote
+  D-->>H: quote summary (record → UI card)
+  H->>D: MCP prepare_swap
+  D->>T: /check_approval, /quote, /swap
+  D->>C: eth_simulateV1 bundle (traceTransfers)
+  D-->>H: pendingActionId + summary
+  D-->>U: approval card (decoded calls, deltas, Policy result)
+  U->>D: approve (owner token)
+  D->>C: re-simulate, re-check Policy
+  D->>C: sign + send each step, wait for receipt
+  D-->>U: Activity entry, tx hash, explorer link
+  D-->>H: (next get_pending_action shows Confirmed)
+```
+
+## Components and Interfaces
+
+### Repository layout (all new)
+
+```text
+apps/
+  daemon/            Bun HTTP server: owner API, MCP server, relay, signer
+    src/server.ts        route table, loopback + Host/Origin checks
+    src/owner/           login, unlock, policy, approvals, secrets, keystores
+    src/mcp/             MCP server and tool registration
+    src/relay/           model relay
+    src/harness/         adapters: claude-code.ts, codex.ts, omp.ts, launch.ts
+    src/actions/         pending actions, simulation, signing pipeline
+    src/store/           SQLite schema and queries
+  web/               Vite + React UI
+  cli/               `epu-chain` command
+  shim/              MCP stdio ↔ HTTP bridge given to Harnesses
+packages/
+  shared/            zod schemas and types shared by daemon, web, cli
+  chain/             viem clients, chain profiles, keystore, vault crypto
+  uniswap/           Trading API client, onchain reads, calldata decoders
+  policy/            pure Policy evaluation and tighten/loosen ordering
+chains/              chain profile JSON (mainnet, mainnet-fork)
+scripts/             demo fork setup
+docs/                requirements.md, design.md, tasks.md, AI attribution
+```
+
+The stack is Bun 1.4 workspaces and TypeScript. Main libraries:
+
+- the web UI: Vite, React 19, `@base-ui/react`, `lucide-react`, `react-markdown` with `remark-gfm`, and Recharts for charts;
+- chain access: viem 2.x;
+- MCP: `@modelcontextprotocol/server` and `@modelcontextprotocol/client`;
+- validation: zod 4;
+- keystore files: ethers 6 (`encryptKeystoreJson` and `decryptKeystoreJson`) for Web3 Secret Storage v3;
+- formatting: Biome.
+
+Versions are pinned when the project is scaffolded.
+
+### Daemon HTTP surface
+
+The Daemon binds `127.0.0.1:4870` by default (configurable) (Req 1.1). It rejects any request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`, and any request whose `Origin` is present and is not the UI origin. This blocks DNS rebinding and cross-site requests from web pages.
+
+| Route | Auth | Loosening | Purpose | Req |
+|---|---|---|---|---|
+| `GET /api/status` | none | – | lock/seal state, mode, paused, active chain and account, pending count | 1.4, 17.2 |
+| `POST /api/setup/keystore` | none, only while no keystore exists | – | first-run create or import | 4 |
+| `POST /api/owner/login` | password | yes | opens the vault; returns an owner token | 1.2, 5.1 |
+| `POST /api/owner/unlock` | owner token + password | yes | decrypts the key into memory | 5 |
+| `POST /api/lock` | none | no | discards the key | 5.4 |
+| `POST /api/pause` | none | no | pauses Autopilot | 13.3, 13.4 |
+| `POST /api/owner/resume` | owner token + password | yes | resumes Autopilot | 13.2 |
+| `PUT /api/owner/policy` | owner token (+ password if loosening) | if loosening | replaces the Policy | 13 |
+| `POST /api/owner/actions/:id/approve` | owner token (+ password if locked) | – | approves and signs one action | 12.2 |
+| `POST /api/actions/:id/reject` | none | no | rejects one action | 12.2 |
+| `GET/PUT /api/owner/secrets/:name` | owner token | – | write-only; GET returns `{set: true, hint: "…a1f"}` | 3.4 |
+| `GET/POST /api/owner/keystores` | owner token | – | list, create, import key, import from the Foundry directory | 4 |
+| `GET/PUT /api/owner/chains` | owner token | adding a chain is loosening | Chain Profiles | 2 |
+| `GET/POST /api/owner/conversations` | owner token | – | list and create (with a Model Connection) | 6.7, 9.4 |
+| `POST /api/owner/conversations/:id/messages` | owner token | – | sends user text to the Harness | 9 |
+| `POST /api/owner/conversations/:id/interrupt` | owner token | – | interrupts the Harness turn | 9 |
+| `GET /api/owner/events` | owner token | – | SSE (`fetch` stream) of chat deltas, tool records, actions, activity | 9.1 |
+| `GET /api/owner/activity` | owner token | – | filtered Activity Log | 16.4 |
+| `POST /mcp` | Session Token | – | MCP Streamable HTTP | 14 |
+| `POST /relay/anthropic/v1/messages[/count_tokens]` | Relay Token | – | Anthropic relay | 8 |
+| `POST /relay/openai/v1/chat/completions`, `GET /relay/openai/v1/models` | Relay Token | – | OpenAI-compatible relay | 8 |
+
+**Tokens.** Every token is 32 random bytes, base64url-encoded. The Daemon keeps only their SHA-256 hashes, in memory, each tagged with its kind:
+
+- `owner`: expires after 12 hours idle or when the Daemon restarts;
+- `session` and `relay`: revoked when the Harness session ends.
+
+A token of one kind is refused on every other route family (Req 1.3, 8.3, 14.2).
+
+### Owner password, vault and keystore (`packages/chain`)
+
+```ts
+// keystore.ts
+export interface KeystoreRef { name: string; path: string; address: Address; forkOnly: boolean }
+export function listFoundryKeystores(dir = `${HOME}/.foundry/keystores`): Promise<KeystoreRef[]>;
+export function createKeystore(name: string, password: string, opts?: { forkOnly?: boolean }): Promise<KeystoreRef>;
+export function importPrivateKey(name: string, password: string, privateKey: Hex): Promise<KeystoreRef>;
+export function decryptKeystore(ref: KeystoreRef, password: string): Promise<Hex>; // throws WrongPassword
+
+// vault.ts
+export interface VaultFile {
+  version: 1;
+  owner: Address;                 // keystore account the vault is bound to
+  kdf: { name: "scrypt"; N: 131072; r: 8; p: 1; salt: string };
+  cipher: { name: "aes-256-gcm"; iv: string; tag: string };
+  ciphertext: string;             // JSON: Record<SecretName, string>
+}
+export type SecretName =
+  | `rpc.${string}`               // per Chain Profile id
+  | "uniswap.tradingApiKey"
+  | "anthropic.apiKey"
+  | `openai.${string}.apiKey`;    // per OpenAI-compatible source
+export function openVault(file: VaultFile, password: string): Promise<Vault>;
+export interface Vault { get(n: SecretName): string | undefined; set(n: SecretName, v: string): Promise<void>; names(): SecretName[] }
+```
+
+- **Where Keystores live.** Created Keystores are written to `~/.foundry/keystores/<name>` in Web3 Secret Storage v3 format, using scrypt. That means `cast --account <name>` works with the same password (Req 4.4).
+  - An existing name is never overwritten.
+  - An empty password is rejected before any file is written (Req 4.3).
+  - Fork-only status is recorded in the App's database, not in the file.
+- **Where the vault lives.** The vault is at `$XDG_DATA_HOME/epu-chain-agent/vault.json`, with file mode 0600. Its key is scrypt(owner password, vault salt).
+  - Switching the active account to another Keystore takes both passwords and re-encrypts the vault.
+- **Signing in.** The Daemon decrypts the Keystore to check the password, then discards the key unless the owner chose "unlock".
+- **The decrypted key.** It is held as a viem `LocalAccount` inside the signer module, which exports only `signTransaction`. Locking drops the reference (Req 5.3, 5.6).
+
+### Chain profiles (`chains/*.json`, `packages/chain/profiles.ts`)
+
+```ts
+export const ChainProfile = z.object({
+  id: z.string(),                      // "mainnet", "mainnet-fork"
+  chainId: z.number().int(),
+  name: z.string(),
+  fork: z.boolean().default(false),
+  rpcSecret: z.string(),               // vault key, e.g. "rpc.mainnet"
+  explorer: z.string().url(),
+  nativeSymbol: z.string(),
+  wrappedNative: Address,
+  referenceStable: Address,            // USD reference, e.g. USDC
+  multicall3: Address,
+  uniswap: z.object({
+    tradingApi: z.boolean(),
+    universalRouter: z.object({ version: z.literal("2.1.2"), address: Address }),
+    permit2: Address,
+    v3Factory: Address, v3QuoterV2: Address, v3PositionManager: Address,
+    v4PoolManager: Address.optional(), v4Quoter: Address.optional(),
+    v4StateView: Address.optional(), v4PositionManager: Address.optional(),
+  }),
+  tokens: z.array(z.object({ address: Address, symbol: z.string(), decimals: z.number(), name: z.string() })),
+});
+```
+
+The mainnet profile ships with these addresses, checked onchain on 2026-12-03 (all have code):
+
+| Contract | Address |
+|---|---|
+| Universal Router 2.1.2 | `0x23617e59A5925b2A4Bf75d73ff6711cD0b29De85` |
+| Permit2 | `0x000000000022D473030F116dDEE9F6B43aC78BA3` |
+| v3 Factory | `0x1F98431c8aD98523631AE4a59f267346ea31F984` |
+| v3 QuoterV2 | `0x61fFE014bA17989E743c5F6cB21bF9697530B21e` |
+| v3 NonfungiblePositionManager | `0xC36442b4a4522E871399CD717aBDD847Ab11FE88` |
+| v4 PoolManager | `0x000000000004444c5dc75cB358380D2e3dE08A90` |
+| v4 Quoter | `0x52F0E24D1c21C8A0cB1e5a5dD6198556BD9E1203` |
+| v4 StateView | `0x7fFE42C4a5DEeA5b0feC41C94C136Cf115597227` |
+| v4 PositionManager | `0xbD216513d74C8cf14cf4747E6AaA6420FF64ee9e` |
+| Multicall3 | `0xcA11bde05977b3631167028862bE2a173976CA11` |
+| WETH | `0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2` |
+
+Tokens: ETH, WETH, USDC `0xA0b8…eB48`, USDT `0xdAC1…1ec7`, DAI `0x6B17…1d0F`, WBTC `0x2260…C599`, UNI, LINK, wstETH and AAVE.
+
+**Activating a profile.**
+1. Read `rpcSecret` from the vault.
+2. Call `eth_chainId` on the RPC and compare it with the profile. On a mismatch, refuse with `ChainIdMismatch` (Req 2.3).
+3. Pair the profile with the active Keystore under the fork rule (Decision 13).
+
+Adding a chain means adding a JSON file plus its RPC secret (Req 2.2). A Tool that needs a missing address returns `UnavailableOnChain` (Req 2.5).
+
+### Uniswap integration (`packages/uniswap`)
+
+This package is the surface the README points to for the Uniswap track (Req 20.2).
+
+```ts
+// trading-api.ts — base https://trade-api.gateway.uniswap.org/v1
+// headers: x-api-key, content-type/accept: application/json, x-universal-router-version: 2.1.2
+export interface TradingApi {
+  checkApproval(i: { walletAddress: Address; token: Address; amount: bigint; chainId: number }):
+    Promise<{ approval: TxRequest | null; cancel: TxRequest | null }>;
+  quote(i: { type: "EXACT_INPUT" | "EXACT_OUTPUT"; amount: bigint; tokenIn: Address; tokenOut: Address;
+             chainId: number; swapper: Address; slippageTolerance: number }):
+    Promise<ClassicQuote>; // sends protocols ["V2","V3","V4"], routingPreference "BEST_PRICE",
+                           // generatePermitAsTransaction true, permitAmount "EXACT";
+                           // throws NonClassicRouting if routing !== "CLASSIC",
+                           // throws TypedDataRequired if permitData !== null
+  swap(i: { quote: ClassicQuote["raw"]; deadline: number }): Promise<TxRequest>; // refreshGasPrice true
+}
+export interface ClassicQuote {
+  requestId: string; routing: "CLASSIC"; amountIn: bigint; amountOut: bigint;
+  priceImpactPct: number | null; gasFeeUsd: string | null; routeString: string | null;
+  permitTransaction: TxRequest | null; blockNumber: bigint | null; raw: unknown;
+}
+
+// onchain.ts
+export function findV3Pools(c: Client, p: ChainProfile, a: Address, b: Address): Promise<V3Pool[]>; // fee tiers 100/500/3000/10000, with liquidity()
+export function spotPrice(c: Client, pool: V3Pool, base: Address, blockNumber?: bigint): Promise<Price>;
+export function twapPrice(c: Client, pool: V3Pool, base: Address, seconds = 1800): Promise<Price | null>; // observe()
+export function usdPrice(c: Client, p: ChainProfile, token: Address, o: { mode: "spot" | "twap"; blockNumber?: bigint }): Promise<Price | null>;
+  // direct pool to referenceStable, else via wrappedNative; deepest pool by liquidity
+export function v3Positions(c: Client, p: ChainProfile, owner: Address): Promise<V3Position[]>; // NPM enumeration
+export function quoteOnchainV3(c: Client, p: ChainProfile, i: QuoteInput): Promise<OnchainQuote>; // QuoterV2 fallback (Should)
+
+// decode.ts
+export type DecodedStep =
+  | { kind: "erc20Approve"; token: Address; spender: Address; amount: bigint }
+  | { kind: "permit2Approve"; token: Address; spender: Address; amount: bigint; expiration: number }
+  | { kind: "routerExecute"; router: Address; commands: Hex; deadline: bigint; value: bigint }
+  | { kind: "wrap" | "unwrap"; amount: bigint };
+export function decodeStep(p: ChainProfile, tx: TxRequest): DecodedStep; // throws UnknownCall
+```
+
+**Building a swap** (`prepare_swap`):
+1. Resolve both tokens and convert the amount to base units. Native ETH is `0x0000000000000000000000000000000000000000` for the Trading API.
+2. For ERC-20 input, call `checkApproval`. It may return:
+   - a `cancel` step, which resets the allowance to zero first (tokens like USDT need this);
+   - an `approval` step, which approves Permit2.
+3. Call `quote`, with slippage set to the lower of the user's request and the Policy maximum.
+4. Call `swap`, with `deadline` set to the action's `expiresAt`.
+5. Check the swap transaction: `to` is the profile's router, `from` is the account, and `chainId` is the profile's.
+6. Build the steps in order: `cancel?`, `approval?`, `permitTransaction?`, `swap`.
+7. Simulate the steps as a bundle and store the Pending Action.
+
+### Simulation (`apps/daemon/src/actions/simulate.ts`)
+
+```ts
+export interface SimResult {
+  ok: boolean; blockNumber: bigint; gasUsed: bigint[];
+  deltas: Record<Address /*token or 0x0 for ETH*/, bigint>;   // net change for the account, gas excluded
+  foreignApprovals: { token: Address; spender: Address }[];    // Approval logs from the account to unexpected spenders
+  revertReason?: string;
+}
+export function simulateBundle(c: Client, from: Address, steps: TxRequest[]): Promise<SimResult>;
+// eth_simulateV1 with one blockStateCall containing all steps in order, traceTransfers: true,
+// validation: false; deltas from ERC-20 Transfer logs and the synthetic ETH transfer logs.
+```
+
+### Policy engine (`packages/policy`, pure, no I/O)
+
+```ts
+export interface Policy {
+  version: 1;
+  approvalMode: "ask" | "autopilot";
+  paused: boolean;
+  allowedChains: string[];                         // profile ids
+  allowedTokens: Record<string, Address[]>;        // per profile id
+  allowedContracts: Record<string, Address[]>;     // defaults: router, Permit2, wrappedNative
+  perTxCapUsd: number;
+  dailyCapUsd: number;
+  maxSlippageBps: number;
+  autoLockMinutes: number | null;
+}
+export interface PolicyInput {
+  policy: Policy; profile: ChainProfile; account: Address; now: number;
+  action: { steps: DecodedStep[]; quotedOut: bigint; tokenIn: Address; tokenOut: Address; expiresAt: number };
+  sim: SimResult;
+  outflowUsdTwap: number | null;                   // null → TWAP unavailable
+  spentLast24hUsd: number;
+}
+export type Violation =
+  | "chainNotAllowed" | "contractNotAllowed" | "tokenNotAllowed" | "unexpectedSpender"
+  | "simulationFailed" | "unexpectedOutflow" | "outputBelowMinimum" | "perTxCapExceeded"
+  | "dailyCapExceeded" | "valuationUnavailable" | "expired" | "foreignApproval";
+export function evaluate(i: PolicyInput): { ok: boolean; violations: Violation[] };
+export function isTightening(prev: Policy, next: Policy): boolean;
+```
+
+**What `evaluate` checks:**
+- the profile is allowed;
+- every step's target is in `allowedContracts`, or is the input token for an approval step;
+- `erc20Approve.spender` is Permit2;
+- `permit2Approve.spender` is the router;
+- the tokens on both sides are allowed;
+- the simulation succeeded;
+- the only negative deltas are `tokenIn`, plus ETH when `tokenIn` is ETH;
+- the `tokenOut` delta is at least `quotedOut × (1 − maxSlippageBps)`;
+- the outflow's TWAP value is within `perTxCapUsd`, and `spentLast24hUsd + outflow` is within `dailyCapUsd`;
+- the action has not expired;
+- `foreignApprovals` is empty.
+
+**Gates by mode.** In Ask mode the owner sees every violation, and violations of the safety checks block approval:
+- `contractNotAllowed`
+- `unexpectedSpender`
+- `simulationFailed`
+- `unexpectedOutflow`
+- `expired`
+- `foreignApproval`
+
+In Autopilot, any violation falls back to Ask (Req 12.3).
+
+**Tighten or loosen.** `isTightening(prev, next)` is true only when every field of `next` is no more permissive than in `prev`:
+- `ask` is tighter than `autopilot`;
+- paused is tighter than unpaused;
+- a subset is tighter than a superset;
+- a lower cap or slippage is tighter than a higher one;
+- a shorter auto-lock, or turning auto-lock on, is tighter than a longer one or none.
+
+Any other change counts as loosening and requires the password (Req 13.2, 13.3).
+
+### Pending Actions and signing (`apps/daemon/src/actions`)
+
+```ts
+export interface PendingAction {
+  id: string;                          // "pa_" + 12 base32 chars
+  sessionId: string; profileId: string; account: Address;
+  kind: "swap" | "wrap" | "unwrap";
+  summary: SwapSummary;                // amounts, min received, impact, gas USD, deltas
+  steps: TxRequest[]; decoded: DecodedStep[];
+  quote: { requestId: string; amountOut: bigint } | null;
+  sim: SimResult; policy: { ok: boolean; violations: Violation[] };
+  status: "prepared" | "awaiting_approval" | "approved" | "auto_approved" | "signing" | "submitted"
+        | "confirmed" | "failed" | "rejected" | "expired" | "refused_by_policy";
+  createdAt: number; expiresAt: number; // default 10 minutes, never past the router deadline
+  txHashes: Hex[];
+}
+```
+
+**Sign pipeline** (`execute(id)`). Only the approve route and the Autopilot runner can call it:
+1. Load the action from the store. Never take it from caller input.
+2. Check the action has not expired, the wallet is unlocked, and the profile and Keystore pair under the fork rule.
+3. Re-decode the steps, re-simulate the remaining steps at `latest`, and re-evaluate the Policy. On failure, set `refused_by_policy` and record the violations.
+4. For each step:
+   - fill the nonce, the EIP-1559 fees and the gas limit (estimate × 1.2);
+   - sign with the in-memory account and `sendRawTransaction`;
+   - wait for the receipt (with a timeout);
+   - record the transaction hash and an explorer link.
+5. When the last step is mined successfully, mark the action `confirmed`. A revert or timeout marks it `failed` (Req 12.4–12.6, 16.1–16.2).
+
+### Tools (`apps/daemon/src/mcp`)
+
+There is one registry. Each Tool has a zod input schema, a tier, and a handler that returns `{ text, data }`:
+- `text` is a short JSON summary for the model;
+- `data` is stored as the Tool record that the UI renders.
+
+The MCP server registers only the `read`, `prepare` and `tighten` tiers.
+
+| Tool | Tier | Input | Output (data) | Req |
+|---|---|---|---|---|
+| `get_status` | read | – | lock and pause state, mode, active profile and account, Policy summary | 13 |
+| `list_chains` | read | – | profiles with `fork` flag | 2 |
+| `get_portfolio` | read | `{ chain? }` | balances, spot USD, total, block, price source | 10.1–10.2 |
+| `find_token` | read | `{ query, chain? }` | matches from profile tokens, or `symbol()` and `decimals()` for an address | 10.5 |
+| `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity | 10.5 |
+| `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | ClassicQuote summary | 10.3–10.4 |
+| `get_price_history` | read | `{ base, quote?, window: "1h"\|"24h"\|"7d"\|"30d" }` | 48 samples `{ block, timestamp, price }`, pool, source | 10.6 |
+| `get_positions` | read | `{ chain? }` | v3 positions: range, in-range, amounts, value | 10.7 (Should) |
+| `show_chart` | read | `{ kind: "allocation"\|"price_history"\|"quote_breakdown"\|"position_range", params }` | ChartSpec computed by the Daemon | 15 |
+| `get_pending_action` | read | `{ id }` | status, summary, violations, tx hashes | 11, 12 |
+| `list_activity` | read | `{ limit? }` | recent entries | 16 |
+| `prepare_swap` | prepare | `{ tokenIn, tokenOut, amount, side, slippageBps? }` | Pending Action id and summary | 11.1–11.6 |
+| `prepare_wrap` / `prepare_unwrap` | prepare | `{ amount }` | Pending Action id and summary | 11 (Should) |
+| `pause_autopilot` | tighten | `{ reason }` | new status | 13.4 |
+
+```ts
+export interface ToolRecord {
+  id: string; sessionId: string; conversationId: string; tool: string;
+  input: unknown; status: "ok" | "error"; data: unknown; error?: string;
+  startedAt: number; finishedAt: number;
+}
+export interface ChartSpec {
+  kind: "allocation" | "price_history" | "quote_breakdown" | "position_range";
+  title: string; source: string; range: { fromBlock?: bigint; toBlock?: bigint; from?: number; to?: number };
+  series: { name: string; points: { x: number | string; y: number }[] }[];
+  marks?: { label: string; y: number }[];   // e.g. position range bounds, current price
+}
+```
+
+**Price history.** For each window, the Daemon picks the deepest v3 pool for the pair, either direct or through WETH, and builds 48 evenly spaced blocks across the window from the latest block and the average block time. At each block it reads `slot0` with a batched historical `eth_call`. A fork profile forwards these older blocks to its upstream RPC.
+
+### Harness adapters (`apps/daemon/src/harness`)
+
+```ts
+export type HarnessId = "claude-code" | "codex" | "omp";
+export type InferenceSource =
+  | { kind: "subscription"; vendor: "anthropic" | "openai" }
+  | { kind: "anthropic-api"; model: string }
+  | { kind: "openai-compatible"; sourceId: string; baseUrl: string; model: string; hasKey: boolean };
+export interface HarnessStatus {
+  installed: boolean; version?: string; meetsMinimum: boolean;
+  signedIn: boolean | "unknown";       // from the CLI's own status command; never by reading credential files
+}
+export interface HarnessAdapter {
+  id: HarnessId;
+  supports(src: InferenceSource): boolean;
+  status(): Promise<HarnessStatus>;
+  start(o: {
+    sessionDir: string; env: Record<string, string>; source: InferenceSource;
+    instructions: string; mcp: { command: string; args: string[]; env: Record<string, string> };
+    relay?: { baseUrl: string; token: string }; resumeId?: string;
+  }): Promise<HarnessRun>;
+}
+export interface HarnessRun {
+  send(text: string): Promise<void>;
+  interrupt(): Promise<void>;
+  close(): Promise<void>;
+  nativeId(): string | undefined;      // for resume after restart
+  events: AsyncIterable<
+    | { type: "text"; delta: string }
+    | { type: "tool_use"; name: string; input: unknown }   // used only to place the Daemon's ToolRecord in the transcript
+    | { type: "turn_end" }
+    | { type: "error"; message: string }>;
+}
+```
+
+**Common launch rules** (`launch.ts`) (Req 3.3, 7.6, 14.5):
+- **Working directory.**
+  - Each session gets a fresh `sessionDir` under `$XDG_RUNTIME_DIR/epu-chain-agent/sessions/<id>/`, mode 0700. It contains only the tool configuration and instructions.
+  - It sits outside the home directory on purpose. Codex searches every parent folder for `.agents/skills`, so a folder under the home directory picks up the user's personal skills (verified 2026-12-03).
+  - The files are rewritten at every launch. Each Harness keeps its own session history in its own home.
+- **Environment.** The environment is built from an allowlist: `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `XDG_RUNTIME_DIR`. Then the adapter sets `HOME` and its own variables.
+- **No Secrets.** Before spawning, the Daemon scans the arguments and environment for any vault value, and aborts on a match.
+- **MCP shim.** Every Harness gets the same MCP entry: `bun <app>/apps/shim/dist/shim.js`, with `EPU_MCP_URL` and `EPU_SESSION_TOKEN` in its environment.
+
+#### Verified lockdown (2026-12-03)
+
+**How this was checked.** Each Harness was pointed at a local stub that records the model request and refuses it, with a two-tool test MCP server attached. Nothing was sent to a real model. The tables below list exactly what each Harness would have sent.
+
+| Harness | Launch | What the model saw |
+|---|---|---|
+| Claude Code 2.1.336 | flags: `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --tools "" --strict-mcp-config --mcp-config <dir>/mcp.json --allowedTools "mcp__epu__*" --permission-mode dontAsk --setting-sources project --disable-slash-commands --system-prompt <App instructions> [--resume <id>]`; env: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; `HOME` is the user's real home, so their own sign-in works | Our MCP tools, plus Claude Code's inert `DeferredToolPlaceholder` ("never call this tool"). No user `CLAUDE.md`, memory, skills or hooks. The context is our prompt plus an environment block. |
+| Claude Code, API-key mode | the same, plus `--bare`; env `ANTHROPIC_BASE_URL=<relay>/relay/anthropic`, `ANTHROPIC_API_KEY=<relay token>` (`--bare` accepts only an API key or `apiKeyHelper`, and the relay accepts the token in `x-api-key`) | Our MCP tools only, with a 393-character system prompt before ours. |
+| Codex CLI 0.173.0 | `codex exec --json --ignore-rules --skip-git-repo-check --sandbox read-only -C <dir>`; `--disable` each of `shell_tool unified_exec apps browser_use browser_use_external in_app_browser computer_use image_generation memories plugins hooks tool_suggest skill_search sleep_tool goals view_image`; `-c web_search="disabled"`; `-c mcp_servers.epu.{command,args,env}=…`; env `CODEX_HOME=<app>/codex-home`, `HOME=<app>/codex-user-home`; one process per turn, continued with `exec resume <id>` | Codex's code-mode `exec` tool (a JavaScript isolate with no file system or network) that calls nested tools. The nested tools left are `apply_patch`, the MCP resource readers and a clock. Top-level tools left: `wait`, `request_user_input`, `send_message_to_user_async`, and the subagent tools (`spawn_agent` and others), which `--disable multi_agent` did not remove. Our server appears as a deferred namespace. Four bundled Codex skills are described. There is no shell, web, browser or image tool, and no user `AGENTS.md` or skills. |
+| OMP 19.4.1 | `omp --mode rpc --no-ui --no-title --offline --no-skills --no-extensions --no-rules --no-context-files --no-lsp --cwd <dir> --model epu-relay/<model> --tools <mcp__epu_… names> --system-prompt <App instructions> --config <overlay: mcp.startupTimeoutMs 10000>`; env `PI_CODING_AGENT_DIR=<app>/omp-agent` (holds `models.yml` and `mcp.json`), `HOME=<app>/omp-home` | Our MCP tools, plus OMP's `report_issue`, which records a tool complaint locally. No user context files, skills or rules. |
+
+**What each setting is for:**
+- **Codex homes.**
+  - A Codex home owned by the App is the only way found to stop Codex loading the user's global `AGENTS.md`. Neither `--ignore-user-config` nor `project_doc_max_bytes=0` stopped it.
+  - The user signs in once with Codex's own flow (`codex login`, run with that `CODEX_HOME`). The App never touches the resulting credential file (Req 7.2).
+- **OMP flags.**
+  - `--no-skills` is required. Without it, OMP made one model call per installed skill to summarize it (15 calls in the test), which a paid key would be billed for.
+  - Its own `HOME` is required. Otherwise OMP writes every failed model request, conversation included, to `~/.omp/logs/http-400-requests/` in the user's real home.
+  - MCP tools must be named in `--tools`. They are registered as `mcp__<server>_<tool>`, and without that flag they were not sent at all.
+- **The OMP agent directory** is App-owned and contains no subscription sign-ins (Req 7.4).
+- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The lockdown test checks this. The stub answers the first request with a scripted `spawn_agent` call, then captures the subagent's own model request and checks its tool list. If a subagent does not inherit the restrictions, the Codex connection is marked unavailable.
+
+**Still to confirm during implementation:**
+- `apply_patch` in Codex is refused under the read-only sandbox;
+- Codex loads `AGENTS.md` from the session folder under the isolated home.
+
+**Turn handling.**
+- **Claude Code** keeps one process per conversation and reads one JSON user message per line on stdin.
+- **Codex** runs one process per turn and continues with `exec resume <thread id>`.
+- **OMP** keeps one process per conversation and is driven with RPC `prompt` and `abort` commands.
+
+**Connection status (Req 6.8).** A connection is listed as unavailable when:
+- the Harness is not installed;
+- its version is below the tested minimum;
+- it reports it is not signed in;
+- or the relay's upstream check fails, through `GET /models` or a 1-token request.
+
+### Model relay (`apps/daemon/src/relay`)
+
+```ts
+export interface RelayRoute { token: string; sessionId: string; upstream: Upstream }
+export type Upstream =
+  | { kind: "anthropic"; base: "https://api.anthropic.com"; keyName: "anthropic.apiKey" }
+  | { kind: "openai-compatible"; base: string; keyName?: `openai.${string}.apiKey` };
+```
+
+**Per request** (Req 8):
+1. Hash the bearer token, from `Authorization` or `x-api-key`, and look up its route. If none matches, return 401.
+2. Allow only the routes listed in the HTTP surface table.
+3. Copy the request to `upstream.base + path` with these header changes:
+   - remove `Authorization`, `x-api-key` and `Host`;
+   - for Anthropic, set `x-api-key` and keep `anthropic-version` and `anthropic-beta`;
+   - for an OpenAI-compatible source with a key, set `Authorization: Bearer <key>`.
+4. Stream the response body back unchanged.
+
+Logs record only the session ID, route, status and duration. A subscription session never gets a relay route.
+
+### MCP shim (`apps/shim`)
+
+The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` and `tools/call` to the Daemon's `/mcp` through a Streamable HTTP client, sending `Authorization: Bearer $EPU_SESSION_TOKEN`. It holds no logic and no Secrets. A session token copied out of the shim's configuration reaches only `/mcp`, with that session's rights, until the session ends (Req 14.4).
+
+### UI (`apps/web`)
+
+- **Layout:**
+  - **Left column:** conversations, plus a "New conversation" button with a Model Connection picker that shows availability reasons.
+  - **Center:** the chat. Tool records render as cards and charts, keyed by record ID.
+  - **Right panel:**
+    - wallet state (Sealed, Locked or Unlocked, with Lock and Unlock buttons);
+    - Approval Mode;
+    - a Pause button;
+    - pending approvals;
+    - portfolio total.
+- **Settings:**
+  - Chains;
+  - Secrets (write-only fields);
+  - Keystores (create, import key, import from Foundry);
+  - Policy (loosening asks for the password inline);
+  - Connections (OpenAI-compatible sources, Anthropic key).
+- **Activity view:** filterable by type.
+- **Approval card:**
+  - each decoded step in plain words;
+  - the simulated deltas;
+  - the router address and version;
+  - expiry countdown;
+  - Policy result with each violation;
+  - Approve and Reject buttons.
+- **Owner token.** It lives in a React context in memory only. Reloading the page means signing in again.
+
+### CLI (`apps/cli`, binary `epu-chain`)
+
+```text
+epu-chain status                 # GET /api/status
+epu-chain unlock [--minutes N]   # login + unlock; password from a no-echo TTY prompt
+epu-chain lock                   # POST /api/lock
+epu-chain pause                  # POST /api/pause
+epu-chain resume                 # password prompt, then POST /api/owner/resume
+epu-chain daemon                 # start the Daemon in the foreground
+```
+
+The CLI refuses to prompt unless stdin is a TTY. It has no `--password` flag and reads no password from the environment (Req 5.1–5.2, 17).
+
+## Data Models
+
+### SQLite (`$XDG_DATA_HOME/epu-chain-agent/app.db`, schema version 1)
+
+```sql
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);           -- schema_version = '1'
+CREATE TABLE keystores (name TEXT PRIMARY KEY, path TEXT NOT NULL, address TEXT NOT NULL,
+  fork_only INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);       -- policy JSON, active profile, connections
+CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, harness TEXT NOT NULL,
+  source TEXT NOT NULL, native_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+  role TEXT NOT NULL CHECK (role IN ('user','assistant')), text TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE tool_records (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, session_id TEXT NOT NULL,
+  tool TEXT NOT NULL, input TEXT NOT NULL, status TEXT NOT NULL, data TEXT, error TEXT,
+  started_at INTEGER NOT NULL, finished_at INTEGER);
+CREATE TABLE pending_actions (id TEXT PRIMARY KEY, conversation_id TEXT, session_id TEXT, profile_id TEXT NOT NULL,
+  account TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, type TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('ui','cli','agent','autopilot','daemon')),
+  action_id TEXT, tx_hash TEXT, usd_out REAL, detail TEXT NOT NULL);
+CREATE INDEX activity_at ON activity(at);
+```
+
+`activity.type` takes one of these values:
+- `action.prepared`, `action.approved`, `action.rejected`, `action.expired`, `action.refused`, `action.submitted`, `action.confirmed`, `action.failed`;
+- `wallet.unlock`, `wallet.lock`;
+- `autopilot.pause`, `autopilot.resume`;
+- `policy.change`;
+- `chain.activate`.
+
+`detail` is JSON built only from non-secret fields (Req 3.2, 13.5, 16).
+
+### Files on disk
+
+| Path | Mode | Contents |
+|---|---|---|
+| `~/.foundry/keystores/<name>` | 0600 | Web3 Secret Storage v3 (scrypt) |
+| `$XDG_DATA_HOME/epu-chain-agent/vault.json` | 0600 | `VaultFile` |
+| `$XDG_DATA_HOME/epu-chain-agent/app.db` | 0600 | SQLite, no Secrets |
+| `$XDG_RUNTIME_DIR/epu-chain-agent/sessions/<id>/` | 0700 | `mcp.json` or `.omp/mcp.json`, `AGENTS.md`; rewritten at each launch |
+| `$XDG_DATA_HOME/epu-chain-agent/codex-home/` | 0700 | Codex's own state and the user's Codex sign-in (written by `codex login`, never read by the App) |
+| `$XDG_DATA_HOME/epu-chain-agent/codex-user-home/`, `omp-home/` | 0700 | `HOME` for Codex and OMP, so they never read or write the user's real home |
+| `$XDG_DATA_HOME/epu-chain-agent/omp-agent/` | 0700 | `models.yml` (relay URL and Relay Token only), `mcp.json`, OMP sessions |
+| `chains/*.json` (repo) and `$XDG_CONFIG_HOME/epu-chain-agent/chains/*.json` (user) | – | Chain Profiles (no RPC URLs) |
+
+## Correctness Properties
+
+Property 1: No Secret egress. For any vault contents and any sequence of Tool calls, Harness launches, relay requests and errors, no Secret value appears in a Tool result, a ToolRecord, an Activity entry, a log line, a Harness argument or environment variable, or a file in a `sessionDir`. Validates: Requirements 3.2, 3.3, 7.6, 8.6
+
+Property 2: Token confinement. For any token of kind k, a request to a route family outside k's family is refused with 401 or 403. No token reachable by an agent (`session`, `relay`) is accepted by `/api/owner/*`. Validates: Requirements 1.2, 1.3, 8.3, 14.2
+
+Property 3: No agent signing path. The MCP tool list contains no Tool of tier `approve` or `sign`. No route reachable with a Session or Relay Token can cause `execute`. Validates: Requirements 11.5, 12.1, 14.3
+
+Property 4: Sign gate. `execute(a)` signs only if all of the following hold:
+- one of:
+  - the owner approved a in Ask mode;
+  - the Autopilot runner approved a, while unpaused, with `evaluate` returning `ok`;
+- the wallet is unlocked;
+- `now < a.expiresAt`;
+- re-simulation succeeds;
+- re-evaluation passes the safety checks.
+
+Validates: Requirements 5.3, 11.4, 12.2–12.5
+
+Property 5: Monotone agent influence. For any sequence of agent-reachable operations, every Policy reached is a tightening of the starting Policy (`isTightening(p0, pn)`). Validates: Requirements 13.2–13.4
+
+Property 6: Tightening order. `isTightening` is reflexive and transitive. For any p and q, if both `isTightening(p, q)` and `isTightening(q, p)` hold, then p and q are equal. Validates: Requirement 13.2
+
+Property 7: Self-recipient. For any action that passes `evaluate`, the simulated `tokenOut` delta of the account is at least `quotedOut × (1 − maxSlippage)`, and no token other than `tokenIn` has a negative delta. Validates: Requirements 11.3, 12.4
+
+Property 8: Classic only. For any stored swap action, every step decodes to a known `DecodedStep`, and the swap step's `to` equals the profile's pinned router. Validates: Requirement 11.6
+
+Property 9: Chain binding. A transaction is signed only if its `chainId` equals the active profile's `chainId`, and that value matched the RPC's `eth_chainId` when the profile was activated. Validates: Requirement 2.3
+
+Property 10: Fork separation. The signer never signs with a fork-only Keystore on a non-fork profile, nor with a non-fork Keystore on a fork profile. Validates: Requirement 19.1
+
+Property 11: Keystore round trip. For any non-empty password, `createKeystore` produces a file from which `cast wallet address --keystore` derives the same address. An empty password is refused before any write. Validates: Requirements 4.3, 4.4
+
+Property 12: Relay confinement. For any Relay Token, the relay forwards only to that token's configured upstream, and only to allowlisted paths. After the session ends, the token gets 401. Validates: Requirements 8.3, 8.4
+
+Property 13: Display fidelity. For any ToolRecord, the UI card shows the figures in `record.data`, and a given record renders identically whichever Harness produced it. Validates: Requirements 9.3, 9.5, 15.2
+
+Property 14: Valuation provenance. Every valuation and chart carries a source and a block or time range. Validates: Requirements 10.2, 15.4
+
+## Error Handling
+
+| Condition | Behavior | Surfaced as |
+|---|---|---|
+| Wrong password | constant-time refusal; 1 s delay after 3 failures | UI or CLI error; activity `wallet.unlock` with outcome `denied` |
+| Vault sealed | Tools return `Sealed: ask the owner to sign in` | tool error text |
+| `eth_chainId` mismatch | profile not activated | UI banner |
+| Trading API 401/403 | "Uniswap API key rejected"; quoting stops | tool error, Settings badge |
+| Trading API 429 | backoff 0.5/1/2 s, then error; the quote cache (15 s) absorbs repeats | tool error |
+| 404 `NoRouteFoundError` and similar | passes the API's `errorCode` through | tool error |
+| `routing !== CLASSIC` or `permitData` present | refuse (`NonClassicRouting`, `TypedDataRequired`) | tool error |
+| Simulation revert | action stored as `prepared` with `simulationFailed`; cannot be approved | approval card |
+| Re-simulation fails at signing | `refused_by_policy` | activity `action.refused` |
+| Tx revert or receipt timeout (3 min) | `failed` with hash | activity `action.failed` |
+| Harness missing, old or signed out | connection disabled with a reason | picker |
+| Harness crash mid-turn | turn ends with an error event; the session can resume by native ID | chat banner |
+| Relay upstream error | status and body passed through, never the key | Harness reports the error |
+| Incompatible `app.db` schema | Daemon refuses to start and prints reset instructions; never deletes data | CLI or terminal |
+
+## Testing Strategy
+
+The test runner is `bun test`. Property tests use `fast-check`.
+
+| Area | File | Kind | Properties / Req |
+|---|---|---|---|
+| Policy evaluate | `packages/policy/test/evaluate.test.ts` | unit + property | P7, Req 12–13 |
+| Tighten order | `packages/policy/test/order.test.ts` | property | P5, P6 |
+| Decoder | `packages/uniswap/test/decode.test.ts` | unit, fixtures from real Trading API responses | P8 |
+| Trading API client | `packages/uniswap/test/trading-api.test.ts` | unit with recorded fixtures; live test gated on a key | 10.3, 11.6 |
+| Onchain reads | `packages/uniswap/test/onchain.fork.test.ts` | Anvil fork, gated on the RPC | 10.1, 10.6, P14 |
+| Keystore and vault | `packages/chain/test/keystore.test.ts` | unit + `cast` cross-check | P11, 3.1 |
+| Token confinement | `apps/daemon/test/auth.test.ts` | route matrix | P2, P3 |
+| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, run tools, a relay, launches and errors, then scan every output | P1 |
+| Relay | `apps/daemon/test/relay.test.ts` | stub upstream | P12 |
+| Sign gate | `apps/daemon/test/execute.test.ts` | state matrix | P4, P9, P10 |
+| End-to-end swap | `apps/daemon/test/swap.fork.test.ts` | Anvil fork + Trading API key: ETH→USDC and USDC→ETH (approval steps) | 11, 12 |
+| Harness adapters | `apps/daemon/test/harness/*.test.ts` | fake binaries replay recorded JSONL | 6, 7 |
+| Harness lockdown | `apps/daemon/test/harness-lockdown.test.ts` | runs each installed Harness with the real launch settings against a capture stub; asserts the tool list is exactly the `epu` tools plus the known extras, and that no canary text from the user's real instruction files appears; skipped when a Harness is missing | 7.4–7.6, 14.5, P1 |
+| UI | `apps/web/e2e/smoke.spec.ts` | Playwright: sign in, chat with a fake harness, approve | 9, P13 |
+
+Live checks for each Harness are a manual checklist in `docs/testing.md`, and are not counted as automated proof.
+
+## Open items to verify during implementation
+
+1. **Trading API permits.** Confirm that `generatePermitAsTransaction: true` returns `permitTransaction` as an onchain `Permit2.approve` with `permitData: null`. If it doesn't, switch to the documented proxy-approval flow (`x-permit2-disabled: true`), which also uses transactions only.
+2. **Codex leftovers.** Confirm that `apply_patch` is refused under the read-only sandbox, that MCP tool calls run without an approval prompt in exec mode, and that `AGENTS.md` in the session folder is loaded. Subagent inheritance is a requirement, enforced by the lockdown test (see Harness adapters).
+3. **Claude Code status.** Confirm that the subscription sign-in works with these settings, and find a status command that reports sign-in without reading credential files.
+4. **OMP tool names.** Read the exact `mcp__epu_…` names from OMP when the session starts (its "Unknown tools" message lists the registered names), rather than hard-coding them.
+5. **Codex terms.** Confirm OpenAI's terms for a third-party app that drives the unmodified Codex CLI with the user's own ChatGPT sign-in, before shipping that connection.
