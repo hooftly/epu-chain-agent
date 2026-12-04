@@ -323,6 +323,15 @@ function checkLiquidity(
   const paid = [intent.token0, intent.token1].filter((t) => !eq(t, NATIVE_TOKEN));
   // v3 takes tokens with an ERC-20 allowance; v4 through Permit2.
   const erc20Spender = intent.version === "v3" ? intent.manager : permit2;
+  // The most of a token the deposit may take; nothing for anything else.
+  const maxOf = (t: Address) =>
+    !adds
+      ? 0n
+      : eq(t, intent.token0)
+        ? intent.amount0Max
+        : eq(t, intent.token1)
+          ? intent.amount1Max
+          : 0n;
 
   let calls = 0;
   for (const { to, decoded: d } of i.action.steps) {
@@ -330,12 +339,17 @@ function checkLiquidity(
       case "erc20Approve":
         if (!eq(to, d.token) || !includes(paid, d.token)) found.add("contractNotAllowed");
         if (!adds || !eq(d.spender, erc20Spender)) found.add("unexpectedSpender");
+        // A v3 approval is to the position manager itself, so it may cover the deposit only (or
+        // reset to zero first). A v4 one is to Permit2, as for a swap; Permit2's own is bounded.
+        if (intent.version === "v3" && d.amount !== 0n && d.amount > maxOf(d.token))
+          found.add("contractNotAllowed");
         break;
       case "permit2Approve":
         if (intent.version !== "v4" || !eq(to, permit2) || !includes(contracts, permit2))
           found.add("contractNotAllowed");
         if (!adds || !includes(paid, d.token) || !eq(d.spender, intent.manager))
           found.add("unexpectedSpender");
+        if (d.amount > maxOf(d.token)) found.add("contractNotAllowed");
         break;
       case "liquidity": {
         calls++;
@@ -353,6 +367,8 @@ function checkLiquidity(
           found.add("contractNotAllowed");
         }
         if (d.recipients.some((r) => !eq(r, account))) found.add("unexpectedRecipient");
+        // ETH sent with the call pays a native side of the deposit, up to its maximum.
+        if (d.value > maxOf(NATIVE_TOKEN as Address)) found.add("contractNotAllowed");
         break;
       }
       default:
