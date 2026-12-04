@@ -160,7 +160,9 @@ export async function labelTokens(app: App, addresses: readonly string[]): Promi
   const entries = await Promise.all(
     unique.map(async (a) => {
       const t = await tokenFor(app, profile, a).catch(() => null);
-      return t ? ([t.address, { symbol: t.symbol, decimals: t.decimals }] as const) : null;
+      const listed =
+        a === NATIVE_TOKEN || profile.tokens.some((k) => k.address.toLowerCase() === a);
+      return t ? ([t.address, { symbol: t.symbol, decimals: t.decimals, listed }] as const) : null;
     }),
   );
   return Object.fromEntries(entries.filter((e) => e !== null));

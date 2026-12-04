@@ -49,12 +49,15 @@ function tokenInfo(a: PendingAction, chain: ChainView | undefined, address: stri
   const labelled = Object.entries(a.tokens ?? {}).find(([k]) => k.toLowerCase() === lc)?.[1];
   if (labelled) return labelled;
   if (a.kind === "swap") {
+    // A swap's tokens were resolved by symbol or checked against the profile when it was quoted.
     const s = a.summary;
-    if (lc === s.tokenIn.toLowerCase()) return { symbol: s.symbolIn, decimals: s.decimalsIn };
-    if (lc === s.tokenOut.toLowerCase()) return { symbol: s.symbolOut, decimals: s.decimalsOut };
+    if (lc === s.tokenIn.toLowerCase())
+      return { symbol: s.symbolIn, decimals: s.decimalsIn, listed: true };
+    if (lc === s.tokenOut.toLowerCase())
+      return { symbol: s.symbolOut, decimals: s.decimalsOut, listed: true };
   }
-  if (lc === ZERO) return { symbol: chain?.nativeSymbol ?? "ETH", decimals: 18 };
-  return { symbol: short(address), decimals: 0 };
+  if (lc === ZERO) return { symbol: chain?.nativeSymbol ?? "ETH", decimals: 18, listed: true };
+  return { symbol: short(address), decimals: 0, listed: true };
 }
 
 /** A recipient as the owner knows it: Address Book label, ENS name, or short address. */
@@ -279,6 +282,12 @@ function Details({
           <dd className="mono small">
             {s.signature ??
               `unknown (selector ${a.decoded[0]?.kind === "contractCall" ? a.decoded[0].selector : "?"})`}
+            {s.signature && a.decoded[0]?.kind === "contractCall" ? (
+              <div className="muted call-note">
+                The agent named this function. The contract runs whatever function has selector{" "}
+                {a.decoded[0].selector}.
+              </div>
+            ) : null}
           </dd>
           {s.args?.length ? (
             <>
@@ -359,6 +368,7 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
     return {
       token,
       symbol: t.symbol,
+      listed: t.listed,
       text: units(n, t.decimals),
       sign: n > 0n ? 1 : n < 0n ? -1 : 0,
     };
@@ -423,6 +433,13 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
               <li key={d.token} className={d.sign > 0 ? "good" : d.sign < 0 ? "bad" : ""}>
                 {d.sign > 0 ? "+" : ""}
                 {d.text} {d.symbol}
+                {d.listed ? null : (
+                  <>
+                    {" "}
+                    <span className="mono muted">{short(d.token)}</span>{" "}
+                    <Badge tone="warn">not in your token list</Badge>
+                  </>
+                )}
               </li>
             ))}
             {a.sim.nftTransfers?.map((n) => (
