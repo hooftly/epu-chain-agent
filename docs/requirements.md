@@ -193,7 +193,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 
 #### Acceptance Criteria
 
-1. THE Daemon SHALL provide a portfolio Tool. It SHALL return the active account's native and ERC-20 balances on a chain, with USD values and a total.
+1. THE Daemon SHALL provide a portfolio Tool. It SHALL return the active account's native and ERC-20 balances on a chain, with USD values and a total. It SHALL name the assets it counts.
 2. Every valuation SHALL state its price source and block number.
 3. THE Daemon SHALL provide a swap quote Tool that uses the Uniswap Trading API with the user's API key.
 4. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE swap quote Tool SHALL quote onchain through the Chain Profile's Uniswap v3 quoter. It SHALL consider every v3 pool for the pair and routes through the wrapped native token. Uniswap v4 pools are deferred.
@@ -364,3 +364,18 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 7. THE Desktop App SHALL find Bun and the Harness CLIs on the user's login-shell `PATH`, as a terminal would.
 8. A second launch SHALL bring the running window forward instead of starting another instance.
 9. THE Desktop App SHALL be packaged for Linux as a `.deb` and an AppImage. Bun, Foundry and the Harness CLIs remain separate installs.
+
+### Requirement 22: Portfolio page
+
+**User Story:** As a user, I want to see every asset the App counts, so that a short summary never hides part of my portfolio.
+
+*Priority: Should (requested 2026-12-04)*
+
+#### Acceptance Criteria
+
+1. THE UI SHALL provide a Portfolio page, reachable from the left column at any time, that lists every holding the portfolio read returns.
+2. Each row SHALL show the token's symbol, its amount, its price, its value and its share of the total, largest value first. A holding without a price SHALL be listed last and marked as having no price.
+3. THE Portfolio page SHALL show the total, the chain, whether the chain is a fork, the block the balances were read at and the price source.
+4. THE Portfolio page SHALL name the assets the App counts on the chain and say that other tokens are not shown.
+5. THE wallet panel SHALL list at most six holdings. WHEN the portfolio has more, THE wallet panel SHALL show a button that gives the number of assets and opens the Portfolio page.
+
