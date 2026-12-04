@@ -1,3 +1,5 @@
+import { actionRoutes } from "./actions/routes.ts";
+import { sweepExpired } from "./actions/runner.ts";
 import { App } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { ownerRoutes, pendingRoutes } from "./owner/routes.ts";
@@ -8,7 +10,7 @@ const app = await App.create(config);
 const handler = createHandler({
   port: config.port,
   uiOrigins: config.uiOrigins,
-  routes: [...ownerRoutes(app), ...pendingRoutes()],
+  routes: [...ownerRoutes(app), ...actionRoutes(app), ...pendingRoutes()],
   tokens: app.tokens,
   secrets: () => app.wallet.secretValues(),
 });
@@ -21,8 +23,11 @@ console.log(
   }),
 );
 
+const sweeper = setInterval(() => sweepExpired(app), 10_000);
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    clearInterval(sweeper);
     app.wallet.seal();
     server.stop();
     app.store.close();
