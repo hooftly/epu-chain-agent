@@ -1,5 +1,11 @@
 //! The Desktop App: a window around the Daemon's UI.
 
+// Used by the Daemon lifecycle, which comes next.
+#![allow(dead_code)]
+
+mod http;
+mod ports;
+
 use tauri::window::Color;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
