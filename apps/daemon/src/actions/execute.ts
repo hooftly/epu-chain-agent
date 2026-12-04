@@ -1,4 +1,4 @@
-import { autopilotMayApprove, ownerMayApprove } from "@epu-chain/policy";
+import { autopilotMayApprove, ownerMayApprove, worseThanApproved } from "@epu-chain/policy";
 import {
   AppError,
   type ChainProfile,
@@ -98,6 +98,13 @@ export async function execute(
     approver === "owner" ? ownerMayApprove(recheck) : autopilotMayApprove(policy, recheck);
   if (!gate.ok || !allowed) {
     return refuse(gate.ok ? "policy re-check failed" : gate.reason, recheck.violations);
+  }
+  // A contract call may move any token, so the owner approved its simulated changes as shown.
+  // If they are now worse for the account, beyond the slippage allowed, do not sign.
+  if (action.kind === "call") {
+    const worse = worseThanApproved(action.sim, sim, policy.maxSlippageBps);
+    if (worse)
+      return refuse(`the call changed since you approved it: ${worse}`, recheck.violations);
   }
 
   action = app.saveAction({ ...action, sim, policy: recheck, status: "signing" });
