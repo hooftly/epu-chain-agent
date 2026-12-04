@@ -64,7 +64,20 @@ console.log(
   }),
 );
 
-const sweeper = setInterval(() => sweepExpired(app), 10_000);
+// An exception thrown from a timer would end the process, so the sweep logs and carries on.
+const sweeper = setInterval(() => {
+  try {
+    sweepExpired(app);
+  } catch (e) {
+    console.error(
+      JSON.stringify({
+        t: new Date().toISOString(),
+        msg: "sweep failed",
+        error: e instanceof Error ? e.name : "unknown",
+      }),
+    );
+  }
+}, 10_000);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, async () => {

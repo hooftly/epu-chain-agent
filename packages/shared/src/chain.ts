@@ -1,10 +1,13 @@
 import { z } from "zod";
 import { Address } from "./primitives.ts";
 
+/** The most decimals a token may have: more would overflow amount formatting and USD maths. */
+export const MAX_DECIMALS = 36;
+
 export const TokenInfo = z.object({
   address: Address,
   symbol: z.string().min(1),
-  decimals: z.number().int().min(0).max(36),
+  decimals: z.number().int().min(0).max(MAX_DECIMALS),
   name: z.string().min(1),
 });
 export type TokenInfo = z.output<typeof TokenInfo>;
