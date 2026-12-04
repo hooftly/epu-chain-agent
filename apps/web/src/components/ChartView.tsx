@@ -60,6 +60,7 @@ function TooltipBox({
 /** Draw a ChartSpec the daemon computed. Every figure comes from the spec itself. */
 export function ChartView({ spec }: { spec: ChartSpec }) {
   const [table, setTable] = useState(false);
+  const range = rangeLabel(spec);
   const series = spec.series[0];
   const isUsd = spec.kind !== "price_history";
   const fmt = (v: number) => (isUsd ? usd(v) : num(v));
@@ -226,7 +227,7 @@ export function ChartView({ spec }: { spec: ChartSpec }) {
       )}
       <div className="chart-source">
         Source: {spec.source}
-        {rangeLabel(spec) ? ` · ${rangeLabel(spec)}` : ""}
+        {range && !spec.source.includes(range) ? ` · ${range}` : ""}
       </div>
     </figure>
   );
