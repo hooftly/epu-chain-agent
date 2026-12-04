@@ -6,6 +6,13 @@ export type ApprovalMode = z.output<typeof ApprovalMode>;
 
 const Usd = z.number().finite().nonnegative();
 
+/** One Address Book entry: a recipient Autopilot may send to. */
+export const Recipient = z.object({
+  address: Address,
+  label: z.string().trim().min(1).max(64),
+});
+export type Recipient = z.output<typeof Recipient>;
+
 /** The owner's signing limits. Agents may only tighten it; see `isTightening` in the policy package. */
 export const Policy = z.object({
   version: z.literal(1),
@@ -18,6 +25,8 @@ export const Policy = z.object({
   dailyCapUsd: Usd,
   maxSlippageBps: z.number().int().min(0).max(10_000),
   autoLockMinutes: z.number().int().positive().nullable(),
+  /** The Address Book. Adding an entry loosens the Policy; removing one tightens it. */
+  recipients: z.array(Recipient).default([]),
 });
 export type Policy = z.output<typeof Policy>;
 
@@ -34,6 +43,9 @@ export const Violation = z.enum([
   "valuationUnavailable",
   "expired",
   "foreignApproval",
+  "unexpectedRecipient",
+  "recipientNotSaved",
+  "ownerApprovalOnly",
 ]);
 export type Violation = z.output<typeof Violation>;
 
@@ -45,4 +57,5 @@ export const SAFETY_VIOLATIONS: ReadonlySet<Violation> = new Set<Violation>([
   "unexpectedOutflow",
   "expired",
   "foreignApproval",
+  "unexpectedRecipient",
 ]);
