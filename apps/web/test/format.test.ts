@@ -29,11 +29,13 @@ describe("share of the total", () => {
     expect(sharePct(10, 0)).toBeNull();
     expect(sharePct(Number.NaN, 200)).toBeNull();
   });
-  test("reads with one decimal, and a sliver as under 0.1%", () => {
+  test("reads with exactly one decimal, and a sliver as under 0.1%", () => {
     expect(pctText(12.345)).toBe("12.3%");
-    expect(pctText(100)).toBe("100%");
+    expect(pctText(8)).toBe("8.0%");
+    expect(pctText(100)).toBe("100.0%");
+    expect(pctText(0.06)).toBe("0.1%");
     expect(pctText(0.04)).toBe("<0.1%");
-    expect(pctText(0)).toBe("0%");
+    expect(pctText(0)).toBe("0.0%");
   });
 });
 

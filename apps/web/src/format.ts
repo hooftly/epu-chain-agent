@@ -59,10 +59,10 @@ export function sharePct(value: number | null, total: number): number | null {
   return (value / total) * 100;
 }
 
-/** A share in percent with one decimal; a sliver above zero shows as "<0.1%". */
+/** A share in percent with exactly one decimal, so a column lines up; a sliver shows as "<0.1%". */
 export function pctText(pct: number): string {
-  if (pct > 0 && pct < 0.1) return "<0.1%";
-  return `${pct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
+  if (pct > 0 && pct < 0.05) return "<0.1%";
+  return `${pct.toFixed(1)}%`;
 }
 
 export const short = (a: string | null | undefined) =>
