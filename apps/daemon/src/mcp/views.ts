@@ -21,6 +21,7 @@ import { actionTitle } from "../actions/describe.ts";
 import type { quoteSwap, SwapRequest } from "../actions/prepare.ts";
 import { nativeToken } from "../actions/tokens.ts";
 import type { App } from "../app.ts";
+import { positionsView } from "./positions.ts";
 
 /** Round for display; prices and values are floats, never used for signing. */
 export const round = (n: number, digits = 6) => Number(n.toPrecision(digits));
@@ -78,10 +79,14 @@ export async function portfolio(app: App, chain?: string) {
     };
   });
   holdings.sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
-  const totalUsd = round(
+  const walletUsd = round(
     holdings.reduce((sum, h) => sum + (h.valueUsd ?? 0), 0),
     10,
   );
+  // Liquidity positions count toward the total (Req 24.4). A failed read leaves them out, and
+  // says so, rather than failing the whole portfolio.
+  const lp = await positionsView(app, chain).catch(() => null);
+  const totalUsd = round(walletUsd + (lp?.totalUsd ?? 0), 10);
   return {
     chain: profile.id,
     chainName: profile.name,
@@ -89,6 +94,9 @@ export async function portfolio(app: App, chain?: string) {
     account,
     blockNumber,
     holdings,
+    walletUsd,
+    positionsUsd: lp ? lp.totalUsd : null,
+    positionCount: lp ? lp.positions.length : null,
     totalUsd,
     unpriced: holdings.filter((h) => h.valueUsd === null).map((h) => h.symbol),
     priceSource: `Uniswap v3 spot prices against ${referenceStable(profile).symbol}, read at block ${blockNumber}`,

@@ -4,6 +4,7 @@ import { formatUnits } from "viem";
 import { quoteSwap, type SwapRequest } from "../actions/prepare.ts";
 import { resolveToken } from "../actions/tokens.ts";
 import type { App } from "../app.ts";
+import { findPosition } from "./positions.ts";
 import { pairHistory, portfolio, quoteSource, referenceStable, round } from "./views.ts";
 
 const dollars = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -21,7 +22,10 @@ export async function allocationChart(app: App, chain?: string): Promise<ChartSp
     series: [
       {
         name: "Value (USD)",
-        points: priced.map((h) => ({ x: h.symbol, y: round(h.valueUsd as number, 8) })),
+        points: [
+          ...priced.map((h) => ({ x: h.symbol, y: round(h.valueUsd as number, 8) })),
+          ...(p.positionsUsd ? [{ x: "Liquidity positions", y: round(p.positionsUsd, 8) }] : []),
+        ],
       },
     ],
   });
@@ -103,5 +107,48 @@ export async function quoteBreakdownChart(app: App, req: SwapRequest): Promise<C
     source: `${quoteSource(quote)}; USD at Uniswap v3 spot prices against ${referenceStable(profile).symbol}, block ${at}`,
     range: { toBlock: at },
     series: [{ name: "USD", points }],
+  });
+}
+
+/**
+ * A liquidity position's range against the pair's price history (Req 15.3, 24.4). History comes
+ * from the pair's deepest v3 pool, so a v4 position is drawn against its v3 counterpart.
+ */
+export async function positionRangeChart(
+  app: App,
+  version: "v3" | "v4",
+  id: bigint,
+  window: HistoryWindow,
+): Promise<ChartSpec> {
+  const chain = await app.activeChain();
+  const p = await findPosition(app, version, id);
+  const [b, q] = await Promise.all([
+    resolveToken(chain.client, chain.profile, p.baseAddress),
+    resolveToken(chain.client, chain.profile, p.quoteAddress),
+  ]);
+  const h = await pairHistory(chain, b, q, window);
+  const first = h.samples[0];
+  const last = h.samples.at(-1);
+  return ChartSpec.parse({
+    kind: "position_range",
+    title: `${version} #${p.id} ${p.pair} ${p.feePct}%: ${p.inRange ? "in range" : "out of range"}`,
+    source: `${h.source}; the range and current price from the ${version} position and its pool`,
+    range: {
+      fromBlock: h.fromBlock,
+      toBlock: h.toBlock,
+      ...(first ? { from: first.timestamp * 1000 } : {}),
+      ...(last ? { to: last.timestamp * 1000 } : {}),
+    },
+    series: [
+      {
+        name: `${h.base}/${h.quote}`,
+        points: h.samples.map((s) => ({ x: s.timestamp * 1000, y: s.price })),
+      },
+    ],
+    marks: [
+      { label: "min", y: p.priceLower },
+      { label: "max", y: p.priceUpper },
+      { label: "now", y: p.price },
+    ],
   });
 }
