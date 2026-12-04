@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO_CHAINS_DIR } from "@epu-chain/chain";
+import { actionRoutes } from "../src/actions/routes.ts";
 import { App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import type { Route } from "../src/http.ts";
@@ -37,7 +38,7 @@ export async function startDaemon(): Promise<Harness> {
     scryptN: 1 << 10,
   };
   const app = await App.create(config);
-  const routes = [...ownerRoutes(app), ...pendingRoutes()];
+  const routes = [...ownerRoutes(app), ...actionRoutes(app), ...pendingRoutes()];
   const logs: Record<string, unknown>[] = [];
   const handler = createHandler({
     port: PORT,
