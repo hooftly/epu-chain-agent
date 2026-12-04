@@ -61,6 +61,7 @@ flowchart LR
 - **Daemon** (`apps/daemon`, Bun). It serves the web UI, the owner API, the MCP tools at `/mcp` and the model relay at `/relay/*`, all on `127.0.0.1`. It holds the vault, the in-memory signer and the policy engine.
 - **Web UI** (`apps/web`, React). Chat, approvals, portfolio, charts, activity and settings.
 - **CLI** (`apps/cli`). Runs the daemon and handles owner actions from a terminal: `status`, `unlock`, `lock`, `pause`, `resume` and `login codex`.
+- **Desktop app** (`apps/desktop`, Tauri 2, Linux). The web UI in its own window. It starts the daemon, or uses one you already run, and stops the daemon it started when you close it.
 - **MCP shim** (`apps/shim`). Each Harness starts it as a stdio MCP server. It forwards tool calls to the daemon with a token for that session only.
 - **Packages.**
   - `packages/uniswap`: the Trading API client, the calldata decoder and the onchain pool reads.
@@ -126,6 +127,28 @@ bun run epu-chain daemon # http://127.0.0.1:4870
 ```
 
 Open `http://127.0.0.1:4870`. On first run, create or import a wallet with a password, then pick an approval mode. To keep the app's keystores away from your real Foundry ones, set `EPU_CHAIN_KEYSTORE_DIR` before starting the daemon. The default is `~/.foundry/keystores`.
+
+### Desktop app (Linux)
+
+The desktop app shows the same UI in its own window.
+
+- It looks for the daemon on port 4870, or on `EPU_CHAIN_PORT` if set.
+- If no daemon is running, it starts one. Closing the window stops it.
+- A daemon you started from a terminal is used as is, and left running.
+- Links to other sites open in your browser.
+
+To build it you need Rust 1.85 or later and the WebKitGTK 4.1 development package (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Then run:
+
+```sh
+bun install --frozen-lockfile
+bun run desktop:build    # or desktop:dev, to run it from source
+```
+
+The `.deb` and the AppImage are written to `apps/desktop/src-tauri/target/release/bundle/`.
+
+- They include the daemon, the UI and the chain profiles.
+- They do not include Bun, Foundry or any Harness. Install those as above. The app finds them on your login shell's `PATH`, as a terminal would.
+- The daemon's log is `~/.local/state/epu-chain-agent/desktop-daemon.log`. If the daemon fails to start, the window shows that path.
 
 ### Connect a Harness
 
@@ -215,7 +238,14 @@ Tests that need the network or local tools are skipped unless their inputs are s
 - `UNISWAP_API_KEY` turns on the live Trading API tests and the fork swaps.
 - The Harness lockdown tests run for each installed CLI. `EPU_INKLING_URL` adds a real local model run through OMP.
 
-[docs/testing.md](docs/testing.md) lists what the automated tests cover. It also has the manual checklist for each Harness.
+The desktop shell has its own Rust tests. They need the build tools above and the asset bundle:
+
+```sh
+bun run desktop:bundle
+cd apps/desktop/src-tauri && cargo test
+```
+
+[docs/testing.md](docs/testing.md) lists what the automated tests cover. It also has the manual checklists for each Harness and for the desktop app.
 
 ## Documentation
 

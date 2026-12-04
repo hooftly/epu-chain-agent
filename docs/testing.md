@@ -29,6 +29,13 @@ The browser smoke test is separate. It needs `ETH_MAINNET`, `UNISWAP_API_KEY`, `
 cd apps/web && bun run build && bun run e2e
 ```
 
+The desktop shell's Rust tests need Rust, the WebKitGTK 4.1 development package and the asset bundle:
+
+```sh
+bun run desktop:bundle
+cd apps/desktop/src-tauri && cargo test
+```
+
 ### What each suite covers
 
 | Area | File | Kind |
@@ -52,6 +59,8 @@ cd apps/web && bun run build && bun run e2e
 | CLI | `apps/cli/test/cli.test.ts` | argument parsing, loopback-only daemon URL, password only from a terminal |
 | Demo script | `scripts/test/demo-fork.test.ts` | options, the RPC relay never echoes the upstream URL, a fresh app and an existing one on a real fork |
 | Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork |
+| Desktop assets | `apps/daemon/test/assets.test.ts`, `scripts/test/desktop-bundle.test.ts` | the daemon run from a bundled assets folder, in an unrelated working folder: it serves the UI, loads the shipped chains and exits cleanly on SIGTERM; the bundled shim runs |
+| Desktop shell | `apps/desktop/src-tauri/src/*.rs` (`cargo test`) | listener owners read from `/proc/net/tcp` and `tcp6`, and another user's listener refused; the status probe and the daemon's status shape; an attached daemon dropped once it no longer holds the port; the login-shell `PATH`, including a shell that never finishes; AppImage variables removed; the navigation rules |
 
 ### Last recorded run
 
@@ -61,7 +70,9 @@ cd apps/web && bun run build && bun run e2e
 - with none set: 249 pass, 38 skipped, 0 fail;
 - the browser smoke test passes on a fork.
 
-CI runs `check`, `typecheck` and `test` without any inputs on every pull request.
+With the desktop app added, on 2026-12-04 and with none set: 255 pass, 38 skipped, 0 fail. The desktop shell's 20 Rust tests pass.
+
+CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.
 
 ## Manual Harness checklist
 
@@ -92,3 +103,22 @@ Also for Autopilot (any one connection):
 | OpenAI-compatible, local Inkling 2 Mini | 2026-12-04 | OMP 19.4.1 | Pass for step 1, step 3 and a quote. Step 4: allocation chart only. Steps 2 and 5–8 not yet run. |
 | ChatGPT subscription | 2026-12-04 | Codex 0.173.0 | The runtime lockdown check passes in the daemon. No signed-in conversation recorded yet. |
 | Anthropic API key | – | – | Covered by the automated conversation test against a stub. Not yet run against Anthropic's API. |
+
+## Desktop app checklist
+
+1. **Start.** With no daemon running, the app starts one and shows the setup screen.
+2. **Close.** Closing the window stops the daemon the app started, and frees the port.
+3. **Killed.** If the app is killed, the daemon it started stops too.
+4. **Attach.** With a daemon already started from a terminal, the app uses it, starts nothing, and leaves it running when closed. If that daemon stops while the app is open, the window says so instead of showing the UI.
+5. **Port taken.** With another program on the port, the app says so and loads nothing from it.
+6. **No Bun.** With Bun not found, the app says so and lists the folders it looked in.
+7. **Links.** A plain link, a `target="_blank"` link and `window.open` open in the system browser, and the window stays on the UI. A `file:` link is ignored. A call from the page to the app's IPC is refused.
+8. **Second launch.** A second launch exits, and the first window stays the only one.
+
+On 2026-12-04 these were run under Xvfb by scripts: `xdotool` for clicks, and the X11 close request a window manager sends. The link and IPC checks used a stand-in daemon that serves a test page. They have not yet been run on a real desktop session, or with the `.deb` installed through `apt`.
+
+| Build | Date | Result |
+|---|---|---|
+| From source (`desktop:dev`, debug and release binaries) | 2026-12-04 | 1–8 pass |
+| `.deb`, extracted | 2026-12-04 | 1 and 2 pass, running from a folder whose name contains spaces |
+| AppImage | 2026-12-04 | 1 and 2 pass. No AppImage variable, and no folder inside the mounted image, reaches the daemon's environment |

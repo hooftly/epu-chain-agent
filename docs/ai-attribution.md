@@ -22,6 +22,7 @@ Claude Code wrote the code, tests and documentation in this repository. The owne
 | Agent instructions | `apps/daemon/src/harness/instructions.md` | Written by Claude Code. This is the prompt the app gives every Harness. |
 | MCP shim, CLI, web UI | `apps/shim`, `apps/cli`, `apps/web` | Written by Claude Code. |
 | Demo script | `scripts/demo-fork.ts` | Written by Claude Code. |
+| Desktop app | `apps/desktop`, `scripts/desktop-bundle.ts`, `apps/daemon/src/assets.ts` | Written by Claude Code. The icon is Lucide's wallet glyph (ISC license), the one the web UI already uses. |
 | Tests | every `test/` and `e2e/` folder | Written by Claude Code, including the canary, lockdown and fork tests. |
 | Project docs | `README.md`, `FEEDBACK.md`, `docs/testing.md`, this file | Written by Claude Code. |
 
@@ -44,3 +45,4 @@ The specification follows these decisions by the project owner, in order:
 7. Support Claude Code and Codex CLI; defer other CLIs. Use the Uniswap Trading API. Choose the license before submission.
 8. Codex subagents must inherit the same restrictions as the main agent; if they cannot, the Codex connection is disabled.
 9. Defer Antigravity CLI support until after the hackathon.
+10. Add a Linux desktop app built with Tauri 2, packaged as a `.deb` and an AppImage. Closing it stops the daemon it started. A daemon started from a terminal is left running.
