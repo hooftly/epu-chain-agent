@@ -484,12 +484,26 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
       - The README, testing page and attribution cover the direct route.
     - _Requirements: 10.4, 11.7–11.9_
 
-- [ ] 23. Stretch *(only after every Must is done)*
-  - [ ] 23.1 Remote unlock
+- [ ] 23. Portfolio page *(Should)*
+  - [ ] 23.1 Name the assets counted
+    - Details: the portfolio read returns `tracked`, the symbols of the native asset and the Chain Profile's tokens.
+    - _Requirements: 10.1_
+  - [ ] 23.2 Portfolio page and links
+    - Details:
+      - A Portfolio page in the main area with every holding: amount, price, value, and share drawn as a bar; unpriced holdings last; the tracked-assets note; **Back** to the previous view.
+      - A Portfolio link in the left column.
+      - The wallet panel keeps six rows and shows **View all N assets** when there are more.
+    - _Requirements: 22.1–22.5_
+  - [ ] 23.3 Tests and docs
+    - Details: unit tests for the amount and share formatting; a browser test that funds more than six tokens on the fork and checks the panel button, the page and the left-column link.
+    - _Requirements: 22.1–22.5_
+
+- [ ] 24. Stretch *(only after every Must is done)*
+  - [ ] 24.1 Remote unlock
     - Details: pair a phone through a one-time code. It gets an Owner Channel over HTTPS through a tunnel, protected by app-level authentication, with revocation.
     - _Requirements: 18.1–18.3_
-  - [ ] 23.2 Second chain
+  - [ ] 24.2 Second chain
     - Details: add a Base profile (Trading API-supported), verified onchain, to show that adding a chain is configuration only.
     - _Requirements: 2.2_
 
-- [ ] 24. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.
+- [ ] 25. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.
