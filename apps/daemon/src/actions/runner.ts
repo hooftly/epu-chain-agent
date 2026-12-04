@@ -1,6 +1,7 @@
 import { autopilotMayApprove, ownerMayApprove } from "@epu-chain/policy";
 import { type ActivitySource, AppError, type PendingAction } from "@epu-chain/shared";
 import type { App } from "../app.ts";
+import { actionTitle } from "./describe.ts";
 import { execute } from "./execute.ts";
 
 /**
@@ -18,8 +19,10 @@ export function submitPrepared(
     source,
     {
       kind: action.kind,
-      symbolIn: action.summary.symbolIn,
-      symbolOut: action.summary.symbolOut,
+      title: actionTitle(action),
+      ...(action.kind === "swap"
+        ? { symbolIn: action.summary.symbolIn, symbolOut: action.summary.symbolOut }
+        : {}),
       violations: action.policy.violations,
     },
     { actionId: action.id },
