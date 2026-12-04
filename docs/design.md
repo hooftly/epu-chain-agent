@@ -51,6 +51,8 @@ The App contains no agent of its own. Each conversation starts an unmodified age
 13. **Fork keys stay on forks.** A Keystore created for the demo is marked fork-only. The signer refuses to use a fork-only Keystore on a real chain, and refuses a normal Keystore on a fork profile. A fork of mainnet keeps chain ID 1, so a transaction signed there would also be valid on mainnet (Req 19).
 14. **Every Harness gets only the App's tools.** Each Harness starts with its built-in tools turned off and its own home folders separated from the user's, so it sees only the `epu` tools and the App's instructions. This was checked on 2026-12-03 by capturing each Harness's actual model request (see Harness adapters). Even Codex loses its shell this way: with `shell_tool` and `unified_exec` turned off, it has no tool that can read local files (Req 14.5).
 15. **One schema, no migrations.** SQLite holds conversations, tool records, Pending Actions and the Activity Log. A schema version check refuses an incompatible database with reset instructions.
+16. **`cast`'s abilities, not `cast` itself.** The wallet tools (Req 23) cover what an owner would do with `cast send`, `cast call`, `cast balance`, `cast tx` and `cast resolve-name`, but the Daemon does the work with viem. Running `cast` would need a shell, which the Harness lockdown removes, and signing through it would put the key or password on another process's command line or in a file. Every write still becomes a Pending Action and goes through the one sign pipeline (Req 23.3).
+17. **Sends are the one way funds leave the account.** Swaps, wraps and unwraps can only pay the account itself. A send names its recipient, and the Policy checks the decoded transfer against it. Autopilot sends only to Address Book entries, and contract calls always wait for the owner (Req 23.4–23.7).
 
 ## Architecture
 
@@ -398,9 +400,16 @@ export type DecodedStep =
   | { kind: "erc20Approve"; token: Address; spender: Address; amount: bigint }
   | { kind: "permit2Approve"; token: Address; spender: Address; amount: bigint; expiration: number }
   | { kind: "routerExecute"; router: Address; commands: Hex; deadline: bigint; value: bigint }
-  | { kind: "wrap" | "unwrap"; amount: bigint };
+  | { kind: "wrap" | "unwrap"; amount: bigint }
+  | { kind: "nativeTransfer"; to: Address; amount: bigint }               // empty calldata with value
+  | { kind: "erc20Transfer"; token: Address; to: Address; amount: bigint }
+  | { kind: "contractCall"; to: Address; selector: Hex; signature: string | null;
+      args: string[] | null; value: bigint };                          // only for a contract call action
 export function decodeStep(p: ChainProfile, tx: TxRequest): DecodedStep; // throws UnknownCall
+export function decodeContractCall(tx: TxRequest, signature: string | null): DecodedStep;
 ```
+
+A contract call is decoded with `decodeContractCall`, from the signature stored with the action, and never with `decodeStep`. When a signature is given, the calldata must be its canonical encoding.
 
 **Building a swap** (`prepare_swap`):
 1. Resolve both tokens and convert the amount to base units. Native ETH is `0x0000000000000000000000000000000000000000` for the Trading API.
@@ -445,12 +454,15 @@ export interface SimResult {
   ok: boolean; blockNumber: bigint; gasUsed: bigint[];
   deltas: Record<Address /*token or 0x0 for ETH*/, bigint>;   // net change for the account, gas excluded
   foreignApprovals: { token: Address; spender: Address }[];    // Approval logs from the account to unexpected spenders
+  nftTransfers: { contract: Address; tokenId: bigint; direction: "in" | "out" }[];  // ERC-721 Transfer logs
   revertReason?: string;
 }
 export function simulateBundle(c: Client, from: Address, steps: TxRequest[]): Promise<SimResult>;
 // eth_simulateV1 with one blockStateCall containing all steps in order, traceTransfers: true,
 // validation: false; deltas from ERC-20 Transfer logs and the synthetic ETH transfer logs.
 ```
+
+**Approvals the simulation reports.** These are ERC-20 `Approval` and Permit2 `Approval` logs from the account, and `ApprovalForAll(account, operator, true)`. An approval of zero is a revoke and is never foreign. The expected spenders are Permit2 for an ERC-20 approval and the pinned router for a Permit2 approval. Any other spender, and any NFT operator approval, is listed in `foreignApprovals`.
 
 ### Policy engine (`packages/policy`, pure, no I/O)
 
@@ -466,19 +478,27 @@ export interface Policy {
   dailyCapUsd: number;
   maxSlippageBps: number;
   autoLockMinutes: number | null;
+  recipients: { address: Address; label: string }[];  // the Address Book; [] when unset
 }
+export type Intent =                                // what the action claims to do, from its summary
+  | { kind: "swap"; tokenIn: Address; tokenOut: Address; quotedOut: bigint }
+  | { kind: "wrap" | "unwrap"; amount: bigint }
+  | { kind: "send"; token: Address; recipient: Address; amount: bigint }
+  | { kind: "call"; target: Address; value: bigint }
+  | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" };
 export interface PolicyStep { to: Address; decoded: DecodedStep }  // the transaction's real target, checked against its kind
 export interface PolicyInput {
   policy: Policy; profile: ChainProfile; account: Address; now: number;
-  action: { steps: PolicyStep[]; quotedOut: bigint; tokenIn: Address; tokenOut: Address; expiresAt: number };
+  action: { steps: PolicyStep[]; intent: Intent; expiresAt: number };
   sim: SimResult;
-  outflowUsdTwap: number | null;                   // null → TWAP unavailable
+  outflowUsdTwap: number | null;                   // value counted toward the caps; null → TWAP unavailable
   spentLast24hUsd: number;
 }
 export type Violation =
   | "chainNotAllowed" | "contractNotAllowed" | "tokenNotAllowed" | "unexpectedSpender"
   | "simulationFailed" | "unexpectedOutflow" | "outputBelowMinimum" | "perTxCapExceeded"
-  | "dailyCapExceeded" | "valuationUnavailable" | "expired" | "foreignApproval";
+  | "dailyCapExceeded" | "valuationUnavailable" | "expired" | "foreignApproval"
+  | "unexpectedRecipient" | "recipientNotSaved" | "ownerApprovalOnly";
 export function evaluate(i: PolicyInput): { ok: boolean; violations: Violation[] };
 export function isTightening(prev: Policy, next: Policy): boolean;
 ```
@@ -496,6 +516,21 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - the action has not expired;
 - `foreignApprovals` is empty.
 
+**By kind.** The checks above are for a swap. Each kind's steps must match its intent exactly:
+
+| Kind | Steps | Outflow allowed | Counted toward caps |
+|---|---|---|---|
+| swap | as above | `tokenIn` | `tokenIn` at the TWAP |
+| wrap, unwrap | one `wrap` or `unwrap` of `amount` on the wrapped native token | the native asset or the wrapped token, up to `amount` | nothing |
+| send | one `nativeTransfer` to `recipient`, or one `erc20Transfer` of `token` to `recipient`, for `amount` | `token`, up to `amount` | `amount` at the TWAP |
+| call | one `contractCall` to `target` carrying `value` | any token | every outflow at the TWAP; unvalued if any outflow has no TWAP |
+| revoke | one `erc20Approve(spender, 0)` on `token`, or one `permit2Approve(token, spender, 0, …)` | none | nothing |
+
+- A step that does not match its intent's target, token or amount gives `contractNotAllowed`. A transfer to anyone but `recipient` gives `unexpectedRecipient`. Both are safety violations.
+- A send's token must be allowed. A send to an address that is not in the Address Book gives `recipientNotSaved`.
+- A call always gives `ownerApprovalOnly`, so Autopilot never signs one. Its target need not be in `allowedContracts`, since the owner approves it by hand. A call that grants an approval is still blocked by `foreignApproval`.
+- A send or call target need not be in `allowedContracts`. Tokens are governed by `allowedTokens`.
+
 **Gates by mode.** In Ask mode the owner sees every violation, and violations of the safety checks block approval:
 - `contractNotAllowed`
 - `unexpectedSpender`
@@ -503,6 +538,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - `unexpectedOutflow`
 - `expired`
 - `foreignApproval`
+- `unexpectedRecipient`
 
 In Autopilot, any violation falls back to Ask (Req 12.3).
 
@@ -511,7 +547,8 @@ In Autopilot, any violation falls back to Ask (Req 12.3).
 - paused is tighter than unpaused;
 - a subset is tighter than a superset;
 - a lower cap or slippage is tighter than a higher one;
-- a shorter auto-lock, or turning auto-lock on, is tighter than a longer one or none.
+- a shorter auto-lock, or turning auto-lock on, is tighter than a longer one or none;
+- an Address Book that is a subset of the old one is tighter. Renaming an entry changes nothing.
 
 Any other change counts as loosening and requires the password (Req 13.2, 13.3).
 
@@ -523,8 +560,9 @@ Any other change counts as loosening and requires the password (Req 13.2, 13.3).
 export interface PendingAction {
   id: string;                          // "pa_" + 12 base32 chars
   sessionId: string; profileId: string; account: Address;
-  kind: "swap" | "wrap" | "unwrap";
-  summary: SwapSummary;                // amounts, min received, impact, gas USD, deltas
+  kind: "swap" | "wrap" | "unwrap" | "send" | "call" | "revoke";
+  summary: SwapSummary | WrapSummary | SendSummary | CallSummary | RevokeSummary;  // one per kind
+  tokens: Record<Address, { symbol: string; decimals: number }>;  // every token the card names
   steps: TxRequest[]; decoded: DecodedStep[];
   quote: { requestId: string; amountOut: bigint } | null;
   sim: SimResult; policy: { ok: boolean; violations: Violation[] };
@@ -570,7 +608,15 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `get_pending_action` | read | `{ id }` | status, summary, violations, tx hashes | 11, 12 |
 | `list_activity` | read | `{ limit? }` | recent entries | 16 |
 | `prepare_swap` | prepare | `{ tokenIn, tokenOut, amount, side, slippageBps? }` | Pending Action id and summary | 11.1–11.6 |
-| `prepare_wrap` / `prepare_unwrap` | prepare | `{ amount }` | Pending Action id and summary | 11 (Should) |
+| `get_balance` | read | `{ address?, token? }` | native or token balance of any address or ENS name; with no token, the native asset and every profile token held | 23.1 |
+| `read_contract` | read | `{ address, signature, args? }` | the decoded return values of a view call, like `cast call` | 23.1 |
+| `get_transaction` | read | `{ hash }` | status, from, to, value, fee, block, selector, and the ERC-20 transfers in its logs | 23.1 |
+| `resolve_name` | read | `{ query }` | an ENS name's address, or an address's primary name | 23.1 |
+| `get_allowances` | read | `{ spender? }` | non-zero ERC-20 and Permit2 allowances of the profile's tokens to the router, Permit2, the position managers, or the given spender | 23.1 |
+| `prepare_send` | prepare | `{ token, to, amount }` | Pending Action id and summary, with whether the recipient is saved or a contract | 23.2, 23.5 |
+| `prepare_contract_call` | prepare | `{ to, signature?, args?, data?, value? }` | Pending Action id and summary; always waits for the owner | 23.2, 23.6–23.7 |
+| `prepare_revoke` | prepare | `{ token, spender, via? }` | Pending Action id and summary | 23.2, 23.8 |
+| `prepare_wrap` | prepare | `{ direction: "wrap"\|"unwrap", amount }` | Pending Action id and summary | 11, 23.8 |
 | `pause_autopilot` | tighten | `{ reason }` | new status | 13.4 |
 
 ```ts
@@ -724,7 +770,7 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - Chains;
   - Secrets (write-only fields);
   - Keystores (create, import key, import from Foundry);
-  - Policy (loosening asks for the password inline);
+  - Policy (loosening asks for the password inline), including the Address Book: add an address with a label (a Loosening Change) or remove one;
   - Connections (OpenAI-compatible sources, Anthropic key).
 - **Activity view:** filterable by type.
 - **Portfolio page** (Req 22). It reads `GET /api/owner/portfolio`, the same read as the panel, and reloads when an action is confirmed.
@@ -734,6 +780,7 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - A note naming the tracked assets (`tracked` in the portfolio read): the native asset and the Chain Profile's tokens. Other tokens in the wallet are not counted, and the note says so.
   - It opens in the main area. A **Back** button returns to the view it was opened from.
 - **Approval card:**
+  - a title for its kind: a swap, a wrap or unwrap, a send with its recipient's Address Book label or a "not saved" mark and a contract mark, a contract call with its function, or a revoke;
   - each decoded step in plain words;
   - the simulated deltas;
   - the router address and version;
@@ -894,7 +941,7 @@ Property 5: Monotone agent influence. For any sequence of agent-reachable operat
 
 Property 6: Tightening order. `isTightening` is reflexive and transitive. For any p and q, if both `isTightening(p, q)` and `isTightening(q, p)` hold, then p and q are equal. Validates: Requirement 13.2
 
-Property 7: Self-recipient. For any action that passes `evaluate`, the simulated `tokenOut` delta of the account is at least `quotedOut × (1 − maxSlippage)`, and no token other than `tokenIn` has a negative delta. Validates: Requirements 11.3, 12.4
+Property 7: Self-recipient. For any swap that passes `evaluate`, the simulated `tokenOut` delta of the account is at least `quotedOut × (1 − maxSlippage)`, and no token other than `tokenIn` has a negative delta. For any send that passes, its only outflow is at most `amount` of its token, and its transfer goes to its recipient. Validates: Requirements 11.3, 12.4, 23.5
 
 Property 8: Classic only. For any stored swap action, every step decodes to a known `DecodedStep`, and the swap step's `to` equals the profile's pinned router. Validates: Requirement 11.6
 

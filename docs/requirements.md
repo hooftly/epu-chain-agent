@@ -37,7 +37,8 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
   - allowed chains, tokens and contracts;
   - per-transaction and daily value caps;
   - maximum slippage;
-  - recipient rules.
+  - the Address Book.
+- **Address Book**: the owner's saved recipients, each an address with a label. Autopilot sends funds only to them.
 - **Loosening Change**: any change that lets agents do more: unlocking, resuming, enabling Autopilot, raising a cap, or allowing a new token, contract or recipient.
 - **Tightening Change**: any change that lets agents do less: locking, pausing, lowering a cap, or removing an allowance.
 - **Keystore**: an encrypted key file in Foundry's format (Web3 Secret Storage v3) that `cast` can use.
@@ -216,7 +217,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
    - simulate them;
    - store a Pending Action;
    - return its identifier with a plain summary: amounts, minimum received, price impact, fees and balance changes.
-3. A Pending Action SHALL always pay its output to the active account.
+3. A swap, wrap or unwrap SHALL pay its output only to the active account. Only a send or a contract call (Requirement 23) may move funds to another address.
 4. A Pending Action SHALL expire after a set time, and SHALL NOT be signed after it expires.
 5. Prepare Tools SHALL NOT sign or broadcast.
 6. A Pending Action SHALL settle entirely onchain in the transactions it contains. Prepare Tools SHALL NOT create off-chain orders, such as signed intents that a third party fills later.
@@ -247,7 +248,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 
 #### Acceptance Criteria
 
-1. THE Policy SHALL include allowed chains, allowed tokens, allowed contracts, a per-transaction value cap, a daily value cap, a maximum slippage and an Approval Mode.
+1. THE Policy SHALL include allowed chains, allowed tokens, allowed contracts, a per-transaction value cap, a daily value cap, a maximum slippage, an Approval Mode and the Address Book.
 2. A Loosening Change SHALL require the Keystore password at the time of the change.
 3. A Tightening Change SHALL require no password, and SHALL be available from the UI and the CLI.
 4. THE Daemon SHALL give agents a pause Tool that stops Autopilot until the owner resumes it.
@@ -378,4 +379,34 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 3. THE Portfolio page SHALL show the total, the chain, whether the chain is a fork, the block the balances were read at and the price source.
 4. THE Portfolio page SHALL name the assets the App counts on the chain and say that other tokens are not shown.
 5. THE wallet panel SHALL list at most six holdings. WHEN the portfolio has more, THE wallet panel SHALL show a button that gives the number of assets and opens the Portfolio page.
+
+### Requirement 23: Wallet tools
+
+**User Story:** As a user, I want the agent to send tokens, call contracts and clean up approvals the way I would with `cast`, so that I can manage the whole wallet from chat while the agent never holds the key.
+
+*Priority: Should (requested 2026-12-04)*
+
+#### Acceptance Criteria
+
+1. THE Daemon SHALL provide Read Tools for:
+   - the native or ERC-20 balance of any address;
+   - a read-only contract call, given a function signature and arguments;
+   - a transaction and its receipt, with the ERC-20 transfers it made;
+   - ENS name and address lookup;
+   - the ERC-20 and Permit2 allowances the account has granted to the spenders the App knows of, or to a given spender.
+2. THE Daemon SHALL provide Prepare Tools that:
+   - send the native asset or an ERC-20 token to an address or ENS name;
+   - call any contract function, given its signature and arguments, or raw calldata;
+   - revoke an ERC-20 or Permit2 allowance;
+   - wrap or unwrap the native asset.
+3. Each of these Prepare Tools SHALL build, simulate and store a Pending Action. The action SHALL pass the same decoding, simulation, Policy check, approval and sign gate as a swap. No Tool SHALL run Foundry's `cast` or any other program, and no agent SHALL get a shell.
+4. Adding a recipient to the Address Book SHALL be a Loosening Change. Removing one SHALL be a Tightening Change. Agents SHALL NOT change the Address Book.
+5. Autopilot SHALL approve a send only to a recipient in the Address Book, within the per-transaction and daily caps. A send to any other address SHALL wait for the owner. The approval card SHALL say that the recipient is not saved, and whether it is a contract.
+6. A contract call SHALL always wait for the owner, and Autopilot SHALL NOT approve one. Its approval card SHALL show:
+   - the function and its arguments, when a signature was given;
+   - the simulated balance changes, including NFTs;
+   - any token, Permit2 or NFT operator approval it would grant.
+7. IF a contract call would grant any approval, THEN THE Daemon SHALL refuse it.
+8. A revoke SHALL only set an allowance to zero. A wrap or unwrap SHALL only convert between the native asset and the wrapped native token. Autopilot MAY approve either within the Policy.
+9. Sends and contract calls SHALL count their outflow, valued at the 30-minute TWAP, toward the per-transaction and daily caps. Wraps, unwraps and revokes SHALL count nothing.
 
