@@ -10,6 +10,7 @@ import { ActivityType, type Address, AppError, Hex, Policy } from "@epu-chain/sh
 import { z } from "zod";
 import { type App, sourceOf } from "../app.ts";
 import { json, type Route, readJson } from "../http.ts";
+import { portfolio } from "../mcp/views.ts";
 
 const Password = z.string().min(1);
 const KeystoreName = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
@@ -303,6 +304,9 @@ export function ownerRoutes(app: App): Route[] {
             name: p.name,
             chainId: p.chainId,
             fork: p.fork,
+            explorer: p.explorer,
+            nativeSymbol: p.nativeSymbol,
+            router: p.uniswap.universalRouter,
             active: p.id === activeId,
             rpcSet: vault?.has(p.rpcSecret as never) ?? false,
           })),
@@ -318,6 +322,13 @@ export function ownerRoutes(app: App): Route[] {
         await app.activate(id, sourceOf(req));
         return json(app.status());
       },
+    },
+    {
+      method: "GET",
+      path: "/api/owner/portfolio",
+      auth: "owner",
+      handler: async ({ url }) =>
+        json(await portfolio(app, url.searchParams.get("chain") ?? undefined)),
     },
     {
       method: "GET",
