@@ -116,7 +116,11 @@ describe("PendingAction JSON round trip", () => {
       txHashes: [],
     };
     const parsed = PendingAction.parse(JSON.parse(toJson(action)));
+    if (parsed.kind !== "swap") throw new Error("expected a swap");
     expect(parsed.summary.amountIn).toBe(10n ** 18n);
+    // Stored before Pending Actions had per-kind schemas: no token labels, no NFT transfers.
+    expect(parsed.tokens).toEqual({});
+    expect(parsed.sim.nftTransfers).toEqual([]);
     expect(parsed.sim.deltas[WETH]).toBe(-(10n ** 18n));
     expect(parsed.steps[0]?.value).toBe(10n ** 18n);
     // Stored before swaps could be routed without the Trading API: they came from the API.
@@ -130,6 +134,7 @@ describe("PendingAction JSON round trip", () => {
         }),
       ),
     );
+    if (direct.kind !== "swap") throw new Error("expected a swap");
     expect(direct.summary.source).toBe("direct");
     expect(direct.quote?.requestId).toBeNull();
   });
