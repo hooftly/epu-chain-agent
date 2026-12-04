@@ -111,14 +111,14 @@ stateDiagram-v2
   [*] --> Sealed: daemon starts
   Sealed --> Locked: owner signs in (password)
   Locked --> Unlocked: unlock (password)
-  Unlocked --> Locked: lock / auto-lock / owner or agent pause* 
+  Unlocked --> Locked: lock / auto-lock
   Locked --> Sealed: daemon stops
   Unlocked --> Sealed: daemon stops
   note right of Locked: Vault open, Tools work,<br/>no key in memory
   note right of Unlocked: Key in memory,<br/>signing allowed by Policy
 ```
 
-\*A pause stops Autopilot only. It does not lock the wallet, and the owner can still approve actions by hand.
+Pausing is not a wallet state. It stops Autopilot only, leaves the lock state unchanged, and the owner can still approve actions by hand.
 
 ### Pending Action lifecycle
 
