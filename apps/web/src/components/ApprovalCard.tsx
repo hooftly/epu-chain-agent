@@ -115,6 +115,32 @@ export function describeStep(
       const args = d.args?.length ? ` with ${d.args.join(", ")}` : "";
       return `Call ${fn}${args} on ${d.to}${value > 0n ? `, sending ${units(value, 18)} ${native}` : ""}.`;
     }
+    case "liquidity": {
+      const id = d.tokenId === null ? "" : ` #${toBig(d.tokenId)}`;
+      const who = [
+        ...new Set(
+          d.recipients.map((r) =>
+            r.toLowerCase() === a.account.toLowerCase() ? "your account" : short(r),
+          ),
+        ),
+      ].join(" and ");
+      const value = toBig(d.value);
+      const eth =
+        value > 0n
+          ? `, sending up to ${units(value, 18)} ${native} and taking back what is not used`
+          : "";
+      const where = `Uniswap ${d.version} position${id}`;
+      switch (d.op) {
+        case "open":
+          return `Open a ${where} through ${short(d.manager)}, owned by ${who}${eth}.`;
+        case "add":
+          return `Add liquidity to ${where}${eth}.`;
+        case "remove":
+          return `Remove liquidity from ${where} and collect its fees, paid to ${who}.`;
+        case "collect":
+          return `Collect the fees of ${where}, paid to ${who}.`;
+      }
+    }
   }
 }
 

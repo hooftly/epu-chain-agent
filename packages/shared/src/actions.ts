@@ -45,6 +45,26 @@ export const DecodedStep = z.discriminatedUnion("kind", [
     args: z.array(z.string()).nullable(),
     value: UintIsh,
   }),
+  /**
+   * A call to a Uniswap position manager the Daemon built (Req 24.5). Fields the calldata does not
+   * name are null: a v3 `increaseLiquidity` names only the position.
+   */
+  z.object({
+    kind: z.literal("liquidity"),
+    manager: Address,
+    version: z.enum(["v3", "v4"]),
+    op: z.enum(["open", "add", "remove", "collect"]),
+    /** The position changed; null when opening one. */
+    tokenId: UintIsh.nullable(),
+    token0: Address.nullable(),
+    token1: Address.nullable(),
+    /** A v4 pool's hooks contract, when the calldata names the pool. */
+    hooks: Address.nullable(),
+    liquidity: UintIsh.nullable(),
+    /** Every address the call pays: the new position's owner, withdrawals, fees and refunds. */
+    recipients: z.array(Address),
+    value: UintIsh,
+  }),
 ]);
 export type DecodedStep = z.output<typeof DecodedStep>;
 
@@ -147,6 +167,53 @@ export const RevokeSummary = z.object({
   previous: UintIsh,
 });
 export type RevokeSummary = z.output<typeof RevokeSummary>;
+
+/** Opening, adding to, removing from or collecting from a Uniswap liquidity position (Req 24.5). */
+export const LiquiditySummary = z.object({
+  op: z.enum(["open", "add", "remove", "collect"]),
+  version: z.enum(["v3", "v4"]),
+  /** The v3 position manager or the v4 PositionManager the action calls. */
+  manager: Address,
+  /** The position; null when opening one. */
+  tokenId: UintIsh.nullable(),
+  /** The pool's tokens in pool order. On v4 the native asset is the zero address. */
+  token0: Address,
+  token1: Address,
+  symbol0: z.string(),
+  symbol1: z.string(),
+  decimals0: z.number().int().min(0).max(MAX_DECIMALS),
+  decimals1: z.number().int().min(0).max(MAX_DECIMALS),
+  /** Fee in hundredths of a basis point, as pools store it: 500 is 0.05%. */
+  fee: z.number().int().nonnegative(),
+  tickSpacing: z.number().int().positive(),
+  tickLower: z.number().int(),
+  tickUpper: z.number().int(),
+  /** Prices of `base` in `quote` at the range's ends and now, for display. */
+  base: z.string(),
+  quote: z.string(),
+  priceLower: z.number(),
+  priceUpper: z.number(),
+  price: z.number(),
+  /** Liquidity added or removed; zero when only collecting. */
+  liquidity: UintIsh,
+  /** What the action is expected to put in (open, add) or take out (remove, collect), at the current price. */
+  amount0: UintIsh,
+  amount1: UintIsh,
+  /** The most of each token the action may take: open and add only, zero otherwise. */
+  amount0Max: UintIsh,
+  amount1Max: UintIsh,
+  /** The least of each token the pool must take or pay, from the Policy's maximum slippage. */
+  amount0Min: UintIsh,
+  amount1Min: UintIsh,
+  /** Uncollected fees paid out with a remove or collect. */
+  fees0: UintIsh,
+  fees1: UintIsh,
+  /** Share of the position removed, in percent; remove only. */
+  percent: z.number().min(0).max(100).nullable(),
+  /** The pool's price against the pair's v3 TWAP, checked before opening or adding (Req 24.7). */
+  twapDeviationPct: z.number().nullable(),
+});
+export type LiquiditySummary = z.output<typeof LiquiditySummary>;
 
 /** Symbol and decimals for each token an action's card names, simulated changes included. */
 export const TokenLabels = z.record(
