@@ -40,6 +40,8 @@ interface Running {
   busy: boolean;
   /** Assistant text since the last tool call or turn start, and when it began. */
   pending: { text: string; at: number };
+  /** Settles when the Harness's events end and its session is cleaned up. */
+  done?: Promise<void>;
 }
 
 export interface ConversationsOptions {
@@ -142,7 +144,10 @@ export class Conversations {
 
   async stop(conversationId: string): Promise<void> {
     const r = this.#running.get(conversationId);
-    if (r) await r.run.close();
+    if (!r) return;
+    await r.run.close();
+    // Wait for the session's tokens to be revoked and its folder removed.
+    await r.done;
   }
 
   async stopAll(): Promise<void> {
@@ -245,7 +250,7 @@ export class Conversations {
         pending: { text: "", at: Date.now() },
       };
       this.#running.set(c.id, r);
-      void this.#pump(c.id, r);
+      r.done = this.#pump(c.id, r);
       return r;
     } catch (e) {
       this.#app.closeSession(sessionId);
