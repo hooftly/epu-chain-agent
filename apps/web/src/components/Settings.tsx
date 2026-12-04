@@ -15,7 +15,7 @@ import { reasonText } from "./Sidebar.tsx";
 import { Badge, Button, Empty, ErrorText, Field, PasswordForm } from "./ui.tsx";
 
 function secretLabel(name: string): string {
-  if (name === "uniswap.tradingApiKey") return "Uniswap Trading API key";
+  if (name === "uniswap.tradingApiKey") return "Uniswap Trading API key (optional)";
   if (name === "anthropic.apiKey") return "Anthropic API key";
   const rpc = /^rpc\.(.+)$/.exec(name);
   if (rpc) return `RPC URL · ${rpc[1]}`;
@@ -32,7 +32,14 @@ function SecretRow({ s, onChange }: { s: SecretView; onChange: () => void }) {
     <li className="secret">
       <div className="secret-name">
         <span>{secretLabel(s.name)}</span>
-        {s.set ? <Badge tone="good">set {s.hint}</Badge> : <Badge tone="warn">not set</Badge>}
+        {s.set ? (
+          <Badge tone="good">set {s.hint}</Badge>
+        ) : s.name === "uniswap.tradingApiKey" ? (
+          // Optional: without it, swaps route through Uniswap v3 pools, quoted onchain.
+          <Badge tone="neutral">not set · swaps use Uniswap v3 pools</Badge>
+        ) : (
+          <Badge tone="warn">not set</Badge>
+        )}
       </div>
       <form
         className="inline-form"
