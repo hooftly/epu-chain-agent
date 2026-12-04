@@ -384,10 +384,11 @@ export interface DirectQuote {
   gasEstimate: bigint; blockNumber: bigint;
 }
 export function quoteDirect(c: Client, p: ChainProfile, i: QuoteInput): Promise<DirectQuote>;
-  // QuoterV2 quoteExactInput / quoteExactOutput for every candidate path in one multicall:
-  // each v3 pool of the pair, and the two deepest pools of each leg through the wrapped native token
+  // QuoterV2 quoteExactInput / quoteExactOutput for every candidate path in one Multicall3
+  // aggregate3 call: each v3 pool of the pair, and the two deepest pools of each leg through the
+  // wrapped native token; partly filled exact-input routes are dropped
 export function directApprovals(c: Client, p: ChainProfile,
-  i: { account: Address; token: Address; amount: bigint; deadline: bigint }): Promise<TxRequest[]>;
+  i: { account: Address; token: Address; amount: bigint; deadline: bigint; now: bigint }): Promise<TxRequest[]>;
   // reads the ERC-20 allowance to Permit2 and the Permit2 allowance to the router
 export function buildDirectSwap(p: ChainProfile, q: DirectQuote,
   i: { account: Address; deadline: bigint }): TxRequest; // one Universal Router execute

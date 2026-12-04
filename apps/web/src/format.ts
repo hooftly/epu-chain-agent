@@ -84,12 +84,6 @@ export const VIOLATIONS: Record<string, string> = {
 /** Violations nobody can override (the daemon refuses these outright). */
 export const SAFETY: ReadonlySet<string> = SAFETY_VIOLATIONS;
 
-/**
- * A Trading API route string in plain words, for example
- * "[v2] 35.00% = 0xB4e1…, [v3] 65.00% = [0.05%] 0x88e6…" becomes
- * "35% through one Uniswap v2 pool · 65% through one Uniswap v3 pool (0.05% fee)".
- * Anything unrecognised is returned as it came, so nothing is hidden.
- */
 /** Who routed a swap, for the approval card. Actions stored before the field existed came from the API. */
 export function quotedBy(source: "tradingApi" | "direct" | undefined): string {
   return source === "direct"
@@ -97,6 +91,12 @@ export function quotedBy(source: "tradingApi" | "direct" | undefined): string {
     : "Uniswap Trading API";
 }
 
+/**
+ * A Trading API route string in plain words, for example
+ * "[v2] 35.00% = 0xB4e1…, [v3] 65.00% = [0.05%] 0x88e6…" becomes
+ * "35% through one Uniswap v2 pool · 65% through one Uniswap v3 pool (0.05% fee)".
+ * Anything unrecognised is returned as it came, so nothing is hidden.
+ */
 export function routeText(route: string): string {
   const parts = route.split(/,\s*(?=\[v\d\])/).map((segment) => {
     const m = /^\[(v\d)\]\s*([\d.]+)%\s*=\s*(.+)$/.exec(segment.trim());
