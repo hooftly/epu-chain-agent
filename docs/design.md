@@ -548,7 +548,7 @@ In Autopilot, any violation falls back to Ask (Req 12.3).
 - a subset is tighter than a superset;
 - a lower cap or slippage is tighter than a higher one;
 - a shorter auto-lock, or turning auto-lock on, is tighter than a longer one or none;
-- an Address Book that is a subset of the old one is tighter. Renaming an entry changes nothing.
+- an Address Book that is a subset of the old one is tighter. An entry is its address and label together, so renaming one counts as adding one.
 
 Any other change counts as loosening and requires the password (Req 13.2, 13.3).
 

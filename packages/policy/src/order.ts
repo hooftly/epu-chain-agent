@@ -22,6 +22,14 @@ function mapSame(a: Record<string, Address[]>, b: Record<string, Address[]>): bo
   return mapSubset(a, b) && mapSubset(b, a);
 }
 
+/** Address Book entries as exact keys: the address in any case, the label as written. */
+const entries = (p: Policy) =>
+  new Set(p.recipients.map((r) => `${r.address.toLowerCase()} ${r.label}`));
+const entriesSubset = (next: Policy, prev: Policy) => {
+  const allowed = entries(prev);
+  return [...entries(next)].every((e) => allowed.has(e));
+};
+
 /** Auto-lock as minutes, with "never" as infinity. */
 const lockMinutes = (p: Policy) => p.autoLockMinutes ?? Number.POSITIVE_INFINITY;
 
@@ -40,7 +48,9 @@ export function isTightening(prev: Policy, next: Policy): boolean {
     next.perTxCapUsd <= prev.perTxCapUsd &&
     next.dailyCapUsd <= prev.dailyCapUsd &&
     next.maxSlippageBps <= prev.maxSlippageBps &&
-    lockMinutes(next) <= lockMinutes(prev)
+    lockMinutes(next) <= lockMinutes(prev) &&
+    // An entry is its address and label together, so renaming one counts as adding one.
+    entriesSubset(next, prev)
   );
 }
 
@@ -56,7 +66,9 @@ export function samePolicy(a: Policy, b: Policy): boolean {
     a.perTxCapUsd === b.perTxCapUsd &&
     a.dailyCapUsd === b.dailyCapUsd &&
     a.maxSlippageBps === b.maxSlippageBps &&
-    lockMinutes(a) === lockMinutes(b)
+    lockMinutes(a) === lockMinutes(b) &&
+    entriesSubset(a, b) &&
+    entriesSubset(b, a)
   );
 }
 
@@ -141,5 +153,6 @@ export function defaultPolicy(profiles: ChainProfile[]): Policy {
     dailyCapUsd: 500,
     maxSlippageBps: 50,
     autoLockMinutes: 30,
+    recipients: [],
   };
 }
