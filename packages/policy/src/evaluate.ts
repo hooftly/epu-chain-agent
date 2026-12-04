@@ -248,6 +248,9 @@ function checkRevoke(
   found: Set<Violation>,
 ): Outflows {
   const permit2 = i.profile.uniswap.permit2;
+  // A revoke costs only gas, but gas is not capped: Autopilot revokes only tokens the owner allows,
+  // so an agent cannot make it sign calls to a contract of its choosing.
+  if (!includes(i.policy.allowedTokens[i.profile.id], intent.token)) found.add("tokenNotAllowed");
   const step = onlyStep(i, found);
   if (step) {
     const d = step.decoded;

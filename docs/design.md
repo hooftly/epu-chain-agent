@@ -528,6 +528,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 
 - A step that does not match its intent's target, token or amount gives `contractNotAllowed`. A transfer to anyone but `recipient` gives `unexpectedRecipient`. Both are safety violations.
 - A send's token must be allowed. A send to an address that is not in the Address Book gives `recipientNotSaved`.
+- A revoke's token must be allowed too, or it gives `tokenNotAllowed` and waits for the owner. A revoke counts nothing toward the caps, and gas is not capped, so this keeps Autopilot from signing calls to a contract an agent chose.
 - A call always gives `ownerApprovalOnly`, so Autopilot never signs one. Its target need not be in `allowedContracts`, since the owner approves it by hand. A call that grants an approval is still blocked by `foreignApproval`.
 - A send or call target need not be in `allowedContracts`. Tokens are governed by `allowedTokens`.
 
