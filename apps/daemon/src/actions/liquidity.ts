@@ -67,7 +67,7 @@ const STATE_VIEW_LIQUIDITY_ABI = parseAbi([
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** The pool an action uses, with its tokens in pool order and its price when read. */
-interface PoolState {
+export interface PoolState {
   version: "v3" | "v4";
   manager: Address;
   key: PoolKey;
@@ -370,7 +370,7 @@ async function requireBalance(
  * v3 is given desired amounts and minimums; v4 a liquidity and maximums that hold within the
  * Policy's slippage, and no more than the amounts given.
  */
-function sizeDeposit(
+export function sizeDeposit(
   pool: PoolState,
   tickLower: number,
   tickUpper: number,
@@ -427,9 +427,11 @@ function sizeDeposit(
       min: { amount0: 0n, amount1: 0n },
     };
   }
+  // A range wholly above the price takes only token0, and one wholly below only token1. The other
+  // amount is not offered, so it is neither approved nor counted as at risk.
   const desired = {
-    amount0: given0 ?? (expected.amount0 > 0n ? expected.amount0 + 1n : 0n),
-    amount1: given1 ?? (expected.amount1 > 0n ? expected.amount1 + 1n : 0n),
+    amount0: P >= sb ? 0n : (given0 ?? (expected.amount0 > 0n ? expected.amount0 + 1n : 0n)),
+    amount1: P <= sa ? 0n : (given1 ?? (expected.amount1 > 0n ? expected.amount1 + 1n : 0n)),
   };
   return {
     liquidity,
