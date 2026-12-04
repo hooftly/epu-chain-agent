@@ -5,6 +5,10 @@ import { REPO_CHAINS_DIR } from "@epu-chain/chain";
 import { actionRoutes } from "../src/actions/routes.ts";
 import { App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import { Conversations } from "../src/harness/conversations.ts";
+import { conversationRoutes } from "../src/harness/routes.ts";
+import { readInstructions, shimCommand } from "../src/harness/shim.ts";
+import type { HarnessAdapter } from "../src/harness/types.ts";
 import type { Route } from "../src/http.ts";
 import { mcpRoutes } from "../src/mcp/server.ts";
 import { ownerRoutes } from "../src/owner/routes.ts";
@@ -16,6 +20,7 @@ export const PASSWORD = "owner password";
 
 export interface Harness {
   app: App;
+  conversations: Conversations;
   routes: Route[];
   logs: Record<string, unknown>[];
   call: (
@@ -34,7 +39,9 @@ export interface Harness {
  * A daemon with temp storage and cheap scrypt, called in-process. With `serve`, it also listens
  * on a random loopback port for clients in other processes.
  */
-export async function startDaemon(opts: { serve?: boolean } = {}): Promise<Harness> {
+export async function startDaemon(
+  opts: { serve?: boolean; adapters?: HarnessAdapter[]; anthropicBase?: string } = {},
+): Promise<Harness> {
   const port = opts.serve ? 20_000 + Math.floor(Math.random() * 20_000) : PORT;
   const dir = await mkdtemp(join(tmpdir(), "epu-chain-daemon-"));
   const config: Config = {
@@ -48,11 +55,19 @@ export async function startDaemon(opts: { serve?: boolean } = {}): Promise<Harne
     scryptN: 1 << 10,
   };
   const app = await App.create(config);
+  const conversations = new Conversations(app, {
+    adapters: opts.adapters ?? [],
+    daemonUrl: `http://127.0.0.1:${port}`,
+    shim: shimCommand(config.runtimeDir),
+    instructions: readInstructions,
+    ...(opts.anthropicBase ? { anthropicBase: opts.anthropicBase } : {}),
+  });
   const routes = [
     ...ownerRoutes(app),
     ...actionRoutes(app),
     ...mcpRoutes(app),
     ...relayRoutes(app),
+    ...conversationRoutes(app, conversations),
   ];
   const logs: Record<string, unknown>[] = [];
   const handler = createHandler({
@@ -68,6 +83,7 @@ export async function startDaemon(opts: { serve?: boolean } = {}): Promise<Harne
     : undefined;
   return {
     app,
+    conversations,
     routes,
     logs,
     url: `http://127.0.0.1:${port}`,
@@ -92,6 +108,7 @@ export async function startDaemon(opts: { serve?: boolean } = {}): Promise<Harne
         }),
       ),
     cleanup: async () => {
+      await conversations.stopAll();
       server?.stop(true);
       app.wallet.seal();
       app.store.close();

@@ -5,6 +5,8 @@ import {
   type ActivityType,
   AppError,
   type ChainProfile,
+  type ChatMessage,
+  type Conversation,
   type PendingAction,
   type Policy,
   type StatusResponse,
@@ -13,6 +15,7 @@ import {
 import { TradingApi } from "@epu-chain/uniswap";
 import { TokenStore } from "./auth/tokens.ts";
 import { type Config, paths } from "./config.ts";
+import type { HarnessEvent } from "./harness/types.ts";
 import { redact } from "./http.ts";
 import { Wallet } from "./owner/wallet.ts";
 import type { Upstream } from "./relay/relay.ts";
@@ -28,6 +31,9 @@ export interface Session {
 export type AppEvent =
   | { type: "action"; action: PendingAction }
   | { type: "tool"; record: ToolRecord }
+  | { type: "conversation"; conversation: Conversation }
+  | { type: "message"; message: ChatMessage }
+  | { type: "chat"; conversationId: string; event: HarnessEvent }
   | { type: "activity"; id: number }
   | { type: "status" };
 
