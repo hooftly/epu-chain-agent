@@ -40,7 +40,7 @@ export interface Harness {
  * on a random loopback port for clients in other processes.
  */
 /** A port the kernel reports free; a random pick could land on a socket already in use. */
-function freePort(): number {
+export function freePort(): number {
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = probe.port as number;
   probe.stop(true);
