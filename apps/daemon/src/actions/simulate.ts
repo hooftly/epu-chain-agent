@@ -11,6 +11,8 @@ const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
 const APPROVAL = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925";
 /** Permit2's Approval(address indexed owner, address indexed token, address indexed spender, uint160, uint48). */
 const PERMIT2_APPROVAL = "0xda9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b";
+/** ApprovalForAll(address indexed owner, address indexed operator, bool approved). */
+const APPROVAL_FOR_ALL = "0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31";
 const DEPOSIT = "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c";
 const WITHDRAWAL = "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65";
 /** eth_simulateV1 reports native transfers as Transfer logs from this address. */
@@ -46,15 +48,25 @@ function revertReason(call: SimCall): string {
   return call.error?.message ?? "reverted";
 }
 
+/** The spenders an action may approve; any other approval from the account is foreign. */
+export interface ExpectedSpenders {
+  /** Spenders an ERC-20 `approve` may name. Default: Permit2. */
+  erc20?: Address[];
+  /** Spenders a `Permit2.approve` may name. Default: the pinned router. */
+  permit2?: Address[];
+}
+
 /**
  * Simulate an action's steps in order, as one bundle on top of `latest`, and summarize what the
- * account gains and loses. Gas is excluded from the deltas.
+ * account gains and loses. Gas is excluded from the deltas. An approval of zero is a revoke and
+ * is never foreign; an NFT operator approval always is.
  */
 export async function simulateBundle(
   client: PublicClient,
   profile: ChainProfile,
   from: Address,
   steps: TxRequest[],
+  spenders: ExpectedSpenders = {},
 ): Promise<SimResult> {
   const blockNumber = await client.getBlockNumber();
   const result = (await client.request({
@@ -85,8 +97,11 @@ export async function simulateBundle(
     deltas.set(key, (deltas.get(key) ?? 0n) + amount);
   };
   const foreign: { token: Address; spender: Address }[] = [];
-  const router = profile.uniswap.universalRouter.address;
+  const nfts: SimResult["nftTransfers"] = [];
   const permit2 = profile.uniswap.permit2;
+  const erc20Spenders = spenders.erc20 ?? [permit2];
+  const permit2Spenders = spenders.permit2 ?? [profile.uniswap.universalRouter.address];
+  const expected = (list: Address[], a: string) => list.some((x) => eq(x, a));
 
   for (const call of calls) {
     if (call.status !== "0x1") continue;
@@ -97,6 +112,12 @@ export async function simulateBundle(
         const token = eq(log.address, NATIVE_LOG_ADDRESS) ? NATIVE_TOKEN : log.address;
         if (eq(topicAddress(t1), from)) add(token, -amount);
         if (eq(topicAddress(t2), from)) add(token, amount);
+      } else if (topic0 === TRANSFER && log.topics.length === 4) {
+        // ERC-721: the token ID is the third indexed topic.
+        const tokenId = BigInt(log.topics[3] as string);
+        const contract = getAddress(log.address);
+        if (eq(topicAddress(t1), from)) nfts.push({ contract, tokenId, direction: "out" });
+        if (eq(topicAddress(t2), from)) nfts.push({ contract, tokenId, direction: "in" });
       } else if (
         eq(log.address, profile.wrappedNative) &&
         topic0 === DEPOSIT &&
@@ -111,14 +132,23 @@ export async function simulateBundle(
         add(profile.wrappedNative, -amount);
       } else if (topic0 === APPROVAL && log.topics.length === 3 && eq(topicAddress(t1), from)) {
         const spender = topicAddress(t2);
-        if (!eq(spender, permit2)) foreign.push({ token: getAddress(log.address), spender });
+        if (amount !== 0n && !expected(erc20Spenders, spender))
+          foreign.push({ token: getAddress(log.address), spender });
+      } else if (topic0 === APPROVAL && log.topics.length === 4 && eq(topicAddress(t1), from)) {
+        // ERC-721 approve of one token: approving the zero address clears it.
+        const spender = topicAddress(t2);
+        if (!eq(spender, NATIVE_TOKEN)) foreign.push({ token: getAddress(log.address), spender });
+      } else if (topic0 === APPROVAL_FOR_ALL && eq(topicAddress(t1), from) && amount !== 0n) {
+        foreign.push({ token: getAddress(log.address), spender: topicAddress(t2) });
       } else if (
         topic0 === PERMIT2_APPROVAL &&
         eq(log.address, permit2) &&
         eq(topicAddress(t1), from)
       ) {
+        // Permit2's Approval data is (uint160 amount, uint48 expiration).
         const spender = topicAddress(t3);
-        if (!eq(spender, router)) foreign.push({ token: topicAddress(t2), spender });
+        if (amount !== 0n && !expected(permit2Spenders, spender))
+          foreign.push({ token: topicAddress(t2), spender });
       }
     }
   }
@@ -131,6 +161,7 @@ export async function simulateBundle(
     gasUsed: calls.map((c) => BigInt(c.gasUsed)),
     deltas: Object.fromEntries([...deltas].filter(([, v]) => v !== 0n)),
     foreignApprovals: foreign,
+    nftTransfers: nfts,
     ...(ok
       ? {}
       : {
