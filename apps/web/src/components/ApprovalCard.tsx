@@ -9,7 +9,17 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { api, type ChainView, type PendingAction } from "../api.ts";
-import { countdown, MAX_UINT160, SAFETY, short, toBig, units, usd, VIOLATIONS } from "../format.ts";
+import {
+  countdown,
+  MAX_UINT160,
+  routeText,
+  SAFETY,
+  short,
+  toBig,
+  units,
+  usd,
+  VIOLATIONS,
+} from "../format.ts";
 import { useApp } from "../state.tsx";
 import { Badge, Button, ErrorText, PasswordForm, useTick } from "./ui.tsx";
 
@@ -164,7 +174,7 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
         {s.route && !compact ? (
           <>
             <dt>Route</dt>
-            <dd className="mono small">{s.route}</dd>
+            <dd title={s.route}>{routeText(s.route)}</dd>
           </>
         ) : null}
         <dt>Chain</dt>

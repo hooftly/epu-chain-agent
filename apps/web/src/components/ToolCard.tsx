@@ -7,7 +7,7 @@ import {
   type Portfolio,
   type ToolRecord,
 } from "../api.ts";
-import { num, usd } from "../format.ts";
+import { num, routeText, usd } from "../format.ts";
 import { useEvents } from "../state.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ChartView } from "./ChartView.tsx";
@@ -127,7 +127,7 @@ function QuoteCard({ data }: { data: QuoteData }) {
         {data.route ? (
           <>
             <dt>Route</dt>
-            <dd className="mono small">{data.route}</dd>
+            <dd title={data.route}>{routeText(data.route)}</dd>
           </>
         ) : null}
         {data.needsPermit ? (

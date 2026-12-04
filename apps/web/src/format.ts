@@ -83,3 +83,26 @@ export const VIOLATIONS: Record<string, string> = {
 
 /** Violations nobody can override (the daemon refuses these outright). */
 export const SAFETY: ReadonlySet<string> = SAFETY_VIOLATIONS;
+
+/**
+ * A Trading API route string in plain words, for example
+ * "[v2] 35.00% = 0xB4e1…, [v3] 65.00% = [0.05%] 0x88e6…" becomes
+ * "35% through one Uniswap v2 pool · 65% through one Uniswap v3 pool (0.05% fee)".
+ * Anything unrecognised is returned as it came, so nothing is hidden.
+ */
+export function routeText(route: string): string {
+  const parts = route.split(/,\s*(?=\[v\d\])/).map((segment) => {
+    const m = /^\[(v\d)\]\s*([\d.]+)%\s*=\s*(.+)$/.exec(segment.trim());
+    if (!m) return null;
+    const [, version, pct, rest] = m as unknown as [string, string, string, string];
+    // Only bracketed tags and hex ids; anything else means a format this does not know.
+    if (!/^(?:\s*(?:\[[^\]]*\]|0x[0-9a-fA-F]+))+\s*$/.test(rest)) return null;
+    const fees = [...rest.matchAll(/\[(\d+(?:\.\d+)?)%\]/g)].map((f) => `${Number(f[1])}%`);
+    // v2 pools carry no fee tag; count their addresses instead.
+    const pools = fees.length || rest.match(/(?<!\[)0x[0-9a-fA-F]{40}\b/g)?.length || 1;
+    const what = pools === 1 ? `one Uniswap ${version} pool` : `${pools} Uniswap ${version} pools`;
+    const fee = fees.length ? ` (${fees.join(", ")} fee${fees.length > 1 ? "s" : ""})` : "";
+    return `${Number(pct)}% through ${what}${fee}`;
+  });
+  return parts.every((p) => p !== null) ? parts.join(" · ") : route;
+}
