@@ -26,10 +26,10 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
   - The app builds the calls itself. It sizes the deposit, approves only what it needs, and sets minimums from your slippage limit.
   - Before a deposit it quotes the pair both ways for the deposit's value, and refuses when the pool's price is further from the market than the pool's fee plus your slippage limit. A stale or pushed pool would otherwise sell your deposit at the wrong price.
   - Every action pays only your account. Anyone may add to a v3 position, so the app checks that you own the position before preparing and again before signing.
-  - Liquidity counts nothing toward the spending caps, since it stays yours. Settings lets you remove the position managers from the allowed contracts.
+  - Liquidity counts nothing toward the spending caps, since it stays yours. Autopilot deposits up to $1,000 a day by default; past that, deposits wait for you. Settings lets you change that limit and remove the position managers from the allowed contracts.
 - **Choose how much the agent may do.**
   - **Ask every time:** nothing is signed without your click and, if the wallet is locked, your password.
-  - **Autopilot:** swaps and sends within your per-transaction and daily USD caps, and liquidity actions within the rest of your policy, are signed without asking, while the wallet is unlocked. Autopilot sends only to addresses saved in your address book.
+  - **Autopilot:** swaps and sends within your per-transaction and daily USD caps, and liquidity actions within your daily deposit limit and the rest of your policy, are signed without asking, while the wallet is unlocked. Autopilot sends only to addresses saved in your address book.
   - An agent can pause Autopilot, but it cannot resume it or change your limits.
 - **Pick your inference.** The app has no agent loop of its own. Each conversation runs through an unmodified agent CLI, restricted to this app's tools:
 

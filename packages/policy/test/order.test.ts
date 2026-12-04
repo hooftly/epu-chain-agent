@@ -32,6 +32,7 @@ const policyArb: fc.Arbitrary<Policy> = fc.record({
   }),
   perTxCapUsd: fc.integer({ min: 0, max: 5_000 }),
   dailyCapUsd: fc.integer({ min: 0, max: 5_000 }),
+  autopilotDepositDailyUsd: fc.integer({ min: 0, max: 5_000 }),
   maxSlippageBps: fc.integer({ min: 0, max: 10_000 }),
   autoLockMinutes: fc.option(fc.integer({ min: 1, max: 1_440 }), { nil: null }),
   recipients: fc.subarray(RECIPIENTS),
@@ -53,6 +54,9 @@ const opArb: fc.Arbitrary<TighteningOp> = fc.oneof(
   fc
     .double({ min: -10, max: 10_000, noNaN: true })
     .map((usd) => ({ op: "lowerDailyCap" as const, usd })),
+  fc
+    .double({ min: -10, max: 10_000, noNaN: true })
+    .map((usd) => ({ op: "lowerDepositLimit" as const, usd })),
   fc.integer({ min: -5, max: 20_000 }).map((bps) => ({ op: "lowerSlippage" as const, bps })),
   fc
     .integer({ min: -5, max: 5_000 })
@@ -174,6 +178,10 @@ describe("loosening changes", () => {
     },
     "raise the per-transaction cap": { ...base, perTxCapUsd: base.perTxCapUsd + 0.01 },
     "raise the daily cap": { ...base, dailyCapUsd: base.dailyCapUsd + 1 },
+    "raise the Autopilot deposit limit": {
+      ...base,
+      autopilotDepositDailyUsd: base.autopilotDepositDailyUsd + 1,
+    },
     "raise slippage": { ...base, maxSlippageBps: base.maxSlippageBps + 1 },
     "lengthen auto-lock": { ...base, autoLockMinutes: 31 },
     "turn off auto-lock": { ...base, autoLockMinutes: null },

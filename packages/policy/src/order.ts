@@ -47,6 +47,7 @@ export function isTightening(prev: Policy, next: Policy): boolean {
     mapSubset(next.allowedContracts, prev.allowedContracts) &&
     next.perTxCapUsd <= prev.perTxCapUsd &&
     next.dailyCapUsd <= prev.dailyCapUsd &&
+    next.autopilotDepositDailyUsd <= prev.autopilotDepositDailyUsd &&
     next.maxSlippageBps <= prev.maxSlippageBps &&
     lockMinutes(next) <= lockMinutes(prev) &&
     // An entry is its address and label together, so renaming one counts as adding one.
@@ -65,6 +66,7 @@ export function samePolicy(a: Policy, b: Policy): boolean {
     mapSame(a.allowedContracts, b.allowedContracts) &&
     a.perTxCapUsd === b.perTxCapUsd &&
     a.dailyCapUsd === b.dailyCapUsd &&
+    a.autopilotDepositDailyUsd === b.autopilotDepositDailyUsd &&
     a.maxSlippageBps === b.maxSlippageBps &&
     lockMinutes(a) === lockMinutes(b) &&
     entriesSubset(a, b) &&
@@ -81,6 +83,7 @@ export type TighteningOp =
   | { op: "removeContract"; profileId: string; contract: Address }
   | { op: "lowerPerTxCap"; usd: number }
   | { op: "lowerDailyCap"; usd: number }
+  | { op: "lowerDepositLimit"; usd: number }
   | { op: "lowerSlippage"; bps: number }
   | { op: "shortenAutoLock"; minutes: number };
 
@@ -119,6 +122,10 @@ export function tighten(p: Policy, change: TighteningOp): Policy {
       return isUsd(change.usd) ? { ...p, perTxCapUsd: Math.min(p.perTxCapUsd, change.usd) } : p;
     case "lowerDailyCap":
       return isUsd(change.usd) ? { ...p, dailyCapUsd: Math.min(p.dailyCapUsd, change.usd) } : p;
+    case "lowerDepositLimit":
+      return isUsd(change.usd)
+        ? { ...p, autopilotDepositDailyUsd: Math.min(p.autopilotDepositDailyUsd, change.usd) }
+        : p;
     case "lowerSlippage":
       return Number.isInteger(change.bps) && change.bps >= 0
         ? { ...p, maxSlippageBps: Math.min(p.maxSlippageBps, change.bps) }
@@ -161,6 +168,7 @@ export function defaultPolicy(profiles: ChainProfile[]): Policy {
     allowedContracts: Object.fromEntries(profiles.map((p) => [p.id, defaultContracts(p)])),
     perTxCapUsd: 100,
     dailyCapUsd: 500,
+    autopilotDepositDailyUsd: 1000,
     maxSlippageBps: 50,
     autoLockMinutes: 30,
     recipients: [],

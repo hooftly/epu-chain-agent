@@ -50,6 +50,8 @@ function input(
     sim: s,
     outflowUsdTwap: 10,
     spentLast24hUsd: 0,
+    depositUsd: 10,
+    depositedLast24hUsd: 0,
     ...over,
   };
 }
@@ -375,6 +377,29 @@ describe("liquidity", () => {
 
   test("counts nothing toward the caps, however large", () => {
     expect(violations({ ...ok, outflowUsdTwap: 1e9, spentLast24hUsd: 1e9 })).toEqual([]);
+  });
+
+  test("Autopilot deposits up to its daily limit; past it, or unvalued, the owner decides", () => {
+    const limit = policy.autopilotDepositDailyUsd;
+    expect(violations({ ...ok, depositUsd: limit - 400, depositedLast24hUsd: 400 })).toEqual([]);
+    const over = evaluate({ ...ok, depositUsd: limit - 400, depositedLast24hUsd: 400.01 });
+    expect(over.violations).toEqual(["depositLimitExceeded"]);
+    expect(autopilotMayApprove({ ...policy, approvalMode: "autopilot" }, over)).toBe(false);
+    expect(ownerMayApprove(over)).toBe(true);
+    for (const depositUsd of [null, undefined, Number.NaN, -1])
+      expect(violations({ ...ok, depositUsd })).toEqual(["valuationUnavailable"]);
+    // Withdrawals and collections are never limited.
+    const remove: Intent = { ...open, op: "remove", tokenId: 7n, amount0Max: 0n, amount1Max: 0n };
+    const step = call({ op: "remove", tokenId: 7n, liquidity: 5n });
+    expect(
+      violations(
+        input(remove, [step], sim({ [USDC]: 1n }), {
+          positionOwner: ACCOUNT,
+          depositUsd: null,
+          depositedLast24hUsd: 1e9,
+        }),
+      ),
+    ).toEqual([]);
   });
 
   test("a deposit may take each token only up to its maximum; a withdrawal takes nothing", () => {

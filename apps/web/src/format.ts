@@ -102,6 +102,8 @@ export const VIOLATIONS: Record<string, string> = {
   outputBelowMinimum: "The simulated output is below the quoted minimum.",
   perTxCapExceeded: "Above your per-transaction limit.",
   dailyCapExceeded: "Above your daily limit.",
+  depositLimitExceeded:
+    "Above what Autopilot may deposit into liquidity in a day, so it waits for you.",
   valuationUnavailable: "No reliable price to value this against your limits.",
   expired: "The action has expired.",
   foreignApproval: "The simulation shows an approval to an unknown spender.",

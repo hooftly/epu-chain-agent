@@ -27,9 +27,12 @@ describe("evaluate", () => {
    * Each mutation makes exactly one condition true on an otherwise valid scenario. Together with
    * the test above, this shows each violation fires exactly when its condition holds.
    */
-  /** Every violation a swap can have; the recipient and call violations belong to other kinds. */
+  /** Every violation a swap can have; the others belong to sends, calls and deposits. */
   const mutations: Record<
-    Exclude<Violation, "unexpectedRecipient" | "recipientNotSaved" | "ownerApprovalOnly">,
+    Exclude<
+      Violation,
+      "unexpectedRecipient" | "recipientNotSaved" | "ownerApprovalOnly" | "depositLimitExceeded"
+    >,
     fc.Arbitrary<(s: Scenario) => Scenario | null>
   > = {
     chainNotAllowed: fc.constant((s) => ({ ...s, policy: { ...s.policy, allowedChains: [] } })),
