@@ -1,5 +1,41 @@
 import { describe, expect, test } from "bun:test";
-import { quotedBy, routeText } from "../src/format.ts";
+import { pctText, quotedBy, routeText, sharePct, tokenAmount } from "../src/format.ts";
+
+describe("tokenAmount", () => {
+  test("groups whole amounts and keeps at most four decimals", () => {
+    expect(tokenAmount("5000")).toBe("5,000");
+    expect(tokenAmount("1234.56789")).toBe("1,234.5679");
+    expect(tokenAmount("10")).toBe("10");
+    expect(tokenAmount("1.5")).toBe("1.5");
+  });
+  test("keeps four significant digits below one, and names dust", () => {
+    expect(tokenAmount("0.05000000")).toBe("0.05");
+    expect(tokenAmount("0.000123456")).toBe("0.0001235");
+    expect(tokenAmount("0.000000001")).toBe("<0.000001");
+    expect(tokenAmount("0")).toBe("0");
+  });
+  test("returns text it cannot read as it came", () => {
+    expect(tokenAmount("n/a")).toBe("n/a");
+  });
+});
+
+describe("share of the total", () => {
+  test("is a percentage of a positive total", () => {
+    expect(sharePct(25, 200)).toBe(12.5);
+    expect(sharePct(200, 200)).toBe(100);
+  });
+  test("is null without a value or a positive total", () => {
+    expect(sharePct(null, 200)).toBeNull();
+    expect(sharePct(10, 0)).toBeNull();
+    expect(sharePct(Number.NaN, 200)).toBeNull();
+  });
+  test("reads with one decimal, and a sliver as under 0.1%", () => {
+    expect(pctText(12.345)).toBe("12.3%");
+    expect(pctText(100)).toBe("100%");
+    expect(pctText(0.04)).toBe("<0.1%");
+    expect(pctText(0)).toBe("0%");
+  });
+});
 
 describe("quotedBy", () => {
   test("names the direct route, and the Trading API for older actions without a source", () => {

@@ -1,5 +1,6 @@
 import {
   Activity,
+  ChartPie,
   CircleCheck,
   CircleSlash,
   MessageSquare,
@@ -10,7 +11,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { api, type Conversation, type InferenceSource, type ModelConnection } from "../api.ts";
 import { ago } from "../format.ts";
-import { useApp, useEvents } from "../state.tsx";
+import { portfolioFrom, useApp, useEvents } from "../state.tsx";
 import { Badge, Button, Empty, ErrorText, Modal } from "./ui.tsx";
 
 export const REASONS: Record<string, string> = {
@@ -168,6 +169,13 @@ export function Sidebar() {
         ))}
       </div>
       <div className="side-nav">
+        <button
+          type="button"
+          className={view.kind === "portfolio" ? "active" : ""}
+          onClick={() => setView(portfolioFrom(view))}
+        >
+          <ChartPie size={15} /> Portfolio
+        </button>
         <button
           type="button"
           className={view.kind === "activity" ? "active" : ""}

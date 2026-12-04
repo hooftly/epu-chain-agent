@@ -39,6 +39,32 @@ export function num(n: number, digits = 6): string {
   return n.toLocaleString("en-US", { maximumSignificantDigits: digits });
 }
 
+/**
+ * A token amount, as the daemon's decimal string, for display: grouped, with at most 4 decimals
+ * from 1 up and 4 significant digits below 1. Dust below 0.000001 shows as "<0.000001".
+ */
+export function tokenAmount(amount: string): string {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return amount;
+  if (n > 0 && n < 0.000001) return "<0.000001";
+  return n.toLocaleString(
+    "en-US",
+    Math.abs(n) >= 1 ? { maximumFractionDigits: 4 } : { maximumSignificantDigits: 4 },
+  );
+}
+
+/** A holding's share of the total, in percent; null without a value or a positive total. */
+export function sharePct(value: number | null, total: number): number | null {
+  if (value === null || !Number.isFinite(value) || !(total > 0)) return null;
+  return (value / total) * 100;
+}
+
+/** A share in percent with one decimal; a sliver above zero shows as "<0.1%". */
+export function pctText(pct: number): string {
+  if (pct > 0 && pct < 0.1) return "<0.1%";
+  return `${pct.toLocaleString("en-US", { maximumFractionDigits: 1 })}%`;
+}
+
 export const short = (a: string | null | undefined) =>
   a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "–";
 
