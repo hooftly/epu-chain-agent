@@ -40,9 +40,17 @@ export interface Harness {
  * on a random loopback port for clients in other processes.
  */
 export async function startDaemon(
-  opts: { serve?: boolean; adapters?: HarnessAdapter[]; anthropicBase?: string } = {},
+  opts: {
+    serve?: boolean;
+    /** With `serve`, listen on this port instead of a random one. */
+    port?: number;
+    /** Folder of a built UI to serve. */
+    staticDir?: string;
+    adapters?: HarnessAdapter[];
+    anthropicBase?: string;
+  } = {},
 ): Promise<Harness> {
-  const port = opts.serve ? 20_000 + Math.floor(Math.random() * 20_000) : PORT;
+  const port = opts.serve ? (opts.port ?? 20_000 + Math.floor(Math.random() * 20_000)) : PORT;
   const dir = await mkdtemp(join(tmpdir(), "epu-chain-daemon-"));
   const config: Config = {
     host: "127.0.0.1",
@@ -77,9 +85,10 @@ export async function startDaemon(
     tokens: app.tokens,
     secrets: () => app.wallet.secretValues(),
     log: (l) => logs.push(l),
+    ...(opts.staticDir ? { staticDir: opts.staticDir } : {}),
   });
   const server = opts.serve
-    ? Bun.serve({ hostname: "127.0.0.1", port, fetch: handler })
+    ? Bun.serve({ hostname: "127.0.0.1", port, idleTimeout: 255, fetch: handler })
     : undefined;
   return {
     app,
