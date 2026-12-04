@@ -66,6 +66,7 @@
         "@epu-chain/chain": "workspace:*",
         "@epu-chain/shared": "workspace:*",
         "viem": "2.58.8",
+        "zod": "4.6.7",
       },
     },
   },
