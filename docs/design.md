@@ -248,11 +248,12 @@ A token of one kind is refused on every other route family (Req 1.3, 8.3, 14.2).
 
 ```ts
 // keystore.ts
-export interface KeystoreRef { name: string; path: string; address: Address; forkOnly: boolean }
+// Foundry's own files record no address, so it is null until the first unlock.
+export interface KeystoreRef { name: string; path: string; address: Address | null }
 export function listFoundryKeystores(dir = `${HOME}/.foundry/keystores`): Promise<KeystoreRef[]>;
-export function createKeystore(name: string, password: string, opts?: { forkOnly?: boolean }): Promise<KeystoreRef>;
-export function importPrivateKey(name: string, password: string, privateKey: Hex): Promise<KeystoreRef>;
-export function decryptKeystore(ref: KeystoreRef, password: string): Promise<Hex>; // throws WrongPassword
+export function createKeystore(name: string, password: string, opts?: { dir?: string; scryptN?: number }): Promise<KeystoreRef>;
+export function importPrivateKey(name: string, password: string, privateKey: Hex, opts?: { dir?: string; scryptN?: number }): Promise<KeystoreRef>;
+export function decryptKeystore(ref: KeystoreRef, password: string): Promise<{ address: Address; privateKey: Hex }>; // throws WrongPassword
 
 // vault.ts
 export interface VaultFile {
@@ -267,8 +268,13 @@ export type SecretName =
   | "uniswap.tradingApiKey"
   | "anthropic.apiKey"
   | `openai.${string}.apiKey`;    // per OpenAI-compatible source
-export function openVault(file: VaultFile, password: string): Promise<Vault>;
-export interface Vault { get(n: SecretName): string | undefined; set(n: SecretName, v: string): Promise<void>; names(): SecretName[] }
+export class Vault {
+  static create(path: string, owner: Address, password: string): Promise<Vault>; // refuses an existing file
+  static open(path: string, password: string): Promise<Vault>;                     // throws WrongPassword
+  get(n: SecretName): string | undefined; set(n: SecretName, v: string): Promise<void>; delete(n: SecretName): Promise<void>;
+  names(): SecretName[]; hint(n: SecretName): string | null;                       // last 3 characters
+  rebind(newOwner: Address, oldPassword: string, newPassword: string): Promise<void>;
+}
 ```
 
 - **Where Keystores live.** Created Keystores are written to `~/.foundry/keystores/<name>` in Web3 Secret Storage v3 format, using scrypt. That means `cast --account <name>` works with the same password (Req 4.4).
@@ -276,6 +282,7 @@ export interface Vault { get(n: SecretName): string | undefined; set(n: SecretNa
   - An empty password is rejected before any file is written (Req 4.3).
   - Fork-only status is recorded in the App's database, not in the file.
 - **Where the vault lives.** The vault is at `$XDG_DATA_HOME/epu-chain-agent/vault.json`, with file mode 0600. Its key is scrypt(owner password, vault salt).
+  - The owner, salt and scrypt settings are bound in as GCM authenticated data, so editing any of them stops the vault from opening.
   - Switching the active account to another Keystore takes both passwords and re-encrypts the vault.
 - **Signing in.** The Daemon decrypts the Keystore to check the password, then discards the key unless the owner chose "unlock".
 - **The decrypted key.** It is held as a viem `LocalAccount` inside the signer module, which exports only `signTransaction`. Locking drops the reference (Req 5.3, 5.6).
@@ -413,9 +420,10 @@ export interface Policy {
   maxSlippageBps: number;
   autoLockMinutes: number | null;
 }
+export interface PolicyStep { to: Address; decoded: DecodedStep }  // the transaction's real target, checked against its kind
 export interface PolicyInput {
   policy: Policy; profile: ChainProfile; account: Address; now: number;
-  action: { steps: DecodedStep[]; quotedOut: bigint; tokenIn: Address; tokenOut: Address; expiresAt: number };
+  action: { steps: PolicyStep[]; quotedOut: bigint; tokenIn: Address; tokenOut: Address; expiresAt: number };
   sim: SimResult;
   outflowUsdTwap: number | null;                   // null → TWAP unavailable
   spentLast24hUsd: number;
@@ -430,9 +438,9 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 
 **What `evaluate` checks:**
 - the profile is allowed;
+- every step targets the contract its decoded kind belongs to (the token for `erc20Approve`, Permit2, the pinned router, or the wrapped native token);
 - every step's target is in `allowedContracts`, or is the input token for an approval step;
-- `erc20Approve.spender` is Permit2;
-- `permit2Approve.spender` is the router;
+- `erc20Approve.spender` is Permit2 and `permit2Approve.spender` is the router, both for `tokenIn` only;
 - the tokens on both sides are allowed;
 - the simulation succeeded;
 - the only negative deltas are `tokenIn`, plus ETH when `tokenIn` is ETH;
