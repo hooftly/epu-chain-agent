@@ -327,8 +327,15 @@ export function ownerRoutes(app: App): Route[] {
       method: "GET",
       path: "/api/owner/portfolio",
       auth: "owner",
-      handler: async ({ url }) =>
-        json(await portfolio(app, url.searchParams.get("chain") ?? undefined)),
+      handler: async ({ url }) => {
+        try {
+          return json(await portfolio(app, url.searchParams.get("chain") ?? undefined));
+        } catch (e) {
+          if (e instanceof AppError) throw e;
+          // An RPC failure says what went wrong, with Secrets removed, rather than "internal error".
+          throw new AppError("UpstreamError", `could not read the portfolio: ${app.errorText(e)}`);
+        }
+      },
     },
     {
       method: "GET",
