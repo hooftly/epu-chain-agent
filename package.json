@@ -13,8 +13,9 @@
   "scripts": {
     "check": "biome check .",
     "format": "biome check --write .",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "bun test --pass-with-no-tests"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
+    "test": "bun test --pass-with-no-tests",
+    "build": "bun run --cwd apps/web build"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
