@@ -494,10 +494,20 @@ describe("building the swap", () => {
 describe("approvals", () => {
   const NOW = 1_700_000_000n;
   /** A chain that answers the two allowance reads. */
+  /** A chain that answers the two allowance reads, and checks who and what each asks about. */
   const chain = (toPermit2: bigint, permitted: bigint, expiration: number) =>
     ({
-      readContract: async ({ address }: { address: Address }) =>
-        address === PERMIT2 ? [permitted, expiration, 0] : toPermit2,
+      readContract: async ({ address, args }: { address: Address; args: Address[] }) => {
+        if (address === PERMIT2) {
+          // Permit2.allowance(user, token, spender): this account, the input token, the router.
+          expect(args).toEqual([ACCOUNT, USDC, ROUTER]);
+          return [permitted, expiration, 0];
+        }
+        // token.allowance(owner, spender): this account to Permit2.
+        expect(address).toBe(USDC);
+        expect(args).toEqual([ACCOUNT, PERMIT2]);
+        return toPermit2;
+      },
     }) as unknown as PublicClient;
   const approvals = (client: PublicClient, token: Address = USDC) =>
     directApprovals(client, mainnet, {
