@@ -168,7 +168,14 @@ export async function pairHistory(
 
 export type SwapQuote = Awaited<ReturnType<typeof quoteSwap>>;
 
-/** A Trading API quote in human units. Nothing is prepared or signed. */
+/** Where a quote came from, in words. */
+export function quoteSource(quote: SwapQuote["quote"]): string {
+  return quote.source === "tradingApi"
+    ? `Uniswap Trading API quote ${quote.requestId}`
+    : "Direct route: Uniswap v3 quoter, onchain (no Trading API key)";
+}
+
+/** A swap quote in human units. Nothing is prepared or signed. */
 export function quoteView(q: SwapQuote, side: SwapRequest["side"]) {
   const { tokenIn, tokenOut, quote } = q;
   return {
@@ -184,9 +191,11 @@ export function quoteView(q: SwapQuote, side: SwapRequest["side"]) {
     priceImpactPct: quote.priceImpactPct,
     gasFeeUsd: quote.gasFeeUsd,
     route: quote.routeString,
-    needsPermit: quote.permitTransaction !== null,
+    // The direct route reads allowances only when it prepares the swap.
+    needsPermit: quote.source === "tradingApi" ? quote.permitTransaction !== null : null,
     quotedAtBlock: quote.blockNumber,
-    source: `Uniswap Trading API quote ${quote.requestId}`,
+    quotedBy: quote.source,
+    source: quoteSource(quote),
   };
 }
 
@@ -222,6 +231,7 @@ export function actionView(a: PendingAction, profile: ChainProfile | undefined) 
       priceImpactPct: s.priceImpactPct,
       gasFeeUsd: s.gasFeeUsd,
       route: s.route,
+      quotedBy: s.source,
     },
     steps: a.decoded.map((d) => d.kind),
     simulation: a.sim.ok ? "passed" : `failed: ${a.sim.revertReason ?? "reverted"}`,

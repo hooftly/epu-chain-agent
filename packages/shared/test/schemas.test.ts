@@ -119,5 +119,18 @@ describe("PendingAction JSON round trip", () => {
     expect(parsed.summary.amountIn).toBe(10n ** 18n);
     expect(parsed.sim.deltas[WETH]).toBe(-(10n ** 18n));
     expect(parsed.steps[0]?.value).toBe(10n ** 18n);
+    // Stored before swaps could be routed without the Trading API: they came from the API.
+    expect(parsed.summary.source).toBe("tradingApi");
+    const direct = PendingAction.parse(
+      JSON.parse(
+        toJson({
+          ...action,
+          summary: { ...action.summary, source: "direct" },
+          quote: { requestId: null, amountOut: 3_000_000_000n },
+        }),
+      ),
+    );
+    expect(direct.summary.source).toBe("direct");
+    expect(direct.quote?.requestId).toBeNull();
   });
 });
