@@ -48,3 +48,4 @@ The specification follows these decisions by the project owner, in order:
 10. Add a Linux desktop app built with Tauri 2, packaged as a `.deb` and an AppImage. Closing it stops the daemon it started. A daemon started from a terminal is left running.
 11. Let users without a Trading API key swap too: use the Trading API when a key is set, and otherwise quote Uniswap pools onchain and build the swap in the app.
 12. Show the whole portfolio on its own page, linked from the left column, and make the wallet panel say when it lists only some holdings, with a button to that page.
+13. Give the agent wallet tools with `cast`'s abilities: reads, sends, wraps, revokes and contract calls. Sends may go to other addresses; Autopilot sends only to an address book the owner keeps. A contract call always waits for the owner.
