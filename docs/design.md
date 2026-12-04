@@ -675,6 +675,9 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - Policy result with each violation;
   - Approve and Reject buttons.
 - **Owner token.** It lives in a React context in memory only. Reloading the page means signing in again.
+- **Serving.** The Daemon serves the built UI (`apps/web/dist`) on its own loopback origin for any GET outside `/api/`, `/mcp` and `/relay/`, falling back to `index.html`. Every UI response carries a Content-Security-Policy that allows scripts and connections only from that origin and forbids framing. In development, Vite proxies `/api` to the Daemon, which is started with `EPU_CHAIN_DEV_ORIGIN` set to the Vite origin.
+- **Live updates.** The UI reads `GET /api/owner/events` with `fetch` and parses the server-sent events itself, because `EventSource` cannot send the owner token. It reconnects after a drop and returns to sign-in when the Daemon is sealed.
+- **Figures.** Cards and charts are drawn from each Tool record's `data` and from Pending Actions, never from the model's text (Property 13). The wallet panel's total comes from `GET /api/owner/portfolio`, the same read as `get_portfolio`.
 
 ### CLI (`apps/cli`, binary `epu-chain`)
 
