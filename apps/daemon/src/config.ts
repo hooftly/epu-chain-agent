@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { foundryKeystoreDir, REPO_CHAINS_DIR, userChainsDir } from "@epu-chain/chain";
+import { foundryKeystoreDir, userChainsDir } from "@epu-chain/chain";
+import { assetPaths } from "./assets.ts";
 
 export interface Config {
   host: "127.0.0.1";
@@ -37,7 +38,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     dataDir,
     runtimeDir,
     keystoreDir: env.EPU_CHAIN_KEYSTORE_DIR ?? foundryKeystoreDir(env),
-    chainDirs: [REPO_CHAINS_DIR, userChainsDir(env)],
+    chainDirs: [assetPaths(env).chainsDir, userChainsDir(env)],
   };
 }
 

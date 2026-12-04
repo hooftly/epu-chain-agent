@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { actionRoutes } from "./actions/routes.ts";
 import { sweepExpired } from "./actions/runner.ts";
 import { App } from "./app.ts";
+import { assetPaths } from "./assets.ts";
 import { loadConfig } from "./config.ts";
 import { claudeCodeAdapter } from "./harness/claude-code.ts";
 import { codexAdapter } from "./harness/codex.ts";
@@ -9,7 +10,7 @@ import { checkCodexLockdown } from "./harness/codex-check.ts";
 import { Conversations } from "./harness/conversations.ts";
 import { ompAdapter } from "./harness/omp.ts";
 import { conversationRoutes } from "./harness/routes.ts";
-import { readInstructions, shimCommand } from "./harness/shim.ts";
+import { shimCommand } from "./harness/shim.ts";
 import { mcpRoutes } from "./mcp/server.ts";
 import { TOOLS } from "./mcp/tools.ts";
 import { ownerRoutes } from "./owner/routes.ts";
@@ -17,6 +18,7 @@ import { relayRoutes } from "./relay/relay.ts";
 import { createHandler } from "./server.ts";
 
 const config = loadConfig();
+const assets = assetPaths();
 const app = await App.create(config);
 const conversations = new Conversations(app, {
   adapters: [
@@ -30,8 +32,8 @@ const conversations = new Conversations(app, {
     ompAdapter({ tools: TOOLS.map((t) => t.name) }),
   ],
   daemonUrl: `http://127.0.0.1:${config.port}`,
-  shim: shimCommand(config.runtimeDir),
-  instructions: readInstructions,
+  shim: shimCommand(config.runtimeDir, assets.shim),
+  instructions: () => Bun.file(assets.instructions).text(),
 });
 const handler = createHandler({
   port: config.port,
@@ -45,7 +47,7 @@ const handler = createHandler({
   ],
   tokens: app.tokens,
   secrets: () => app.wallet.secretValues(),
-  staticDir: join(import.meta.dir, "../../web/dist"),
+  staticDir: assets.webDir,
 });
 // Model streams can pause for a while; keep idle connections open up to Bun's maximum.
 const server = Bun.serve({
