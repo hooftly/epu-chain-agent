@@ -248,7 +248,7 @@ export async function prepareCall(
   } else {
     throw new AppError("BadRequest", "give a function signature, or raw calldata as data");
   }
-  const value = req.value ? parseAmount(req.value, 18) : 0n;
+  const value = req.value ? parseAmount(req.value, 18, true) : 0n;
   const tx = step(account, profile, target, data, value);
   return finishAction(app, {
     id: newActionId(),

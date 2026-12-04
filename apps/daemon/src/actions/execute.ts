@@ -78,7 +78,7 @@ export async function execute(
     action.steps,
     spendersFor(action.kind),
   );
-  const { result: recheck, capUsd: usdOut } = await policyCheck(app, action, sim);
+  const { result: recheck, spentUsd } = await policyCheck(app, action, sim);
   const policy = app.policy();
   const gate = signGate({
     approver,
@@ -141,7 +141,7 @@ export async function execute(
         "action.submitted",
         source,
         { step: i + 1, of: action.steps.length, explorer: `${profile.explorer}/tx/${hash}` },
-        { actionId: id, txHash: hash, ...(last && usdOut !== null ? { usdOut } : {}) },
+        { actionId: id, txHash: hash, ...(last && spentUsd > 0 ? { usdOut: spentUsd } : {}) },
       );
       const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
       if (receipt.status !== "success")

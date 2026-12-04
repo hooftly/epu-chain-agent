@@ -221,7 +221,11 @@ describe.skipIf(!upstream || !anvil)("wallet tools on an anvil fork", () => {
   test("a contract call always waits for the owner, then runs as shown", async () => {
     const a = submitPrepared(
       h.app,
-      await prepareCall(h.app, { to: UNI, signature: "delegate(address)", args: [account] }, "s"),
+      await prepareCall(
+        h.app,
+        { to: UNI, signature: "delegate(address)", args: [account], value: "0" },
+        "s",
+      ),
     );
     expect(a.status).toBe("awaiting_approval");
     expect(a.policy.violations).toEqual(["ownerApprovalOnly"]);
@@ -240,6 +244,21 @@ describe.skipIf(!upstream || !anvil)("wallet tools on an anvil fork", () => {
       })
     ).data as { result: string };
     expect(read.result).toBe(account);
+  }, 120_000);
+
+  test("a call that spends ETH adds its value to the day's spending", async () => {
+    const before = h.app.store.spentSince(0);
+    const a = submitPrepared(
+      h.app,
+      await prepareCall(h.app, { to: WETH, signature: "deposit()", value: "0.01" }, "s"),
+    );
+    expect(a.status).toBe("awaiting_approval");
+    const { done } = await approve(h.app, a.id, undefined, "ui");
+    expect((await done).status).toBe("confirmed");
+    // 0.01 ETH at the TWAP: more than a dollar, less than a hundred.
+    const added = h.app.store.spentSince(0) - before;
+    expect(added).toBeGreaterThan(1);
+    expect(added).toBeLessThan(100);
   }, 120_000);
 
   test("a contract call that grants an approval is refused", async () => {
