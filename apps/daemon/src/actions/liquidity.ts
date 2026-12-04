@@ -183,7 +183,11 @@ async function openPool(
 const inPool = (profile: ChainProfile, pool: PoolState, t: Address) =>
   pool.version === "v3" ? poolToken(profile, t) : t;
 
-/** Ticks for a requested range, on the pool's spacing, lower below upper. */
+/**
+ * Ticks for a requested range, on the pool's spacing, lower below upper. A percentage range is
+ * rounded outward, so it always holds the current price; explicit prices are rounded to the
+ * nearest usable tick.
+ */
 export function rangeTicks(
   range: RangeRequest,
   pool: Pick<PoolState, "key" | "tick" | "decimals0" | "decimals1">,
@@ -212,8 +216,13 @@ export function rangeTicks(
   }
   if (!Number.isFinite(lo) || !Number.isFinite(hi))
     throw new AppError("BadRequest", "the range is outside what a pool can hold");
-  let tickLower = nearestUsableTick(Math.floor(lo), spacing);
-  let tickUpper = nearestUsableTick(Math.ceil(hi), spacing);
+  const outward = "percent" in range;
+  let tickLower = outward
+    ? Math.max(bounds.min, Math.floor(lo / spacing) * spacing)
+    : nearestUsableTick(Math.floor(lo), spacing);
+  let tickUpper = outward
+    ? Math.min(bounds.max, Math.ceil(hi / spacing) * spacing)
+    : nearestUsableTick(Math.ceil(hi), spacing);
   if (tickLower >= tickUpper) {
     if (tickLower + spacing <= bounds.max) tickUpper = tickLower + spacing;
     else tickLower = tickUpper - spacing;
