@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_DECIMALS } from "./chain.ts";
 import { Violation } from "./policy.ts";
 import { Address, BigIntish, Hex, TimestampMs, TxHash, UintIsh } from "./primitives.ts";
 
@@ -69,8 +70,8 @@ export const SwapSummary = z.object({
   tokenOut: Address,
   symbolIn: z.string(),
   symbolOut: z.string(),
-  decimalsIn: z.number().int().min(0).max(36),
-  decimalsOut: z.number().int().min(0).max(36),
+  decimalsIn: z.number().int().min(0).max(MAX_DECIMALS),
+  decimalsOut: z.number().int().min(0).max(MAX_DECIMALS),
   amountIn: UintIsh,
   amountOut: UintIsh,
   minimumOut: UintIsh,
@@ -105,7 +106,7 @@ export const SendSummary = z.object({
   /** The token sent; the zero address for the native asset. */
   token: Address,
   symbol: z.string(),
-  decimals: z.number().int().min(0).max(36),
+  decimals: z.number().int().min(0).max(MAX_DECIMALS),
   amount: UintIsh,
   recipient: Address,
   /** The ENS name the recipient was given as, if any. */
@@ -129,7 +130,7 @@ export type CallSummary = z.output<typeof CallSummary>;
 export const RevokeSummary = z.object({
   token: Address,
   symbol: z.string(),
-  decimals: z.number().int().min(0).max(36),
+  decimals: z.number().int().min(0).max(MAX_DECIMALS),
   spender: Address,
   /** A name for the spender when the App knows it, such as "Permit2". */
   spenderName: z.string().nullable(),
@@ -142,7 +143,7 @@ export type RevokeSummary = z.output<typeof RevokeSummary>;
 /** Symbol and decimals for each token an action's card names, simulated changes included. */
 export const TokenLabels = z.record(
   z.string(),
-  z.object({ symbol: z.string(), decimals: z.number().int().min(0).max(36) }),
+  z.object({ symbol: z.string(), decimals: z.number().int().min(0).max(MAX_DECIMALS) }),
 );
 export type TokenLabels = z.output<typeof TokenLabels>;
 

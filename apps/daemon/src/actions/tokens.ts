@@ -2,6 +2,7 @@ import {
   type Address,
   AppError,
   type ChainProfile,
+  MAX_DECIMALS,
   NATIVE_TOKEN,
   type TokenInfo,
 } from "@epu-chain/shared";
@@ -44,8 +45,15 @@ export async function resolveToken(
         client.readContract({ address, abi: ERC20, functionName: "symbol" }),
         client.readContract({ address, abi: ERC20, functionName: "decimals" }),
       ]);
+      if (decimals > MAX_DECIMALS) {
+        throw new AppError(
+          "BadRequest",
+          `${address} reports ${decimals} decimals; the App handles tokens with at most ${MAX_DECIMALS}`,
+        );
+      }
       return { address, symbol, decimals, name: symbol };
-    } catch {
+    } catch (e) {
+      if (e instanceof AppError) throw e;
       throw new AppError(
         "BadRequest",
         `${address} does not look like an ERC-20 token on ${profile.name}`,
