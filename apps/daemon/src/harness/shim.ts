@@ -6,11 +6,20 @@ export const SHIM_ENTRY = join(import.meta.dir, "../../../shim/src/main.ts");
 
 /**
  * Build the MCP shim once into the runtime folder and return how a Harness starts it: this Bun
- * binary running the bundled file.
+ * binary running the bundled file. With `prebuilt` (the Desktop App's bundle), that file is used
+ * as it is.
  */
 export function shimCommand(
   runtimeDir: string,
+  prebuilt: string | null = null,
 ): () => Promise<{ command: string; args: string[] }> {
+  if (prebuilt) {
+    return async () => {
+      if (!(await Bun.file(prebuilt).exists()))
+        throw new Error(`the prebuilt MCP shim is missing: ${prebuilt}`);
+      return { command: process.execPath, args: [prebuilt] };
+    };
+  }
   let built: Promise<string> | null = null;
   return async () => {
     built ??= (async () => {
