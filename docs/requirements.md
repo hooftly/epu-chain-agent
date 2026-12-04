@@ -221,7 +221,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 5. Prepare Tools SHALL NOT sign or broadcast.
 6. A Pending Action SHALL settle entirely onchain in the transactions it contains. Prepare Tools SHALL NOT create off-chain orders, such as signed intents that a third party fills later.
 7. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE prepare-swap Tool SHALL build the swap itself from the onchain quote (10.4). It SHALL use only the Universal Router commands and approvals the decoder already accepts, and the swap SHALL pass the same simulation and Policy checks as one from the Trading API.
-8. IF an onchain quote returns more than 5% less value than it takes, valued at the 30-minute TWAP, THEN THE Daemon SHALL refuse to quote or prepare it, because the pool may be thin or pushed off price.
+8. IF an onchain quote returns more than 5% less value than it takes, valued at the 30-minute TWAP, or either side cannot be valued at the TWAP, THEN THE Daemon SHALL refuse to quote or prepare it, because the pool may be thin or pushed off price.
 9. Every quote and Pending Action SHALL say whether its route came from the Trading API or from the Daemon's own onchain quote.
 
 ### Requirement 12: Approval and signing
