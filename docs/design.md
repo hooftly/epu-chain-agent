@@ -625,22 +625,24 @@ export interface HarnessRun {
 ### Model relay (`apps/daemon/src/relay`)
 
 ```ts
-export interface RelayRoute { token: string; sessionId: string; upstream: Upstream }
+// A Relay Token is a `relay` token bound to a session; the session holds one upstream.
 export type Upstream =
-  | { kind: "anthropic"; base: "https://api.anthropic.com"; keyName: "anthropic.apiKey" }
+  | { kind: "anthropic"; base: string /* https://api.anthropic.com/v1 */; keyName: "anthropic.apiKey" }
   | { kind: "openai-compatible"; base: string; keyName?: `openai.${string}.apiKey` };
 ```
 
-**Per request** (Req 8):
-1. Hash the bearer token, from `Authorization` or `x-api-key`, and look up its route. If none matches, return 401.
-2. Allow only the routes listed in the HTTP surface table.
-3. Copy the request to `upstream.base + path` with these header changes:
-   - remove `Authorization`, `x-api-key` and `Host`;
-   - for Anthropic, set `x-api-key` and keep `anthropic-version` and `anthropic-beta`;
-   - for an OpenAI-compatible source with a key, set `Authorization: Bearer <key>`.
-4. Stream the response body back unchanged.
+`base` is the URL a client of that API uses as its base, ending in `/v1`. The relay appends the allowed path that follows `/relay/<family>/v1`.
 
-Logs record only the session ID, route, status and duration. A subscription session never gets a relay route.
+**Per request** (Req 8):
+1. Hash the bearer token, from `Authorization` or `x-api-key`, and look up its session and upstream. If none matches, or the session has ended, return 401. A token for the other provider family gets 403.
+2. Allow only the routes listed in the HTTP surface table.
+3. Copy the request to `upstream.base + path + query` with these header changes:
+   - remove `Authorization`, `x-api-key`, `Host`, cookies, `Origin`, `Referer`, hop-by-hop headers, `Accept-Encoding` and `x-epu-*`;
+   - for Anthropic, set `x-api-key` from the vault and keep `anthropic-version` and `anthropic-beta`;
+   - for an OpenAI-compatible source with a key, set `Authorization: Bearer <key>`.
+4. Stream the response body back unchanged, without `Set-Cookie` or encoding headers. A redirect from the provider becomes a 502 and is never followed, so traffic reaches only that upstream.
+
+Logs record only the method, path, session ID, status and duration. A subscription session never gets a relay route. The Daemon keeps idle connections open for 255 seconds so a paused model stream is not cut off.
 
 ### MCP shim (`apps/shim`)
 
