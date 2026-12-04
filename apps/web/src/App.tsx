@@ -2,6 +2,7 @@ import { MessageSquarePlus } from "lucide-react";
 import { ActivityView } from "./components/ActivityView.tsx";
 import { Chat } from "./components/Chat.tsx";
 import { Setup, SignIn } from "./components/Gate.tsx";
+import { PortfolioView } from "./components/PortfolioView.tsx";
 import { Settings } from "./components/Settings.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Empty } from "./components/ui.tsx";
@@ -17,6 +18,8 @@ function Main() {
         <Settings />
       ) : view.kind === "activity" ? (
         <ActivityView />
+      ) : view.kind === "portfolio" ? (
+        <PortfolioView back={view.back} />
       ) : view.id ? (
         <Chat key={view.id} id={view.id} />
       ) : (

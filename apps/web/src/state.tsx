@@ -10,10 +10,15 @@ import {
 import { api, type ChainView, type ServerEvent, type StatusResponse } from "./api.ts";
 
 export type Status = StatusResponse & { needsSetup?: boolean };
-export type View =
-  | { kind: "chat"; id: string | null }
-  | { kind: "activity" }
-  | { kind: "settings" };
+/** A view the Portfolio page can return to. */
+export type Nav = { kind: "chat"; id: string | null } | { kind: "activity" } | { kind: "settings" };
+export type View = Nav | { kind: "portfolio"; back: Nav | null };
+
+/** The Portfolio page, returning to `from` (or to where `from` itself returns). */
+export const portfolioFrom = (from: View): View => ({
+  kind: "portfolio",
+  back: from.kind === "portfolio" ? from.back : from,
+});
 
 interface AppState {
   status: Status | null;
