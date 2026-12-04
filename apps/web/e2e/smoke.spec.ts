@@ -75,3 +75,33 @@ test("sign in, chat, see a quote and a chart, approve a swap on the fork, see it
   await page.getByRole("tab", { name: "Policy" }).click();
   await shot("8-settings-policy");
 });
+
+test("the chain list follows RPC URLs saved or deleted in Secrets", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: /Settings/ })
+    .click();
+  const ethereum = page.getByRole("listitem").filter({ hasText: "mainnet · RPC" });
+  await expect(ethereum).toContainText("RPC set");
+
+  await page.getByRole("tab", { name: "Secrets" }).click();
+  await page.getByRole("button", { name: "Delete RPC URL · mainnet", exact: true }).click();
+  await page.getByRole("tab", { name: "Chains" }).click();
+  await expect(ethereum).toContainText("RPC not set");
+  await expect(ethereum.getByRole("button", { name: "Use" })).toBeDisabled();
+
+  await page.getByRole("tab", { name: "Secrets" }).click();
+  await page.getByLabel("RPC URL · mainnet", { exact: true }).fill("http://127.0.0.1:9/");
+  await page
+    .getByRole("listitem")
+    .filter({ has: page.getByLabel("RPC URL · mainnet", { exact: true }) })
+    .getByRole("button", { name: "Save" })
+    .click();
+  await page.getByRole("tab", { name: "Chains" }).click();
+  await expect(ethereum).toContainText("RPC set");
+  await expect(ethereum.getByRole("button", { name: "Use" })).toBeEnabled();
+});
