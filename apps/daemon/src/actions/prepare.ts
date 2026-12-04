@@ -87,17 +87,33 @@ export async function policyCheck(
 }
 
 /**
- * How far short of the input's value an output falls, both valued at the TWAP: 0.03 is 3% less.
- * Null when either value is unknown.
+ * The TWAP check on a direct quote, both sides valued in USD at the 30-minute TWAP (Req 11.8):
+ * - "unvalued" when either side has no usable value. The Policy values only the input, so a
+ *   missing output value would otherwise leave the output unchecked;
+ * - "offPrice" when the output is worth more than 5% less than the input;
+ * - null when the quote passes.
  */
-export function twapShortfall(valueIn: number | null, valueOut: number | null): number | null {
-  if (valueIn === null || valueOut === null || !(valueIn > 0)) return null;
-  return 1 - valueOut / valueIn;
+export function twapCheck(
+  valueIn: number | null,
+  valueOut: number | null,
+): { refuse: "unvalued" } | { refuse: "offPrice"; shortfallPct: number } | null {
+  if (valueIn === null || valueOut === null) return { refuse: "unvalued" };
+  if (!Number.isFinite(valueIn) || !Number.isFinite(valueOut) || !(valueIn > 0)) {
+    return { refuse: "unvalued" };
+  }
+  // Compared as a product, so exactly 5% short passes despite float rounding.
+  if (valueOut < valueIn * (1 - MAX_TWAP_SHORTFALL)) {
+    return {
+      refuse: "offPrice",
+      shortfallPct: Number(((1 - valueOut / valueIn) * 100).toFixed(1)),
+    };
+  }
+  return null;
 }
 
 /**
- * Refuse a direct quote that returns much less value than it takes at the 30-minute TWAP: a thin
- * or manipulated pool. Without a TWAP the Policy's valuationUnavailable decides instead.
+ * Refuse a direct quote that returns much less value than it takes at the 30-minute TWAP (a thin
+ * or manipulated pool), or that cannot be valued on both sides.
  */
 async function refuseOffPrice(
   client: PublicClient,
@@ -110,13 +126,24 @@ async function refuseOffPrice(
     twapValueUsd(client, profile, tokenIn, q.amountIn),
     twapValueUsd(client, profile, tokenOut, q.amountOut),
   ]);
-  const shortfall = twapShortfall(valueIn, valueOut);
-  if (shortfall !== null && shortfall > MAX_TWAP_SHORTFALL) {
-    const pct = (shortfall * 100).toFixed(1);
+  const verdict = twapCheck(valueIn, valueOut);
+  if (verdict?.refuse === "unvalued") {
+    const missing = [
+      valueIn === null ? tokenIn.symbol : null,
+      valueOut === null ? tokenOut.symbol : null,
+    ]
+      .filter((s) => s !== null)
+      .join(" and ");
     throw new AppError(
       "UnavailableOnChain",
-      `the best Uniswap v3 route returns ${pct}% less value than it takes at the 30-minute average price, more than the ${MAX_TWAP_SHORTFALL * 100}% allowed without the Trading API. The pools may be thin or pushed off price; try a smaller amount, or set a Trading API key for wider routing.`,
-      { shortfallPct: Number(pct) },
+      `${missing || "this pair"} has no 30-minute average price the app could read, so this quote cannot be checked against it. Without a Trading API key, both sides of a swap need one. Try again, or set a Trading API key.`,
+    );
+  }
+  if (verdict?.refuse === "offPrice") {
+    throw new AppError(
+      "UnavailableOnChain",
+      `the best Uniswap v3 route returns ${verdict.shortfallPct}% less value than it takes at the 30-minute average price, more than the ${MAX_TWAP_SHORTFALL * 100}% allowed without the Trading API. The pools may be thin or pushed off price; try a smaller amount, or set a Trading API key for wider routing.`,
+      { shortfallPct: verdict.shortfallPct },
     );
   }
 }
