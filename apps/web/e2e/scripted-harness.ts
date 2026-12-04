@@ -13,6 +13,13 @@ function plan(text: string): { tool: string; args: Record<string, unknown>; repl
       args: { tokenIn: "ETH", tokenOut: "USDC", amount: "0.02" },
       reply: "Here is the quote. Nothing has been prepared.",
     };
+  const send = /send ([\d.]+) (\w+) to (0x[0-9a-f]{40})/i.exec(text);
+  if (send)
+    return {
+      tool: "prepare_send",
+      args: { amount: send[1], token: send[2], to: send[3] },
+      reply: "I prepared the send. Approve or reject it in the app.",
+    };
   if (t.includes("swap"))
     return {
       tool: "prepare_swap",
