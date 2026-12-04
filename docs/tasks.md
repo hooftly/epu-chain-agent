@@ -8,7 +8,8 @@ The build goes bottom-up:
 2. the Daemon: store, owner API, Pending Actions, tools, MCP and relay;
 3. the Harness adapters;
 4. the UI and CLI;
-5. demo, security checks and submission material.
+5. demo, security checks and submission material;
+6. the Desktop App (added 2026-12-04).
 
 Each task is one focused session and lands as small commits with its tests. Every group ends in a working, tested state, so scope can be cut at any group boundary.
 
@@ -431,12 +432,42 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
       - The user records it at 720p or better with their own voice.
     - _Requirements: 20.6_
 
-- [ ] 21. Stretch *(only after every Must is done)*
-  - [ ] 21.1 Remote unlock
+- [ ] 21. Desktop app *(Should)*
+  - [ ] 21.1 Let the Daemon run from bundled assets
+    - Details:
+      - `EPU_CHAIN_ASSETS_DIR` points the Daemon at its web UI, Chain Profiles, prebuilt shim and instructions.
+      - `scripts/desktop-bundle.ts` builds that folder.
+      - A test runs the bundled Daemon and checks that it serves the UI and the shipped chains.
+    - _Requirements: 21.1, 21.9_
+  - [ ] 21.2 Tauri shell and Daemon lifecycle in `apps/desktop`
+    - Details:
+      - Single instance, loading page, login-shell `PATH`, the Bun version check.
+      - The port owner check through `/proc/net/tcp`.
+      - Start or attach, stop on quit, and error pages with the log path.
+      - Rust unit tests for the parsing and decisions.
+    - _Requirements: 21.2–21.4, 21.6–21.8_
+  - [ ] 21.3 Confine the window
+    - Details: no commands or capabilities; the navigation allowlist; other web links open in the system browser.
+    - _Requirements: 21.1, 21.5_
+  - [ ] 21.4 Linux packages, CI and docs
+    - Details:
+      - `bun run desktop:build` produces a `.deb` and an AppImage.
+      - CI builds and tests the shell.
+      - The README, testing page and attribution cover the Desktop App.
+    - _Requirements: 21.9_
+  - [ ] 21.5 Checkpoint
+    - Details:
+      - Build both packages.
+      - Run the AppImage under Xvfb: it starts the Daemon and shows the UI, and quitting stops the Daemon.
+      - With a Daemon already running, it attaches and leaves that Daemon running.
+      - Ask the user to try it on their desktop.
+
+- [ ] 22. Stretch *(only after every Must is done)*
+  - [ ] 22.1 Remote unlock
     - Details: pair a phone through a one-time code. It gets an Owner Channel over HTTPS through a tunnel, protected by app-level authentication, with revocation.
     - _Requirements: 18.1–18.3_
-  - [ ] 21.2 Second chain
+  - [ ] 22.2 Second chain
     - Details: add a Base profile (Trading API-supported), verified onchain, to show that adding a chain is configuration only.
     - _Requirements: 2.2_
 
-- [ ] 22. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test and the Harness lockdown test. Confirm the README line links match the final code, and ask the user before submitting.
+- [ ] 23. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.

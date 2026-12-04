@@ -188,13 +188,14 @@ apps/
   web/               Vite + React UI
   cli/               `epu-chain` command
   shim/              MCP stdio ↔ HTTP bridge given to Harnesses
+  desktop/           Tauri 2 shell: a window around the UI that starts and stops the Daemon
 packages/
   shared/            zod schemas and types shared by daemon, web, cli
   chain/             viem clients, chain profiles, keystore, vault crypto
   uniswap/           Trading API client, onchain reads, calldata decoders
   policy/            pure Policy evaluation and tighten/loosen ordering
 chains/              chain profile JSON (mainnet, mainnet-fork)
-scripts/             demo fork setup (`demo-fork.ts`)
+scripts/             demo fork setup (`demo-fork.ts`), desktop asset bundle (`desktop-bundle.ts`)
 docs/                requirements.md, design.md, tasks.md, AI attribution
 ```
 
@@ -709,6 +710,49 @@ epu-chain login codex            # run `codex login` with the App's CODEX_HOME, 
 
 The CLI refuses to prompt unless stdin is a TTY. It has no `--password` flag and reads no password from the environment (Req 5.1–5.2, 17).
 
+### Desktop app (`apps/desktop`)
+
+The Desktop App is a Tauri 2 shell written in Rust (Req 21). It adds no features of its own: it runs the Daemon and shows the Daemon's UI in a native window. It is built for Linux only.
+
+**Bundled assets.** The Daemon normally finds its files next to its source. These are the web UI build, the Chain Profiles, the MCP shim and the agent instructions. `scripts/desktop-bundle.ts` builds a self-contained copy into `apps/desktop/src-tauri/resources/app/` (not committed):
+
+- `daemon.js`: `apps/daemon/src/main.ts` bundled for Bun;
+- `shim.js`: the MCP shim, prebuilt, so the Daemon does not bundle it at start;
+- `web/`: the Vite build of the UI;
+- `chains/`: the shipped Chain Profiles;
+- `instructions.md`: the agent instructions.
+
+When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from there instead of the source tree. Nothing else changes. The data folder, keystore folder and port are the same as for `epu-chain daemon`, so the CLI and the Desktop App share one wallet.
+
+**Startup.**
+1. **One instance.** A second launch focuses the existing window (`tauri-plugin-single-instance`).
+2. **Loading page.** The window first shows a bundled static page while the steps below run.
+3. **`PATH`.** Programs started from a desktop menu do not get the `PATH` a terminal sets up, where Bun, Foundry, `claude`, `codex` and `omp` usually live. The shell runs the user's `$SHELL` as a login, interactive shell with a 5-second timeout and reads its `PATH` between two marker strings. If that fails, it uses its own `PATH` plus `~/.bun/bin`, `~/.local/bin` and `~/.foundry/bin`.
+4. **Bun.** Find `bun` on that `PATH` and require version 1.4.4 or later.
+5. **Port.** Read `/proc/net/tcp` for a listener on `127.0.0.1:<port>` (`EPU_CHAIN_PORT`, default 4870).
+   - A listener owned by another OS user is refused. Another local user could otherwise stand up a look-alike page and collect the wallet password.
+   - A listener owned by this user must answer `GET /api/status` with the Daemon's status shape. The shell then uses it and leaves it running on quit.
+   - With no listener, the shell starts the Daemon.
+6. **Start.** Run `bun <assets>/daemon.js` with the login `PATH` and `EPU_CHAIN_ASSETS_DIR`, and the rest of the environment inherited.
+   - Output goes to `$XDG_STATE_HOME/epu-chain-agent/desktop-daemon.log`, replaced at each start. The Daemon's log carries no Secrets (Property 1).
+   - The child gets `PR_SET_PDEATHSIG(SIGTERM)`, so it stops even if the shell is killed.
+   - The shell polls `/api/status` every 200 ms for up to 30 seconds. If the Daemon exits or times out, the loading page shows the reason, the log path and the log's last lines.
+7. **Open.** Navigate the window to `http://127.0.0.1:<port>/`. The page's origin is the Daemon's own, so the Host and Origin checks are unchanged.
+
+**Quit.** Closing the window quits the app. If the shell started the Daemon, it sends `SIGTERM`, which stops conversations, seals the wallet and closes the store. It waits up to 5 seconds, then sends `SIGKILL`. A Daemon the shell did not start is left running.
+
+**Window confinement** (Req 21.5).
+- No Tauri commands are defined and no capability is granted, so neither the loading page nor the UI can call into the shell.
+- Navigation is allowed only to the loading page and to `http://127.0.0.1:<port>`.
+- Other `http` and `https` links, including block explorer links and `target="_blank"`, open in the system browser through `tauri-plugin-opener`. Every other scheme is dropped.
+
+**Packaging.** `bun run desktop:build` runs the asset bundle and then `tauri build` for a `.deb` and an AppImage. The packages carry the shell and the assets. They do not carry Bun, Foundry or any Harness.
+
+**Limits.**
+- The port check runs at startup. If the Daemon dies later and another user binds the port, the window would load that user's page. Restart the Desktop App after a Daemon crash.
+- The CLI still trusts whatever answers on the loopback port.
+- WebKitGTK renders the UI, not Chrome. The Playwright smoke test runs in Chrome.
+
 ### Demo fork (`scripts/demo-fork.ts`)
 
 `bun run demo-fork` sets up the running App for a demo on a local fork of Ethereum mainnet (Req 19.1). It runs in its own terminal and keeps the fork alive until Ctrl-C:
@@ -770,7 +814,8 @@ CREATE INDEX activity_at ON activity(at);
 | `$XDG_DATA_HOME/epu-chain-agent/vault.json` | 0600 | `VaultFile` |
 | `$XDG_DATA_HOME/epu-chain-agent/app.db` | 0600 | SQLite, no Secrets |
 | `$XDG_RUNTIME_DIR/epu-chain-agent/sessions/<id>/` | 0700 | `mcp.json`, OMP's config overlay, `AGENTS.md`; created at each launch and removed when the session ends |
-| `$XDG_RUNTIME_DIR/epu-chain-agent/shim/shim.js` | 0700 dir | the MCP shim, bundled at Daemon start |
+| `$XDG_RUNTIME_DIR/epu-chain-agent/shim/shim.js` | 0700 dir | the MCP shim, bundled at Daemon start (the Desktop App uses its prebuilt copy instead) |
+| `$XDG_STATE_HOME/epu-chain-agent/desktop-daemon.log` | 0600 | output of the Daemon the Desktop App started, replaced at each start |
 | `$XDG_DATA_HOME/epu-chain-agent/codex-home/` | 0700 | Codex's own state and the user's Codex sign-in (written by `codex login`, never read by the App) |
 | `$XDG_DATA_HOME/epu-chain-agent/codex-user-home/` | 0700 | `HOME` for Codex, so it never reads or writes the user's real home |
 | `$XDG_DATA_HOME/epu-chain-agent/harness/<conversation>/` | 0700 | per conversation: `home/` (`HOME` for OMP, and for Claude Code in API-key mode), `agent/` (OMP's `models.yml` with the relay URL and Relay Token only, `mcp.json`, OMP sessions) |
