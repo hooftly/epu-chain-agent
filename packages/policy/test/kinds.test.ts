@@ -277,6 +277,20 @@ describe("revoke", () => {
   test("nothing may leave the account", () => {
     expect(violations(input(intent, [step], sim({ [USDC]: -1n })))).toEqual(["unexpectedOutflow"]);
   });
+
+  test("a token the owner has not allowed waits for the owner", () => {
+    fc.assert(
+      fc.property(strangerArb, (token) => {
+        const other: Intent = { ...intent, token };
+        const s = { to: token, decoded: { ...step.decoded, token } } as PolicyStep;
+        const i = input(other, [s], sim({}));
+        expect(violations(i)).toEqual(["tokenNotAllowed"]);
+        expect(ownerMayApprove(evaluate(i))).toBe(true);
+        expect(autopilotMayApprove(policy, evaluate(i))).toBe(false);
+      }),
+      { numRuns: 50 },
+    );
+  });
 });
 
 describe("wrap and unwrap", () => {
