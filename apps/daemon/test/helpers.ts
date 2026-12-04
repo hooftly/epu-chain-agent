@@ -6,6 +6,7 @@ import { actionRoutes } from "../src/actions/routes.ts";
 import { App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import type { Route } from "../src/http.ts";
+import { mcpRoutes } from "../src/mcp/server.ts";
 import { ownerRoutes, pendingRoutes } from "../src/owner/routes.ts";
 import { createHandler } from "../src/server.ts";
 
@@ -21,16 +22,24 @@ export interface Harness {
     path: string,
     opts?: { token?: string; body?: unknown; headers?: Record<string, string> },
   ) => Promise<Response>;
+  /** A fetch that reaches the in-process handler, for SDK clients. */
+  fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+  /** Base URL; reachable over the network only when started with `serve`. */
+  url: string;
   cleanup: () => Promise<void>;
 }
 
-/** A daemon with temp storage and cheap scrypt, called in-process. */
-export async function startDaemon(): Promise<Harness> {
+/**
+ * A daemon with temp storage and cheap scrypt, called in-process. With `serve`, it also listens
+ * on a random loopback port for clients in other processes.
+ */
+export async function startDaemon(opts: { serve?: boolean } = {}): Promise<Harness> {
+  const port = opts.serve ? 20_000 + Math.floor(Math.random() * 20_000) : PORT;
   const dir = await mkdtemp(join(tmpdir(), "epu-chain-daemon-"));
   const config: Config = {
     host: "127.0.0.1",
-    port: PORT,
-    uiOrigins: [`http://127.0.0.1:${PORT}`],
+    port,
+    uiOrigins: [`http://127.0.0.1:${port}`],
     dataDir: join(dir, "data"),
     runtimeDir: join(dir, "run"),
     keystoreDir: join(dir, "keystores"),
@@ -38,34 +47,46 @@ export async function startDaemon(): Promise<Harness> {
     scryptN: 1 << 10,
   };
   const app = await App.create(config);
-  const routes = [...ownerRoutes(app), ...actionRoutes(app), ...pendingRoutes()];
+  const routes = [...ownerRoutes(app), ...actionRoutes(app), ...mcpRoutes(app), ...pendingRoutes()];
   const logs: Record<string, unknown>[] = [];
   const handler = createHandler({
-    port: PORT,
+    port,
     uiOrigins: config.uiOrigins,
     routes,
     tokens: app.tokens,
     secrets: () => app.wallet.secretValues(),
     log: (l) => logs.push(l),
   });
+  const server = opts.serve
+    ? Bun.serve({ hostname: "127.0.0.1", port, fetch: handler })
+    : undefined;
   return {
     app,
     routes,
     logs,
-    call: (method, path, opts = {}) =>
+    url: `http://127.0.0.1:${port}`,
+    fetch: (input, init) => {
+      const req =
+        input instanceof Request ? new Request(input, init) : new Request(String(input), init);
+      // A real HTTP client always sends Host; an in-process Request has none.
+      if (!req.headers.has("host")) req.headers.set("host", new URL(req.url).host);
+      return handler(req);
+    },
+    call: (method, path, o = {}) =>
       handler(
-        new Request(`http://127.0.0.1:${PORT}${path}`, {
+        new Request(`http://127.0.0.1:${port}${path}`, {
           method,
           headers: {
-            host: `127.0.0.1:${PORT}`,
+            host: `127.0.0.1:${port}`,
             "content-type": "application/json",
-            ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
-            ...opts.headers,
+            ...(o.token ? { authorization: `Bearer ${o.token}` } : {}),
+            ...o.headers,
           },
-          body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+          body: o.body === undefined ? undefined : JSON.stringify(o.body),
         }),
       ),
     cleanup: async () => {
+      server?.stop(true);
       app.wallet.seal();
       app.store.close();
       await rm(dir, { recursive: true, force: true });
