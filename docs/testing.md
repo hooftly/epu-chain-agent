@@ -43,7 +43,7 @@ cd apps/desktop/src-tauri && cargo test
 | Policy evaluation and ordering | `packages/policy/test/evaluate.test.ts`, `order.test.ts`, `usd.test.ts` | unit and property tests: agent-reachable changes only tighten; USD conversion and rounding |
 | Calldata decoder | `packages/uniswap/test/decode.test.ts` | fixtures from real Trading API responses; unknown calls, non-canonical encodings and wrong chains are refused |
 | Trading API client | `packages/uniswap/test/trading-api.test.ts`, `trading-api.live.test.ts` | recorded fixtures, retries, router-version pinning; live quotes when a key is set |
-| Direct route | `packages/uniswap/test/direct.test.ts`, `apps/daemon/test/twap-shortfall.test.ts` | path encoding, candidate paths, best-quote choice, slippage rounding; the six swap shapes decoded through the app's decoder; which approvals are needed; the v3 input layout against a recorded Trading API swap; an RPC failure told apart from an unfillable route; the TWAP shortfall limit |
+| Direct route | `packages/uniswap/test/direct.test.ts`, `apps/daemon/test/twap-shortfall.test.ts` | path encoding, candidate paths, best-quote choice, slippage rounding; `quoteDirect` against a scripted chain (exact in and out, partly filled routes dropped, every path reverting, three kinds of RPC failure); the six swap shapes decoded through the app's decoder, with leftover WETH returned; which approvals are needed, and that the allowance reads ask about the right account, token and spender; the v3 input layout against a recorded Trading API swap; the TWAP check, including a side that cannot be valued |
 | Onchain reads | `packages/uniswap/test/onchain.test.ts`, `onchain.fork.test.ts` | price maths; pool discovery, TWAP, USD price and history on a fork |
 | Keystore, vault, chain profiles | `packages/chain/test/*.test.ts` | Foundry keystore format (cross-checked with `cast`), vault encryption, profile validation |
 | Schemas | `packages/shared/test/schemas.test.ts` | shared request and response schemas |
@@ -75,8 +75,8 @@ With the desktop app added, on 2026-12-04 and with none set: 255 pass, 38 skippe
 
 With swaps without a Trading API key added, on 2026-12-04:
 
-- with none set: 281 pass, 49 skipped, 0 fail;
-- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 316 pass, 3 skipped (the local-model tests, `EPU_INKLING_URL` not set), 0 fail;
+- with none set: 287 pass, 49 skipped, 0 fail;
+- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 322 pass, 3 skipped (the local-model tests, `EPU_INKLING_URL` not set), 0 fail;
 - the browser tests pass on a fork (2 of 2).
 
 CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.
