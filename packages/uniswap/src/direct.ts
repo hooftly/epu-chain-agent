@@ -282,11 +282,13 @@ export async function quoteDirect(
   const quotes: PathQuote[] = [];
   answers.forEach((r, k) => {
     if (!r.success) return;
-    const [amount, sqrtPricesAfter, , gasEstimate] = decodeFunctionResult({
-      abi: QUOTER_ABI,
-      functionName,
-      data: r.returnData,
-    });
+    let decoded: readonly [bigint, readonly bigint[], readonly number[], bigint];
+    try {
+      decoded = decodeFunctionResult({ abi: QUOTER_ABI, functionName, data: r.returnData });
+    } catch {
+      return; // not a quoter answer (no code at the address, say): this path has no quote
+    }
+    const [amount, sqrtPricesAfter, , gasEstimate] = decoded;
     // QuoterV2 does not revert when exact input fills only partly; it quotes the part that fills.
     // A minimum set from that part would let the swap leave the rest of the input unswapped.
     // (Exact output reverts in the quoter when the full amount cannot be bought.)

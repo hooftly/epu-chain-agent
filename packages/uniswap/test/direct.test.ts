@@ -149,7 +149,7 @@ describe("choosing a quote", () => {
 });
 
 /** One scripted QuoterV2 answer for a path, or a revert. */
-type Answer = { amount: bigint; sqrtAfter?: bigint[] } | "revert";
+type Answer = { amount: bigint; sqrtAfter?: bigint[] } | "revert" | "empty";
 
 /**
  * A chain with three pools (UNI/USDC 0.3%, UNI/WETH 0.3%, WETH/USDC 0.05%) and a QuoterV2 whose
@@ -189,6 +189,7 @@ function scriptedChain(answer: (path: Hex, exactIn: boolean) => Answer, failWith
         seen.push({ path, amount, exactIn });
         const a = answer(path, exactIn);
         if (a === "revert") return { success: false, returnData: "0x" as Hex };
+        if (a === "empty") return { success: true, returnData: "0x" as Hex };
         return {
           success: true,
           returnData: encodeFunctionResult({
@@ -288,6 +289,17 @@ describe("quoting onchain", () => {
     expect(partlyFilled([2n ** 96n, MIN_SQRT_PRICE_LIMIT])).toBe(true);
     expect(partlyFilled([MAX_SQRT_PRICE_LIMIT])).toBe(true);
     expect(partlyFilled([MAX_SQRT_PRICE_LIMIT + 1n, MIN_SQRT_PRICE_LIMIT - 1n])).toBe(false);
+  });
+
+  test("an answer that is not a quote counts as no quote for that path", async () => {
+    const { client } = scriptedChain((path) =>
+      path.length === ONE_HOP_HEX ? "empty" : { amount: 95n },
+    );
+    const q = await quoteDirect(client, mainnet, quoteInput(UNI, USDC, true, 100n));
+    expect(q.amountOut).toBe(95n);
+    const { client: none } = scriptedChain(() => "empty");
+    const e = await quoteDirect(none, mainnet, quoteInput(UNI, USDC, true, 100n)).catch((x) => x);
+    expect(e.message).toBe(NO_ROUTE);
   });
 
   test("every path reverting means no route can fill the amount", async () => {
