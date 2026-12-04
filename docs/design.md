@@ -650,7 +650,10 @@ export type Upstream =
    - remove `Authorization`, `x-api-key`, `Host`, cookies, `Origin`, `Referer`, hop-by-hop headers, `Accept-Encoding` and `x-epu-*`;
    - for Anthropic, set `x-api-key` from the vault and keep `anthropic-version` and `anthropic-beta`;
    - for an OpenAI-compatible source with a key, set `Authorization: Bearer <key>`.
-4. Stream the response body back unchanged, without `Set-Cookie` or encoding headers. A redirect from the provider becomes a 502 and is never followed, so traffic reaches only that upstream.
+4. Stream a successful response body back unchanged, without `Set-Cookie` or encoding headers.
+   - An error response is read whole (up to 256 KiB) and every vault value in it is redacted before it is returned. Providers often quote the key they were sent in an error, and the Harness would pass that text to the model.
+   - A response header that carries a Secret is dropped.
+   - A redirect from the provider becomes a 502 and is never followed, so traffic reaches only that upstream.
 
 Logs record only the method, path, session ID, status and duration. A subscription session never gets a relay route. The Daemon keeps idle connections open for 255 seconds so a paused model stream is not cut off.
 
@@ -840,12 +843,12 @@ The test runner is `bun test`. Property tests use `fast-check`.
 | Onchain reads | `packages/uniswap/test/onchain.fork.test.ts` | Anvil fork, gated on the RPC | 10.1, 10.6, P14 |
 | Keystore and vault | `packages/chain/test/keystore.test.ts` | unit + `cast` cross-check | P11, 3.1 |
 | Token confinement | `apps/daemon/test/auth.test.ts` | route matrix | P2, P3 |
-| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, run tools, a relay, launches and errors, then scan every output | P1 |
+| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, the password and the private key. Then run owner routes, every tool, approve error paths, both relays against upstreams that echo the key, and a launch of every Harness for every source kind (a fake binary in `test/fixtures` that records its arguments, environment and visible files and calls the relay). Scan every response, record, log line, launch and file on disk. With a mainnet RPC and Trading API key, a real fork swap runs through a canary-keyed RPC URL and Trading API key and is scanned too | P1 |
 | Relay | `apps/daemon/test/relay.test.ts` | stub upstream | P12 |
 | Sign gate | `apps/daemon/test/execute.test.ts` | state matrix | P4, P9, P10 |
 | End-to-end swap | `apps/daemon/test/swap.fork.test.ts` | Anvil fork + Trading API key: ETH→USDC and USDC→ETH (approval steps) | 11, 12 |
 | Harness adapters | `apps/daemon/test/harness/*.test.ts` | fake binaries replay recorded JSONL | 6, 7 |
-| Harness lockdown | `apps/daemon/test/harness-lockdown.test.ts` | runs each installed Harness with the real launch settings against a capture stub; asserts the tool list is exactly the `epu` tools plus the known extras, and that no canary text from the user's real instruction files appears; skipped when a Harness is missing | 7.4–7.6, 14.5, P1 |
+| Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts` (Claude Code), `harness/conversations.e2e.test.ts` (OMP), `harness/codex.test.ts` (Codex, plus the runtime check) | runs each installed Harness with the real launch settings against a capture stub; asserts the tool list is exactly the `epu` tools plus the known extras, and that no canary text from the user's real instruction files appears; skipped when a Harness is missing | 7.4–7.6, 14.5, P1 |
 | UI | `apps/web/e2e/smoke.spec.ts` | Playwright: sign in, chat with a fake harness, approve | 9, P13 |
 
 Live checks for each Harness are a manual checklist in `docs/testing.md`, and are not counted as automated proof.
