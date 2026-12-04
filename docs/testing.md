@@ -59,7 +59,7 @@ cd apps/desktop/src-tauri && cargo test
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts`, `conversations.e2e.test.ts`, `codex.test.ts` | each installed CLI with its real launch settings against a capture stub: the exact tool list, and none of the user's own instruction files. For Codex, the runtime check that subagents inherit the restrictions |
 | CLI | `apps/cli/test/cli.test.ts` | argument parsing, loopback-only daemon URL, password only from a terminal |
 | Demo script | `scripts/test/demo-fork.test.ts` | options, the RPC relay never echoes the upstream URL, a fresh app and an existing one on a real fork |
-| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting, including who quoted a swap; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork; the chain list follows RPC URLs saved or deleted in Secrets |
+| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting, including who quoted a swap, token amounts and portfolio shares; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork; the chain list follows RPC URLs saved or deleted in Secrets; with ten holdings on the fork, the wallet panel lists six and a **View all 10 assets** button, which opens the Portfolio page with every row and the tracked-assets note |
 | Desktop assets | `apps/daemon/test/assets.test.ts`, `scripts/test/desktop-bundle.test.ts` | the daemon run from a bundled assets folder, in an unrelated working folder: it serves the UI, loads the shipped chains and exits cleanly on SIGTERM; the bundled shim runs |
 | Desktop shell | `apps/desktop/src-tauri/src/*.rs` (`cargo test`) | listener owners read from `/proc/net/tcp` and `tcp6`, and another user's listener refused; the status probe and the daemon's status shape; an attached daemon dropped once it no longer holds the port; the login-shell `PATH`, including a shell that never finishes; AppImage variables removed; the navigation rules |
 
@@ -78,6 +78,12 @@ With swaps without a Trading API key added, on 2026-12-04:
 - with none set: 288 pass, 49 skipped, 0 fail;
 - with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 323 pass, 3 skipped (the local-model tests, `EPU_INKLING_URL` not set), 0 fail;
 - the browser tests pass on a fork (2 of 2).
+
+With the Portfolio page added, on 2026-12-04:
+
+- with none set: 294 pass, 49 skipped, 0 fail;
+- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 329 pass, 3 skipped (the local-model tests), 0 fail;
+- the browser tests pass on a fork (3 of 3).
 
 CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.
 
