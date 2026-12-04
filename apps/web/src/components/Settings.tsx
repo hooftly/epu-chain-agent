@@ -335,6 +335,94 @@ function Keystores() {
   );
 }
 
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+/**
+ * The Address Book, edited in the policy draft. Adding an entry is a loosening change, so saving
+ * asks for the password; removing one is not.
+ */
+function AddressBook({ draft, setDraft }: { draft: Policy; setDraft: (p: Policy) => void }) {
+  const [label, setLabel] = useState("");
+  const [address, setAddress] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const recipients = draft.recipients ?? [];
+  const add = () => {
+    const a = address.trim();
+    const l = label.trim();
+    if (!l) return setError("Give the address a label.");
+    if (!ADDRESS_RE.test(a)) return setError("Enter a 0x address of 40 hex digits.");
+    if (recipients.some((r) => r.address.toLowerCase() === a.toLowerCase()))
+      return setError("That address is already saved.");
+    setError(null);
+    setDraft({ ...draft, recipients: [...recipients, { address: a as `0x${string}`, label: l }] });
+    setLabel("");
+    setAddress("");
+  };
+  return (
+    <>
+      <h4>Address book</h4>
+      <p className="muted small">
+        Autopilot sends funds only to these addresses. A send anywhere else waits for you. Saving a
+        new address asks for your password; removing one does not.
+      </p>
+      {recipients.length ? (
+        <ul className="rows small address-book">
+          {recipients.map((r) => (
+            <li key={`${r.address}-${r.label}`}>
+              <span>{r.label}</span>
+              <span className="mono muted">{r.address}</span>
+              <Button
+                variant="ghost"
+                aria-label={`Remove ${r.label}`}
+                onClick={() =>
+                  setDraft({ ...draft, recipients: recipients.filter((x) => x !== r) })
+                }
+              >
+                <Trash2 size={13} />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted small">No saved recipients.</p>
+      )}
+      <form
+        className="grid2 address-add"
+        onSubmit={(e) => {
+          e.preventDefault();
+          add();
+        }}
+      >
+        <Field label="Label">
+          {(id) => (
+            <input
+              id={id}
+              value={label}
+              maxLength={64}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Address">
+          {(id) => (
+            <input
+              id={id}
+              className="mono"
+              value={address}
+              placeholder="0x…"
+              onChange={(e) => setAddress(e.target.value)}
+            />
+          )}
+        </Field>
+        <div className="row-actions">
+          <Button type="submit">Add to draft</Button>
+          {error ? <span className="bad small">{error}</span> : null}
+        </div>
+      </form>
+    </>
+  );
+}
+
 function PolicyForm() {
   const { chains, refresh } = useApp();
   const [policy, setPolicy] = useState<Policy | null>(null);
@@ -451,6 +539,7 @@ function PolicyForm() {
           </li>
         ))}
       </ul>
+      <AddressBook draft={draft} setDraft={setDraft} />
       {needPassword ? (
         <>
           <p className="warn small">This loosens your policy. Confirm with your password.</p>

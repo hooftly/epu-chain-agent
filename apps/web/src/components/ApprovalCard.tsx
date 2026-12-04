@@ -45,12 +45,23 @@ const STATUS: Record<
 
 /** Symbol and decimals for an address this action touches. */
 function tokenInfo(a: PendingAction, chain: ChainView | undefined, address: string) {
-  const s = a.summary;
   const lc = address.toLowerCase();
-  if (lc === s.tokenIn.toLowerCase()) return { symbol: s.symbolIn, decimals: s.decimalsIn };
-  if (lc === s.tokenOut.toLowerCase()) return { symbol: s.symbolOut, decimals: s.decimalsOut };
+  const labelled = Object.entries(a.tokens ?? {}).find(([k]) => k.toLowerCase() === lc)?.[1];
+  if (labelled) return labelled;
+  if (a.kind === "swap") {
+    const s = a.summary;
+    if (lc === s.tokenIn.toLowerCase()) return { symbol: s.symbolIn, decimals: s.decimalsIn };
+    if (lc === s.tokenOut.toLowerCase()) return { symbol: s.symbolOut, decimals: s.decimalsOut };
+  }
   if (lc === ZERO) return { symbol: chain?.nativeSymbol ?? "ETH", decimals: 18 };
   return { symbol: short(address), decimals: 0 };
+}
+
+/** A recipient as the owner knows it: Address Book label, ENS name, or short address. */
+function recipientName(a: PendingAction, address: string): string {
+  if (a.kind === "send" && a.summary.recipient.toLowerCase() === address.toLowerCase())
+    return a.summary.label ?? a.summary.ensName ?? short(address);
+  return short(address);
 }
 
 function allowance(amount: unknown, decimals: number, symbol: string): string {
@@ -69,10 +80,14 @@ export function describeStep(
   switch (d.kind) {
     case "erc20Approve": {
       const t = tokenInfo(a, chain, d.token);
+      if (toBig(d.amount) === 0n)
+        return `Remove ${short(d.spender)}'s allowance to move your ${t.symbol}.`;
       return `Allow ${short(d.spender)} to move ${allowance(d.amount, t.decimals, t.symbol)} from your account.`;
     }
     case "permit2Approve": {
       const t = tokenInfo(a, chain, d.token);
+      if (toBig(d.amount) === 0n)
+        return `In Permit2, remove ${short(d.spender)}'s allowance to spend your ${t.symbol}.`;
       const until = new Date(d.expiration * 1000).toLocaleString();
       return `Through Permit2, let the Uniswap router ${short(d.spender)} spend ${allowance(d.amount, t.decimals, t.symbol)} until ${until}.`;
     }
@@ -85,6 +100,225 @@ export function describeStep(
       return `Wrap ${units(d.amount, 18)} ${native} into W${native}.`;
     case "unwrap":
       return `Unwrap ${units(d.amount, 18)} W${native} into ${native}.`;
+    case "nativeTransfer":
+      return `Send ${units(d.amount, 18)} ${native} to ${recipientName(a, d.to)} (${d.to}).`;
+    case "erc20Transfer": {
+      const t = tokenInfo(a, chain, d.token);
+      return `Send ${units(d.amount, t.decimals)} ${t.symbol} to ${recipientName(a, d.to)} (${d.to}).`;
+    }
+    case "contractCall": {
+      const value = toBig(d.value);
+      const fn = d.signature ?? `the function with selector ${d.selector}`;
+      const args = d.args?.length ? ` with ${d.args.join(", ")}` : "";
+      return `Call ${fn}${args} on ${d.to}${value > 0n ? `, sending ${units(value, 18)} ${native}` : ""}.`;
+    }
+  }
+}
+
+/** The card's headline for each kind of action. */
+function Title({ a, chain }: { a: PendingAction; chain: ChainView | undefined }) {
+  const native = chain?.nativeSymbol ?? "ETH";
+  switch (a.kind) {
+    case "swap": {
+      const s = a.summary;
+      return (
+        <>
+          <span>{s.side === "exactIn" ? "Swap" : "Buy"}</span>
+          <strong>
+            {units(s.amountIn, s.decimalsIn)} {s.symbolIn}
+          </strong>
+          <ArrowRight size={14} />
+          <strong>
+            {units(s.amountOut, s.decimalsOut)} {s.symbolOut}
+          </strong>
+        </>
+      );
+    }
+    case "wrap":
+    case "unwrap": {
+      const [from, to] = a.kind === "wrap" ? [native, `W${native}`] : [`W${native}`, native];
+      return (
+        <>
+          <span>{a.kind === "wrap" ? "Wrap" : "Unwrap"}</span>
+          <strong>
+            {units(a.summary.amount, 18)} {from}
+          </strong>
+          <ArrowRight size={14} />
+          <strong>{to}</strong>
+        </>
+      );
+    }
+    case "send": {
+      const s = a.summary;
+      return (
+        <>
+          <span>Send</span>
+          <strong>
+            {units(s.amount, s.decimals)} {s.symbol}
+          </strong>
+          <ArrowRight size={14} />
+          <strong>{s.label ?? s.ensName ?? short(s.recipient)}</strong>
+        </>
+      );
+    }
+    case "call":
+      return (
+        <>
+          <span>Call</span>
+          <strong className="mono">
+            {a.summary.signature ??
+              (a.decoded[0]?.kind === "contractCall" ? a.decoded[0].selector : "")}
+          </strong>
+          <span className="muted">on {short(a.summary.target)}</span>
+        </>
+      );
+    case "revoke":
+      return (
+        <>
+          <span>Revoke</span>
+          <strong>{a.summary.symbol}</strong>
+          <span className="muted">
+            allowance of {a.summary.spenderName ?? short(a.summary.spender)}
+          </span>
+        </>
+      );
+  }
+}
+
+/** Rows that explain what this kind of action does. */
+function Details({
+  a,
+  chain,
+  compact,
+}: {
+  a: PendingAction;
+  chain: ChainView | undefined;
+  compact?: boolean;
+}) {
+  const native = chain?.nativeSymbol ?? "ETH";
+  switch (a.kind) {
+    case "swap": {
+      const s = a.summary;
+      return (
+        <>
+          <dt>Minimum received</dt>
+          <dd>
+            {units(s.minimumOut, s.decimalsOut)} {s.symbolOut}
+          </dd>
+          {s.priceImpactPct !== null ? (
+            <>
+              <dt>Price impact</dt>
+              <dd>{s.priceImpactPct}%</dd>
+            </>
+          ) : null}
+          {s.gasFeeUsd ? (
+            <>
+              <dt>Network fee (quoted)</dt>
+              <dd>{usd(Number(s.gasFeeUsd))}</dd>
+            </>
+          ) : null}
+          {s.route && !compact ? (
+            <>
+              <dt>Route</dt>
+              <dd title={s.route}>{routeText(s.route)}</dd>
+            </>
+          ) : null}
+          <dt>Quoted by</dt>
+          <dd>{quotedBy(s.source)}</dd>
+        </>
+      );
+    }
+    case "wrap":
+    case "unwrap":
+      return (
+        <>
+          <dt>Contract</dt>
+          <dd className="mono small">W{native}</dd>
+        </>
+      );
+    case "send": {
+      const s = a.summary;
+      return (
+        <>
+          <dt>Recipient</dt>
+          <dd className="mono small">{s.recipient}</dd>
+          {s.ensName ? (
+            <>
+              <dt>ENS name</dt>
+              <dd>{s.ensName}</dd>
+            </>
+          ) : null}
+          <dt>Address book</dt>
+          <dd>
+            {s.label ? (
+              <>
+                Saved as <strong>{s.label}</strong>
+              </>
+            ) : (
+              <Badge tone="warn">not saved</Badge>
+            )}
+            {s.recipientIsContract ? (
+              <>
+                {" "}
+                <Badge tone="info">contract</Badge>
+              </>
+            ) : null}
+          </dd>
+        </>
+      );
+    }
+    case "call": {
+      const s = a.summary;
+      return (
+        <>
+          <dt>Contract</dt>
+          <dd className="mono small">
+            {s.target} {s.targetIsContract ? null : <Badge tone="warn">no contract code</Badge>}
+          </dd>
+          <dt>Function</dt>
+          <dd className="mono small">
+            {s.signature ??
+              `unknown (selector ${a.decoded[0]?.kind === "contractCall" ? a.decoded[0].selector : "?"})`}
+          </dd>
+          {s.args?.length ? (
+            <>
+              <dt>Arguments</dt>
+              <dd className="mono small call-args">
+                {s.args.map((x, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: arguments are positional.
+                  <div key={i}>{x}</div>
+                ))}
+              </dd>
+            </>
+          ) : null}
+          {toBig(s.value) > 0n ? (
+            <>
+              <dt>Sends</dt>
+              <dd>
+                {units(s.value, 18)} {native}
+              </dd>
+            </>
+          ) : null}
+        </>
+      );
+    }
+    case "revoke": {
+      const s = a.summary;
+      return (
+        <>
+          <dt>Spender</dt>
+          <dd className="mono small">
+            {s.spenderName ? `${s.spenderName} · ` : ""}
+            {s.spender}
+          </dd>
+          <dt>Allowance now</dt>
+          <dd>
+            {allowance(s.previous, s.decimals, s.symbol)}
+            {s.via === "permit2" ? " through Permit2" : ""}
+          </dd>
+        </>
+      );
+    }
   }
 }
 
@@ -95,7 +329,6 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
   const [error, setError] = useState<unknown>(null);
   const [askPassword, setAskPassword] = useState(false);
   const a = action;
-  const s = a.summary;
   const chain = chains.find((c) => c.id === a.profileId);
   const st = STATUS[a.status] ?? { label: a.status, tone: "neutral" as const };
   const waiting = a.status === "awaiting_approval";
@@ -135,14 +368,7 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
     <section className={`approval ${waiting ? "approval-live" : ""}`} aria-label="Pending action">
       <header className="approval-head">
         <div className="approval-title">
-          <span>{s.side === "exactIn" ? "Swap" : "Buy"}</span>
-          <strong>
-            {units(s.amountIn, s.decimalsIn)} {s.symbolIn}
-          </strong>
-          <ArrowRight size={14} />
-          <strong>
-            {units(s.amountOut, s.decimalsOut)} {s.symbolOut}
-          </strong>
+          <Title a={a} chain={chain} />
         </div>
         <div className="approval-badges">
           {chain?.fork ? <Badge tone="fork">fork</Badge> : null}
@@ -156,30 +382,7 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
       </header>
 
       <dl className="kv">
-        <dt>Minimum received</dt>
-        <dd>
-          {units(s.minimumOut, s.decimalsOut)} {s.symbolOut}
-        </dd>
-        {s.priceImpactPct !== null ? (
-          <>
-            <dt>Price impact</dt>
-            <dd>{s.priceImpactPct}%</dd>
-          </>
-        ) : null}
-        {s.gasFeeUsd ? (
-          <>
-            <dt>Network fee (quoted)</dt>
-            <dd>{usd(Number(s.gasFeeUsd))}</dd>
-          </>
-        ) : null}
-        {s.route && !compact ? (
-          <>
-            <dt>Route</dt>
-            <dd title={s.route}>{routeText(s.route)}</dd>
-          </>
-        ) : null}
-        <dt>Quoted by</dt>
-        <dd>{quotedBy(s.source)}</dd>
+        <Details a={a} chain={chain} compact={compact} />
         <dt>Chain</dt>
         <dd>{chain ? `${chain.name} (${chain.chainId})` : a.profileId}</dd>
         {router && !compact ? (
@@ -220,6 +423,14 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
               <li key={d.token} className={d.sign > 0 ? "good" : d.sign < 0 ? "bad" : ""}>
                 {d.sign > 0 ? "+" : ""}
                 {d.text} {d.symbol}
+              </li>
+            ))}
+            {a.sim.nftTransfers?.map((n) => (
+              <li
+                key={`${n.contract}-${String(n.tokenId)}-${n.direction}`}
+                className={n.direction === "in" ? "good" : "bad"}
+              >
+                {n.direction === "in" ? "+" : "−"} NFT #{String(n.tokenId)} of {short(n.contract)}
               </li>
             ))}
             <li className="muted small">gas not included</li>
