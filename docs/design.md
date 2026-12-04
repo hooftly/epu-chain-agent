@@ -423,7 +423,7 @@ A contract call is decoded with `decodeContractCall`, from the signature stored 
 6. Build the steps in order: `cancel?`, `approval?`, `permitTransaction?`, `swap`.
 7. Simulate the steps as a bundle and store the Pending Action.
 
-**Building a swap without a key** (the direct route, Req 11.7). The Trading API is used when a key is set and the profile's `uniswap.tradingApi` is true; otherwise the Daemon routes the swap itself:
+**Building a swap without a key** (the direct route, Req 11.7). The Trading API is used when a key is set, the profile's `uniswap.tradingApi` is true and the profile is not a fork; otherwise the Daemon routes the swap itself. A fork always uses the direct route because the Trading API routes against live mainnet, and a fork drifts from mainnet as soon as anything trades on it: a route through a pool whose state has changed, or a hooked pool that depends on time, can revert on the fork though it would fill on mainnet.
 1. Resolve the tokens and the slippage as above. Native ETH swaps through the wrapped native token.
 2. `quoteDirect` picks the path with the most output (exact input) or the least input (exact output). QuoterV2 does not revert when an exact-input swap runs out of liquidity; it quotes the part that fills, and a minimum set from that part would let the swap leave the rest unswapped. So a route where any hop's price ends at the swap's price limit (TickMath's bound, one step in) is dropped. The quoter calls go to Multicall3's `aggregate3` in one `eth_call`, not through viem's multicall, which reads some RPC errors as reverts. If every path reverts, no v3 route can fill the amount (`UnavailableOnChain`). If the call itself fails, the error says the RPC did not answer (`UpstreamError`) and leaves out the RPC's own error text, which can carry its URL. A fork profile's RPC timeout is 60 seconds instead of 10, since a fresh fork loads the state a large quote touches from its upstream. `minimumOut` is `amountOut × (1 − slippage)`, rounded up; `maximumIn` is `amountIn × (1 + slippage)`, rounded down.
 3. Value both sides at the 30-minute TWAP. If the output is worth more than 5% less than the input, refuse (Req 11.8). If either side cannot be valued (no TWAP, or the read failed), refuse too: the Policy values only the input, so a missing output value would leave the output unchecked.
@@ -701,7 +701,7 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `get_portfolio` | read | `{ chain? }` | balances, spot USD, total, block, price source, the assets counted (`tracked`) | 10.1–10.2 |
 | `find_token` | read | `{ query, chain? }` | matches from profile tokens, or `symbol()` and `decimals()` for an address | 10.5 |
 | `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity; v4 pools without hooks with fee, tick spacing, liquidity and pool ID | 10.5, 24.3 |
-| `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key | 10.3–10.4, 11.9 |
+| `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key or on a fork | 10.3–10.4, 11.9 |
 | `get_price_history` | read | `{ base, quote?, window: "1h"\|"24h"\|"7d"\|"30d" }` | 48 samples `{ block, timestamp, price }`, pool, source | 10.6 |
 | `get_positions` | read | `{ chain?, v4Ids? }` | v3 and v4 positions: pair, fee, price range, in range or not, amounts, uncollected fees, USD value, block; closed positions counted | 10.7, 24.1–24.2 |
 | `show_chart` | read | `{ kind: "allocation"\|"price_history"\|"quote_breakdown"\|"position_range", params }` | ChartSpec computed by the Daemon | 15 |
@@ -966,7 +966,7 @@ When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from 
    - Otherwise the script signs in with the wallet password. If the active Keystore is not fork-only, it asks before creating `demo-fork` with the same password, or before switching to an existing fork-only Keystore. Saying no stops the script with nothing changed. The owner can switch back in Settings → Keystores.
 3. **Point the App at the fork.**
    - Store the fork's loopback URL as `rpc.mainnet-fork`.
-   - If the Trading API key is not set, offer a hidden prompt for it; it can be skipped.
+   - If the Trading API key is not set, offer a hidden prompt for it; it can be skipped. Mainnet swaps use it; the fork always swaps through the direct route.
    - Fund the account with `anvil_setBalance` (10 ETH, or `--eth N`).
    - Activate `mainnet-fork`.
 4. **Print the next steps.** These are the App's URL, the funded address and a few prompts to try. Nothing secret is printed.
@@ -1094,10 +1094,10 @@ The test runner is `bun test`. Property tests use `fast-check`.
 | Onchain reads | `packages/uniswap/test/onchain.fork.test.ts` | Anvil fork, gated on the RPC | 10.1, 10.6, P14 |
 | Keystore and vault | `packages/chain/test/keystore.test.ts` | unit + `cast` cross-check | P11, 3.1 |
 | Token confinement | `apps/daemon/test/auth.test.ts` | route matrix | P2, P3 |
-| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, the password and the private key. Then run owner routes, every tool, approve error paths, both relays against upstreams that echo the key, and a launch of every Harness for every source kind (a fake binary in `test/fixtures` that records its arguments, environment and visible files and calls the relay). Scan every response, record, log line, launch and file on disk. With a mainnet RPC and Trading API key, a real fork swap runs through a canary-keyed RPC URL and Trading API key and is scanned too | P1 |
+| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, the password and the private key. Then run owner routes, every tool, approve error paths, both relays against upstreams that echo the key, and a launch of every Harness for every source kind (a fake binary in `test/fixtures` that records its arguments, environment and visible files and calls the relay). Scan every response, record, log line, launch and file on disk. With a mainnet RPC, a real fork swap runs through a canary-keyed RPC URL and is scanned too. A canary Trading API key is saved, and the run fails if any request reaches the Trading API, since a fork swaps through the direct route | P1 |
 | Relay | `apps/daemon/test/relay.test.ts` | stub upstream | P12 |
 | Sign gate | `apps/daemon/test/execute.test.ts` | state matrix | P4, P9, P10 |
-| End-to-end swap | `apps/daemon/test/swap.fork.test.ts` | Anvil fork + Trading API key: ETH→USDC and USDC→ETH (approval steps) | 11, 12 |
+| End-to-end swap | `apps/daemon/test/swap.fork.test.ts` | Anvil fork with a Trading API key saved: ETH→USDC and USDC→ETH (approval steps) through the direct route, the key never used or logged | 11, 12 |
 | Direct route | `packages/uniswap/test/direct.test.ts`, `apps/daemon/test/direct.fork.test.ts` | path and command encoding for every swap shape, each accepted by the decoder; on an Anvil fork without a key, exact-in and exact-out swaps both ways confirm onchain, and an off-price quote is refused | 10.4, 11.7–11.9 |
 | Harness adapters | `apps/daemon/test/harness/*.test.ts` | fake binaries replay recorded JSONL | 6, 7 |
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts` (Claude Code), `harness/conversations.e2e.test.ts` (OMP), `harness/codex.test.ts` (Codex, plus the runtime check) | runs each installed Harness with the real launch settings against a capture stub; asserts the tool list is exactly the `epu` tools plus the known extras, and that no canary text from the user's real instruction files appears; skipped when a Harness is missing | 7.4–7.6, 14.5, P1 |

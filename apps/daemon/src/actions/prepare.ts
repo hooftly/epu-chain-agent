@@ -326,7 +326,9 @@ async function refuseOffPrice(
 /**
  * A quote for a swap request, with the resolved tokens and the slippage actually used. It comes
  * from the Trading API when the owner has set a key and the API serves the chain, and from the
- * direct route (Uniswap v3 pools, quoted onchain) otherwise.
+ * direct route (Uniswap v3 pools, quoted onchain) otherwise. A fork always uses the direct route:
+ * the Trading API routes against live mainnet, which a fork drifts from as soon as anything
+ * trades on it, so its routes can revert there.
  */
 export async function quoteSwap(app: App, req: SwapRequest) {
   const account = app.wallet.account();
@@ -359,7 +361,7 @@ export async function quoteSwap(app: App, req: SwapRequest) {
     swapper: account,
     slippageBps,
   };
-  const api = profile.uniswap.tradingApi ? app.tradingApi() : null;
+  const api = profile.uniswap.tradingApi && !profile.fork ? app.tradingApi() : null;
   let quote: SwapQuote;
   if (api) {
     quote = await api.quote(input);
