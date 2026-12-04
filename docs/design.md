@@ -533,6 +533,13 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - What the owner approves for a call is its simulated balance changes. Before signing, `worseThanApproved` compares the fresh simulation with the approved one: no token may leave in a larger amount, or arrive in a smaller one, beyond the Policy's maximum slippage, and no NFT may leave that was not shown. Otherwise the call is refused and must be prepared again.
 - A send or call target need not be in `allowedContracts`. Tokens are governed by `allowedTokens`.
 
+**Known limits of the wallet tools.**
+- Gas is not capped or counted toward the caps. Autopilot signs only sends, wraps, unwraps and revokes of allowed tokens and recipients, so an agent cannot point it at a contract of its choosing.
+- Some tokens emit `Approval(owner, spender, remaining)` when a `transferFrom` spends an allowance. A contract call that spends an existing allowance of such a token is refused as `foreignApproval`. This fails safe.
+- Approvals other than ERC-20, Permit2, ERC-721 and `ApprovalForAll` (ERC-6909 operators, credit delegation, protocol-specific authorizations) are not recognized. They show only if the call's arguments make them visible.
+- The Address Book applies on every chain. An address saved for one chain is a saved recipient on all of them.
+- A send's card shows the Address Book label from when it was prepared. If the owner removes the entry meanwhile, the re-check before signing adds `recipientNotSaved`, so Autopilot will not sign it, but the card still shows the old label.
+
 **Gates by mode.** In Ask mode the owner sees every violation, and violations of the safety checks block approval:
 - `contractNotAllowed`
 - `unexpectedSpender`
