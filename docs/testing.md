@@ -16,14 +16,13 @@ Some tests need the network, a local tool or a key. They are skipped unless thei
 
 | Input | Turns on |
 |---|---|
-| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script, end-to-end swaps without a Trading API key, the wallet tools end to end, liquidity position reads |
-| the above plus `UNISWAP_API_KEY` | end-to-end swaps through the Trading API on a fork, and the canary run through a real fork swap |
+| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script, end-to-end swaps (a fork always uses the direct route), the canary run through a real fork swap, the wallet tools end to end, liquidity positions and actions |
 | `UNISWAP_API_KEY` alone | live Trading API checks (quotes only, nothing is sent onchain) |
 | `cast` on `PATH` | the keystore cross-check against Foundry |
 | `claude`, `codex` or `omp` on `PATH` | that Harness's launch, lockdown and conversation tests, against a local capture stub (no real model is called) |
 | `EPU_INKLING_URL` (an OpenAI-compatible base URL) and `omp` | a real conversation with a local model through OMP |
 
-The browser smoke test is separate. It needs `ETH_MAINNET`, `UNISWAP_API_KEY`, `anvil` and Chrome:
+The browser smoke test is separate. It needs `ETH_MAINNET`, `anvil` and Chrome:
 
 ```sh
 cd apps/web && bun run build && bun run e2e
@@ -51,7 +50,7 @@ cd apps/desktop/src-tauri && cargo test
 | Token confinement | `apps/daemon/test/auth.test.ts`, `tokens.test.ts` | every route against every token kind; Host and Origin checks; token expiry |
 | Owner routes and wallet | `apps/daemon/test/routes.test.ts`, `wallet.test.ts`, `store.test.ts`, `token-lookup.test.ts` | setup, unlock and lock, keystore switching, policy loosening needs the password, a policy save never changes the pause; an action that does not parse is never stored, and a damaged row does not stop the action list; a token reporting more than 36 decimals is refused |
 | Sign gate and runner | `apps/daemon/test/execute.test.ts` | the sign gate against its property over every input combination; expiry; one signing per approval |
-| End-to-end swaps | `apps/daemon/test/swap.fork.test.ts`, `direct.fork.test.ts` | Through the Trading API: ETH→USDC and USDC→ETH on a fork, confirmed onchain; Autopilot within caps; an action is never signed by a different keystore than it was prepared for. Without a key: all six swap shapes confirmed (ETH→USDC exact in and exact out with the unused ETH refunded, USDC→ETH exact in and exact out, USDC→UNI exact out, UNI→USDC exact in), with only the approvals each needs; a 3,000 ETH quote refused at the TWAP check |
+| End-to-end swaps | `apps/daemon/test/swap.fork.test.ts`, `direct.fork.test.ts` | On a fork with a Trading API key saved, the direct route is used and the key never logged: ETH→USDC and USDC→ETH confirmed onchain; Autopilot within caps; an action is never signed by a different keystore than it was prepared for. Without a key: all six swap shapes confirmed (ETH→USDC exact in and exact out with the unused ETH refunded, USDC→ETH exact in and exact out, USDC→UNI exact out, UNI→USDC exact in), with only the approvals each needs; a 3,000 ETH quote refused at the TWAP check |
 | MCP tools | `apps/daemon/test/mcp.test.ts`, `tools.fork.test.ts`, `apps/shim/test/shim.test.ts` | every tool is a read, prepare or tighten tool, so none approves or signs; each tool on a fork; error text redacted; the stdio shim |
 | Simulation | `apps/daemon/test/simulate.test.ts` | log parsing against a stub RPC: token transfers, ERC-721 and ERC-1155 transfers with amounts, approvals of zero as revokes, foreign and expected spenders |
 | Liquidity actions | `packages/uniswap/test/lp.test.ts`, `packages/policy/test/kinds.test.ts`, `apps/daemon/test/liquidity.fork.test.ts` | each v3 and v4 call built and decoded back, with a v4 call that pays someone else, carries hook data or has an extra action decoded as an unknown call; the Policy refuses another recipient, a position the account does not own, an approval to another spender, a hooked pool and an outflow over the maximum, and counts nothing toward the caps; on a fork, Autopilot under the default caps opens a WETH/USDC v3 position worth more than $1,000, adds to it, collects the fees a swap earned and removes half, then opens, adds to and closes a v4 ETH/USDC position whose minted ID is saved; a position the account does not own and a pool pushed off its TWAP are refused |

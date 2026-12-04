@@ -427,102 +427,98 @@ describe("Property 1: no Secret egress", () => {
 });
 
 const upstream = process.env.ETH_MAINNET;
-const tradingKey = process.env.UNISWAP_API_KEY;
 const anvil = Bun.which("anvil");
 
-describe.skipIf(!upstream || !tradingKey || !anvil)(
-  "Property 1 through a real swap on a fork",
-  () => {
-    let h: Harness;
-    let fork: Awaited<ReturnType<typeof startFork>>;
-    let rpcRelay: ReturnType<typeof upstreamRelay>;
-    const realFetch = globalThis.fetch;
-    const printed: string[] = [];
-    let restorePrinted: () => void = () => undefined;
+describe.skipIf(!upstream || !anvil)("Property 1 through a real swap on a fork", () => {
+  let h: Harness;
+  let fork: Awaited<ReturnType<typeof startFork>>;
+  let rpcRelay: ReturnType<typeof upstreamRelay>;
+  const realFetch = globalThis.fetch;
+  const printed: string[] = [];
+  let restorePrinted: () => void = () => undefined;
+  let tradingApiCalls = 0;
 
-    beforeAll(async () => {
-      const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-      const port = probe.port as number;
-      probe.stop(true);
-      fork = await startFork(upstream as string, { port });
-      // The fork's RPC URL carries a canary key in its path, like a hosted provider's URL.
-      rpcRelay = upstreamRelay(fork.url);
-      // The daemon holds a canary Trading API key; it becomes the real one only on the way out.
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = String(input instanceof Request ? input.url : input);
-        if (url.startsWith(TRADING_API_BASE)) {
-          const headers = new Headers(init?.headers);
-          if (headers.get("x-api-key") !== CANARY.trading)
-            return Response.json({ detail: "unexpected key" }, { status: 401 });
-          headers.set("x-api-key", tradingKey as string);
-          return realFetch(input, { ...init, headers });
-        }
-        return realFetch(input, init);
-      }) as typeof fetch;
-      restorePrinted = capturePrinted(printed);
+  beforeAll(async () => {
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const port = probe.port as number;
+    probe.stop(true);
+    fork = await startFork(upstream as string, { port });
+    // The fork's RPC URL carries a canary key in its path, like a hosted provider's URL.
+    rpcRelay = upstreamRelay(fork.url);
+    // The daemon holds a canary Trading API key. A fork swaps through the direct route, so the
+    // key must never leave: any request to the Trading API is counted and refused.
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith(TRADING_API_BASE)) {
+        tradingApiCalls++;
+        return Response.json({ detail: "not on a fork" }, { status: 401 });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    restorePrinted = capturePrinted(printed);
 
-      h = await startDaemon({ serve: true });
-      const { address } = await h.app.wallet.setup({
-        mode: "import",
-        name: "fork",
-        password: FORK_CANARY.password,
-        privateKey: FORK_KEY,
-        forkOnly: true,
-      });
-      await h.app.wallet.login(FORK_CANARY.password);
-      await h.app.wallet.vault().set("rpc.mainnet-fork", `${rpcRelay.url}/v2/${FORK_CANARY.rpc}`);
-      await h.app.wallet.vault().set("uniswap.tradingApiKey", CANARY.trading);
-      await h.app.activate("mainnet-fork", "ui");
-      await rpc(fork.url, "anvil_setBalance", [address, "0x8AC7230489E80000"]);
-    }, 120_000);
-
-    afterAll(async () => {
-      globalThis.fetch = realFetch;
-      restorePrinted();
-      await h?.cleanup();
-      rpcRelay?.stop();
-      await fork?.stop();
+    h = await startDaemon({ serve: true });
+    const { address } = await h.app.wallet.setup({
+      mode: "import",
+      name: "fork",
+      password: FORK_CANARY.password,
+      privateKey: FORK_KEY,
+      forkOnly: true,
     });
+    await h.app.wallet.login(FORK_CANARY.password);
+    await h.app.wallet.vault().set("rpc.mainnet-fork", `${rpcRelay.url}/v2/${FORK_CANARY.rpc}`);
+    await h.app.wallet.vault().set("uniswap.tradingApiKey", CANARY.trading);
+    await h.app.activate("mainnet-fork", "ui");
+    await rpc(fork.url, "anvil_setBalance", [address, "0x8AC7230489E80000"]);
+  }, 120_000);
 
-    test("read tools, a prepared swap, approval with the password, signing and confirmation", async () => {
-      const session = h.app.openSession("c-fork");
-      const client = new Client({ name: "canary", version: "1.0.0" });
-      await client.connect(
-        new StreamableHTTPClientTransport(new URL(`${h.url}/mcp`), {
-          requestInit: { headers: { authorization: `Bearer ${session.sessionToken}` } },
-        }),
-      );
-      const call = async (name: string, args: Record<string, unknown>) => {
-        const r = await client.callTool({ name, arguments: args });
-        note(`fork tool ${name}`, r);
-        return JSON.stringify(r);
-      };
-      await call("get_portfolio", {});
-      await call("get_quote", { tokenIn: "ETH", tokenOut: "USDC", amount: "0.01" });
-      await call("find_pools", { tokenA: "ETH", tokenB: "USDC" });
-      await call("get_price_history", { base: "ETH", quote: "USDC", window: "24h" });
-      await call("show_chart", { kind: "allocation" });
-      const prepared = await call("prepare_swap", {
-        tokenIn: "ETH",
-        tokenOut: "USDC",
-        amount: "0.01",
-      });
-      const id = /pa_[a-z2-7]{12}/.exec(prepared)?.[0];
-      expect(id).toBeTruthy();
-      const { done } = await approve(h.app, id as string, FORK_CANARY.password, "ui");
-      const final = await done;
-      note("fork action", final);
-      expect(final.status).toBe("confirmed");
-      await call("get_pending_action", { id });
-      await call("get_portfolio", {});
-      await client.close();
-    }, 180_000);
+  afterAll(async () => {
+    globalThis.fetch = realFetch;
+    restorePrinted();
+    await h?.cleanup();
+    rpcRelay?.stop();
+    await fork?.stop();
+  });
 
-    test("no canary appears anywhere after the swap", async () => {
-      expect(await leaks(h, printed)).toEqual([]);
-      expect(
-        seen.some((s) => s.where === "fork tool get_quote" && !s.text.includes('isError":true')),
-      ).toBe(true);
+  test("read tools, a prepared swap, approval with the password, signing and confirmation", async () => {
+    const session = h.app.openSession("c-fork");
+    const client = new Client({ name: "canary", version: "1.0.0" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${h.url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${session.sessionToken}` } },
+      }),
+    );
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = await client.callTool({ name, arguments: args });
+      note(`fork tool ${name}`, r);
+      return JSON.stringify(r);
+    };
+    await call("get_portfolio", {});
+    await call("get_quote", { tokenIn: "ETH", tokenOut: "USDC", amount: "0.01" });
+    await call("find_pools", { tokenA: "ETH", tokenB: "USDC" });
+    await call("get_price_history", { base: "ETH", quote: "USDC", window: "24h" });
+    await call("show_chart", { kind: "allocation" });
+    const prepared = await call("prepare_swap", {
+      tokenIn: "ETH",
+      tokenOut: "USDC",
+      amount: "0.01",
     });
-  },
-);
+    const id = /pa_[a-z2-7]{12}/.exec(prepared)?.[0];
+    expect(id).toBeTruthy();
+    const { done } = await approve(h.app, id as string, FORK_CANARY.password, "ui");
+    const final = await done;
+    note("fork action", final);
+    expect(final.status).toBe("confirmed");
+    await call("get_pending_action", { id });
+    await call("get_portfolio", {});
+    await client.close();
+  }, 180_000);
+
+  test("no canary appears anywhere after the swap, and the Trading API was never called", async () => {
+    expect(await leaks(h, printed)).toEqual([]);
+    expect(tradingApiCalls).toBe(0);
+    expect(
+      seen.some((s) => s.where === "fork tool get_quote" && !s.text.includes('isError":true')),
+    ).toBe(true);
+  });
+});

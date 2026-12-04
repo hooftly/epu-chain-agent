@@ -11,7 +11,7 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
   - "Chart ETH over the last week" plots price history read from a Uniswap pool.
   - "Which pools trade PEPE?" finds the token's pools.
 - **Trade by asking.** "Swap 0.5 ETH for USDC" gets a quote from the Uniswap Trading API.
-  - No Trading API key? The app quotes Uniswap v3 pools onchain and builds the swap itself (the direct route).
+  - No Trading API key? The app quotes Uniswap v3 pools onchain and builds the swap itself (the direct route). A local fork always uses the direct route, since the Trading API routes against live mainnet.
   - The app builds every transaction the swap needs, decodes each one and simulates them together.
   - It checks the result against your limits, then shows you an approval card.
 - **Use your wallet by asking.** The agent has the everyday parts of Foundry's `cast`, as tools rather than a shell:
@@ -131,7 +131,7 @@ You need:
 - [Bun](https://bun.sh) 1.4.4 or later
 - [Foundry](https://getfoundry.sh) (`anvil`, for the fork demo and fork tests)
 - At least one Harness from the table above
-- A Uniswap Trading API key (optional). With one, swaps route across Uniswap v2, v3 and v4. Without one, they route through Uniswap v3 pools only, quoted onchain.
+- A Uniswap Trading API key (optional). With one, mainnet swaps route across Uniswap v2, v3 and v4. Without one, and always on a local fork, they route through Uniswap v3 pools only, quoted onchain.
 - An Ethereum mainnet RPC URL
 
 ```sh
@@ -184,7 +184,7 @@ Each connection is added in **Settings → Connections**. The status line there 
    ```sh
    EPU_FORK_RPC_URL=<your mainnet RPC URL> bun run demo-fork
    ```
-   This starts Anvil on a fork of mainnet and makes a fork-only keystore active. If the app is new, it creates one. Otherwise it asks before switching. It also offers to store your Trading API key (optional), funds the account with 10 ETH (`--eth N`), and switches the app to `mainnet-fork`. The RPC URL stays out of Anvil's command line and out of the output.
+   This starts Anvil on a fork of mainnet and makes a fork-only keystore active. If the app is new, it creates one. Otherwise it asks before switching. It also offers to store your Trading API key (optional; mainnet swaps use it, while the fork always uses the direct route), funds the account with 10 ETH (`--eth N`), and switches the app to `mainnet-fork`. The RPC URL stays out of Anvil's command line and out of the output.
 3. In the UI, start a chat and try:
    - "What's in my wallet?"
    - "Chart ETH against USDC for the last day"
@@ -277,7 +277,7 @@ bun run check && bun run typecheck && bun run test
 Tests that need the network or local tools are skipped unless their inputs are set:
 
 - `ETH_MAINNET` (a mainnet RPC URL) and `anvil` turn on the fork tests: swaps through the direct route, the wallet tools, liquidity positions, the demo script, and the canary test on a fork.
-- `UNISWAP_API_KEY` turns on the live Trading API tests and, with the above, the Trading API fork swaps.
+- `UNISWAP_API_KEY` turns on the live Trading API tests (quotes only). The fork tests do not need it: a fork always swaps through the direct route.
 - The Harness lockdown tests run for each installed CLI. `EPU_INKLING_URL` adds a real local model run through OMP.
 
 The desktop shell has its own Rust tests. They need the build tools above and the asset bundle:
