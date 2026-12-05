@@ -9,6 +9,7 @@ function echoAdapter(starts: StartOptions[]): HarnessAdapter {
     id: "claude-code",
     supports: (s) => s.kind === "subscription" && s.vendor === "anthropic",
     status: async () => ({ installed: true, version: "9.9.9", meetsMinimum: true, signedIn: true }),
+    models: async () => ["fable", "opus"],
     async start(o) {
       starts.push(o);
       const events = new EventQueue();
@@ -149,11 +150,35 @@ describe("conversation routes and the event stream", () => {
       id: string;
       available: boolean;
       reason?: string;
+      models?: string[];
     }[];
     expect(conns.find((x) => x.id === "claude-subscription")?.available).toBe(true);
+    expect(conns.find((x) => x.id === "claude-subscription")?.models).toEqual(["fable", "opus"]);
     expect(conns.find((x) => x.id === "anthropic-api")?.reason).toBe("keyMissing");
     // OMP is not registered in this daemon, so the endpoint has no connection.
     expect(conns.some((x) => x.id === "openai:local")).toBe(false);
+  });
+
+  test("a subscription conversation keeps its chosen model; a name that is not one is refused", async () => {
+    const created = await h.call("POST", "/api/owner/conversations", {
+      token: owner,
+      body: { source: { kind: "subscription", vendor: "anthropic", model: "opus" } },
+    });
+    expect(created.status).toBe(201);
+    const c = (await created.json()) as { id: string; source: { model?: string } };
+    expect(c.source.model).toBe("opus");
+    const before = starts.length;
+    await h.conversations.send(c.id, "hi");
+    expect(starts.slice(before).map((s) => s.source)).toEqual([
+      { kind: "subscription", vendor: "anthropic", model: "opus" },
+    ]);
+    for (const model of ["--dangerously-skip-permissions", "a b", ""]) {
+      const bad = await h.call("POST", "/api/owner/conversations", {
+        token: owner,
+        body: { source: { kind: "subscription", vendor: "anthropic", model } },
+      });
+      expect(bad.status).toBe(400);
+    }
   });
 
   test("a source without a Harness in this build is refused", async () => {

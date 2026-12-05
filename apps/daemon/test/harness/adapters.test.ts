@@ -118,6 +118,17 @@ describe("Claude Code launch", () => {
     expect(spec.dirs).toEqual(["/data/app/harness/c_1/home"]);
   });
 
+  test("subscription mode: the chosen model, or none for the CLI's default", () => {
+    expect(claudeCodeLaunch(base, { userHome: "/home/u" }).args).not.toContain("--model");
+    const spec = claudeCodeLaunch(
+      { ...base, source: { kind: "subscription", vendor: "anthropic", model: "opus" } },
+      { userHome: "/home/u" },
+    );
+    expect(flag(spec.args, "--model")).toBe("opus");
+    expect(spec.args).not.toContain("--bare");
+    expect(spec.env.HOME).toBe("/home/u");
+  });
+
   test("API mode without the relay is refused", () => {
     expect(() =>
       claudeCodeLaunch({ ...base, source: { kind: "anthropic-api", model: "m" } }),
