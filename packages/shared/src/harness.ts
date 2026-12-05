@@ -91,3 +91,21 @@ export const ModelConnection = z.object({
   models: z.array(z.string()).optional(),
 });
 export type ModelConnection = z.output<typeof ModelConnection>;
+
+/** A model server found on this computer at its usual port, with the models it lists. */
+export interface LocalModelServer {
+  name: string;
+  baseUrl: string;
+  models: string[];
+  /** The endpoint already saved for this address, if the owner added it. */
+  sourceId: string | null;
+}
+
+/** What the Daemon found when it looked for model servers on this computer (Req 6.9). */
+export interface LocalModels {
+  /** OMP, which runs conversations on these servers; null when this build has no OMP adapter. */
+  omp: { installed: boolean; version?: string; meetsMinimum: boolean } | null;
+  servers: LocalModelServer[];
+  /** Every server and port looked at, so the owner can see where nothing answered. */
+  looked: { name: string; port: number }[];
+}

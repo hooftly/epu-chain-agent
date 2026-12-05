@@ -5,7 +5,7 @@ import { REPO_CHAINS_DIR } from "@epu-chain/chain";
 import { actionRoutes } from "../src/actions/routes.ts";
 import { App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { Conversations } from "../src/harness/conversations.ts";
+import { Conversations, type LocalServerCandidate } from "../src/harness/conversations.ts";
 import { conversationRoutes } from "../src/harness/routes.ts";
 import { readInstructions, shimCommand } from "../src/harness/shim.ts";
 import type { HarnessAdapter } from "../src/harness/types.ts";
@@ -56,6 +56,8 @@ export async function startDaemon(
     staticDir?: string;
     adapters?: HarnessAdapter[];
     anthropicBase?: string;
+    /** Model servers looked for on this computer, in place of the usual ports. */
+    localServers?: LocalServerCandidate[];
   } = {},
 ): Promise<Harness> {
   const port = opts.serve ? (opts.port ?? freePort()) : PORT;
@@ -77,6 +79,7 @@ export async function startDaemon(
     shim: shimCommand(config.runtimeDir),
     instructions: readInstructions,
     ...(opts.anthropicBase ? { anthropicBase: opts.anthropicBase } : {}),
+    ...(opts.localServers ? { localServers: opts.localServers } : {}),
   });
   const routes = [
     ...ownerRoutes(app),

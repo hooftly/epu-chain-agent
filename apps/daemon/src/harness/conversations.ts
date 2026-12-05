@@ -9,6 +9,7 @@ import {
   type HarnessId,
   harnessFor,
   type InferenceSource,
+  type LocalModels,
   type ModelConnection,
   type OpenAICompatibleEndpoint,
   type ToolRecord,
@@ -55,7 +56,35 @@ export interface ConversationsOptions {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Where Anthropic API traffic goes; a stub in tests. */
   anthropicBase?: string;
+  /** The model servers looked for on this computer; `LOCAL_SERVERS` unless a test replaces it. */
+  localServers?: readonly LocalServerCandidate[];
 }
+
+/** A model server the Daemon looks for on 127.0.0.1, at the port it uses by default. */
+export interface LocalServerCandidate {
+  name: string;
+  port: number;
+}
+
+/** Common OpenAI-compatible model servers and their default ports (Req 6.9). */
+export const LOCAL_SERVERS: readonly LocalServerCandidate[] = [
+  { name: "Ollama", port: 11434 },
+  { name: "LM Studio", port: 1234 },
+  { name: "llama.cpp", port: 8080 },
+  { name: "vLLM", port: 8000 },
+  { name: "Jan", port: 1337 },
+  { name: "KoboldCpp", port: 5001 },
+];
+
+/** How long a local server may take to list its models before it counts as absent. */
+const LOCAL_PROBE_MS = 1_500;
+
+/** One spelling for a base URL, so a saved endpoint matches the server it points at. */
+const sameEndpoint = (a: string, b: string) => {
+  const norm = (u: string) =>
+    u.trim().toLowerCase().replace(/\/+$/, "").replace("://localhost", "://127.0.0.1");
+  return norm(a) === norm(b);
+};
 
 /**
  * Conversations and the Harness runs behind them. One Harness process serves a conversation while
@@ -310,6 +339,42 @@ export class Conversations {
     );
   }
 
+  /**
+   * Model servers running on this computer (Req 6.9). Each usual port on 127.0.0.1 is asked for
+   * its model list; nothing else is contacted, and nothing is saved until the owner adds one.
+   */
+  async localModels(): Promise<LocalModels> {
+    const looked = [...(this.#o.localServers ?? LOCAL_SERVERS)];
+    const saved = this.endpoints();
+    const ompStatus = this.#o.adapters.some((a) => a.id === "omp")
+      ? this.adapter("omp").status({
+          kind: "openai-compatible",
+          sourceId: "local",
+          baseUrl: "http://127.0.0.1/v1",
+          model: "-",
+          hasKey: false,
+        })
+      : null;
+    const answers = await Promise.all(
+      looked.map(async ({ name, port }) => {
+        const baseUrl = `http://127.0.0.1:${port}/v1`;
+        const models = await this.#models(baseUrl, undefined, LOCAL_PROBE_MS);
+        if (!Array.isArray(models) || models.length === 0) return null;
+        const added = saved.find((e) => sameEndpoint(e.baseUrl, baseUrl));
+        return { name, baseUrl, models, sourceId: added?.sourceId ?? null };
+      }),
+    );
+    const s = await ompStatus;
+    const omp: LocalModels["omp"] = s
+      ? {
+          installed: s.installed,
+          meetsMinimum: s.meetsMinimum,
+          ...(s.version ? { version: s.version } : {}),
+        }
+      : null;
+    return { omp, servers: answers.filter((x) => x !== null), looked };
+  }
+
   /** Every way to run a conversation, with whether it works now and why not (Req 6.8). */
   async connections(): Promise<ModelConnection[]> {
     const out: ModelConnection[] = [];
@@ -425,12 +490,13 @@ export class Conversations {
   async #models(
     baseUrl: string,
     key: string | undefined,
+    timeoutMs = 5_000,
   ): Promise<string[] | "keyRejected" | "endpointUnreachable"> {
     const send = this.#o.fetch ?? ((u: string, i: RequestInit) => fetch(u, i));
     try {
       const res = await send(`${baseUrl.replace(/\/+$/, "")}/models`, {
         headers: key ? { authorization: `Bearer ${key}` } : {},
-        signal: AbortSignal.timeout(5_000),
+        signal: AbortSignal.timeout(timeoutMs),
         redirect: "manual",
       });
       if (res.status === 401 || res.status === 403) return "keyRejected";
