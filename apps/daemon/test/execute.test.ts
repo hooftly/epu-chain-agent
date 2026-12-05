@@ -242,20 +242,42 @@ describe("runner decisions", () => {
   });
 
   test("a contract outside the allowlist waits for the owner instead of being refused", () => {
+    const profile = h.app.profiles.get("mainnet");
+    const v4Manager = profile?.uniswap.v4PositionManager;
+    const usdc = profile?.tokens.find((t) => t.symbol === "USDC")?.address;
+    if (!v4Manager || !usdc) throw new Error("the mainnet profile names a v4 manager and USDC");
     const a = submitPrepared(
       h.app,
       action({
         policy: {
           ok: false,
-          violations: ["contractNotAllowed"],
-          additions: { chains: [], contracts: [MANAGER], tokens: [], recipients: [] },
+          violations: ["contractNotAllowed", "tokenNotAllowed"],
+          additions: {
+            chains: [],
+            contracts: [v4Manager, MANAGER],
+            tokens: [usdc, TOKEN],
+            recipients: [],
+          },
+        },
+        tokens: {
+          [usdc]: { symbol: "USDC", decimals: 6, listed: true },
+          // Any contract can call itself "ETH", so this symbol is not passed on.
+          [TOKEN]: { symbol: "ETH", decimals: 18, listed: false },
         },
       }),
     );
     expect(a.status).toBe("awaiting_approval");
-    // The agent is told what is missing, so it can explain the wait.
-    const view = actionView(a, undefined);
-    expect(view.notInPolicy?.contracts).toEqual([MANAGER]);
+    // The agent is told what is missing, by name where the profile names it, so it can explain
+    // the wait without guessing what a contract is.
+    const view = actionView(a, profile);
+    expect(view.notInPolicy?.contracts).toEqual([
+      { address: v4Manager, name: "Uniswap v4 PositionManager" },
+      { address: MANAGER },
+    ]);
+    expect(view.notInPolicy?.tokens).toEqual([
+      { address: usdc, symbol: "USDC" },
+      { address: TOKEN },
+    ]);
     expect(view.next).toContain("approve it once, or allow it from now on");
     const mismatched = submitPrepared(
       h.app,

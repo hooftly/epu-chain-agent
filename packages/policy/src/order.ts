@@ -145,18 +145,25 @@ export function tighten(p: Policy, change: TighteningOp): Policy {
 }
 
 /**
- * Contracts a fresh Policy allows on a profile: the pinned router, Permit2, the wrapped native
- * token and the position managers (Req 24.9).
+ * The contracts a profile names, as Settings lists them: the pinned router, Permit2, the wrapped
+ * native token and the position managers (Req 24.9).
  */
-export function defaultContracts(profile: ChainProfile): Address[] {
+export function namedContracts(profile: ChainProfile): { name: string; address: Address }[] {
   const u = profile.uniswap;
   return [
-    u.universalRouter.address,
-    u.permit2,
-    profile.wrappedNative,
-    u.v3PositionManager,
-    ...(u.v4PositionManager ? [u.v4PositionManager] : []),
+    { name: "Uniswap Universal Router", address: u.universalRouter.address },
+    { name: "Permit2", address: u.permit2 },
+    { name: `W${profile.nativeSymbol}`, address: profile.wrappedNative },
+    { name: "Uniswap v3 position manager", address: u.v3PositionManager },
+    ...(u.v4PositionManager
+      ? [{ name: "Uniswap v4 PositionManager", address: u.v4PositionManager }]
+      : []),
   ];
+}
+
+/** Contracts a fresh Policy allows on a profile: every contract it names. */
+export function defaultContracts(profile: ChainProfile): Address[] {
+  return namedContracts(profile).map((c) => c.address);
 }
 
 /**

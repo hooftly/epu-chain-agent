@@ -1,5 +1,5 @@
 import type { ActiveChain } from "@epu-chain/chain";
-import { needsAdditions } from "@epu-chain/policy";
+import { namedContracts, needsAdditions } from "@epu-chain/policy";
 import {
   type Address,
   AppError,
@@ -7,6 +7,7 @@ import {
   type Holding,
   type PendingAction,
   type PortfolioView,
+  sameAddress,
   type TokenInfo,
 } from "@epu-chain/shared";
 import {
@@ -307,6 +308,31 @@ function changes(a: PendingAction): Record<string, string> {
   );
 }
 
+/**
+ * What a waiting action needs that the Policy does not list. Each contract the profile names
+ * carries its name, and each of the profile's own tokens its symbol, so the agent can say what it
+ * is. Another token's symbol is left out: any contract can call itself anything.
+ */
+function notInPolicy(a: PendingAction, profile: ChainProfile | undefined) {
+  const add = a.policy.additions;
+  if (!needsAdditions(add)) return undefined;
+  const named = profile?.id === a.profileId ? namedContracts(profile) : [];
+  const label = (address: Address) =>
+    Object.entries(a.tokens).find(([t]) => sameAddress(t, address))?.[1];
+  return {
+    chains: add.chains,
+    contracts: add.contracts.map((address) => {
+      const name = named.find((c) => sameAddress(c.address, address))?.name;
+      return name ? { address, name } : { address };
+    }),
+    tokens: add.tokens.map((address) => {
+      const t = label(address);
+      return t?.listed ? { address, symbol: t.symbol } : { address };
+    }),
+    recipients: add.recipients,
+  };
+}
+
 export function actionView(a: PendingAction, profile: ChainProfile | undefined) {
   const next: Record<string, string> = {
     awaiting_approval: "Waiting for the owner to approve or reject it in the app.",
@@ -337,7 +363,7 @@ export function actionView(a: PendingAction, profile: ChainProfile | undefined) 
     steps: a.decoded.map((d) => d.kind),
     simulation: a.sim.ok ? "passed" : `failed: ${a.sim.revertReason ?? "reverted"}`,
     violations: a.policy.violations,
-    ...(needsAdditions(a.policy.additions) ? { notInPolicy: a.policy.additions } : {}),
+    ...(needsAdditions(a.policy.additions) ? { notInPolicy: notInPolicy(a, profile) } : {}),
     txHashes: a.txHashes,
     explorer: profile ? a.txHashes.map((h) => `${profile.explorer}/tx/${h}`) : [],
     expiresAt: new Date(a.expiresAt).toISOString(),
