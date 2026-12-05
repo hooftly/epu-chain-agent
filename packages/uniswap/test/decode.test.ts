@@ -3,14 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ChainProfile, isAppError, type TxRequest } from "@epu-chain/shared";
 import { encodeFunctionData, maxUint256 } from "viem";
-import {
-  decodeContractCall,
-  decodeStep,
-  ERC20_APPROVE_ABI,
-  ERC20_TRANSFER_ABI,
-  routerCommandNames,
-  WETH_ABI,
-} from "../src/decode.ts";
+import { ERC20_APPROVE_ABI, ERC20_TRANSFER_ABI, WETH_ABI } from "../src/abis.ts";
+import { decodeContractCall, decodeStep, routerCommandNames } from "../src/decode.ts";
 import { parseQuote, TradingApi } from "../src/trading-api.ts";
 
 const root = join(import.meta.dir, "..", "..", "..");

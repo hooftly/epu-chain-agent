@@ -9,6 +9,9 @@ export const Address = z
 export type Address = z.output<typeof Address>;
 
 /** 0x-prefixed hex data. */
+/** Whether two addresses are the same, ignoring checksum case. */
+export const sameAddress = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
 export const Hex = z
   .string()
   .refine((v) => isHex(v, { strict: true }), { message: "invalid hex" })

@@ -216,16 +216,16 @@ The line ranges below are for this commit.
 
 **Direct route, without a key** ([`packages/uniswap/src/direct.ts`](packages/uniswap/src/direct.ts))
 
-- [L139–L155](packages/uniswap/src/direct.ts#L139-L155): candidate paths. Every v3 pool for the pair with liquidity, and the two deepest pools of each leg through WETH.
-- [L250–L373](packages/uniswap/src/direct.ts#L250-L373): `quoteDirect`. QuoterV2 quotes every path in one Multicall3 call at one block, and the best route that fills completely is kept ([L189–L203](packages/uniswap/src/direct.ts#L189-L203)). An RPC failure is reported as one ([L221–L233](packages/uniswap/src/direct.ts#L221-L233)), not as a route that cannot fill.
-- [L384–L443](packages/uniswap/src/direct.ts#L384-L443): `directApprovals`. It reads both allowances and returns only the approvals the swap needs: a reset for USDT-like tokens, Permit2, and a Permit2 allowance for exactly the amount.
-- [L445–L493](packages/uniswap/src/direct.ts#L445-L493): `buildDirectSwap`. One `execute` for ERC-20 or ETH in or out, exact in or out. The router wraps and unwraps, refunds unused ETH, and returns any WETH an exact-input swap leaves behind. v3 inputs carry Universal Router 2.1's per-hop price field, empty ([L61–L67](packages/uniswap/src/direct.ts#L61-L67)).
+- [L137–L153](packages/uniswap/src/direct.ts#L137-L153): candidate paths. Every v3 pool for the pair with liquidity, and the two deepest pools of each leg through WETH.
+- [L248–L371](packages/uniswap/src/direct.ts#L248-L371): `quoteDirect`. QuoterV2 quotes every path in one Multicall3 call at one block, and the best route that fills completely is kept ([L187–L201](packages/uniswap/src/direct.ts#L187-L201)). An RPC failure is reported as one ([L219–L231](packages/uniswap/src/direct.ts#L219-L231)), not as a route that cannot fill.
+- [L382–L441](packages/uniswap/src/direct.ts#L382-L441): `directApprovals`. It reads both allowances and returns only the approvals the swap needs: a reset for USDT-like tokens, Permit2, and a Permit2 allowance for exactly the amount.
+- [L443–L491](packages/uniswap/src/direct.ts#L443-L491): `buildDirectSwap`. One `execute` for ERC-20 or ETH in or out, exact in or out. The router wraps and unwraps, refunds unused ETH, and returns any WETH an exact-input swap leaves behind. v3 inputs carry Universal Router 2.1's per-hop price field, empty ([L61–L67](packages/uniswap/src/direct.ts#L61-L67)).
 
 **Calldata decoder** ([`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts))
 
-- [L47–L75](packages/uniswap/src/decode.ts#L47-L75): strict decoding. Calldata must be the canonical ABI encoding, optionally followed by the Trading API's 22-byte quote tag.
-- [L77–L157](packages/uniswap/src/decode.ts#L77-L157): `decodeStep`, the allowlist of calls the app will sign. It covers the pinned router's `execute`, `Permit2.approve`, ERC-20 `approve` and `transfer`, WETH wrap and unwrap, and plain ETH payments.
-- [L349–L381](packages/uniswap/src/decode.ts#L349-L381): `decodeContractCall`, for a contract call the owner approves. The calldata must be the canonical encoding of the signature stored with the action.
+- [L42–L70](packages/uniswap/src/decode.ts#L42-L70): strict decoding. Calldata must be the canonical ABI encoding, optionally followed by the Trading API's 22-byte quote tag.
+- [L72–L152](packages/uniswap/src/decode.ts#L72-L152): `decodeStep`, the allowlist of calls the app will sign. It covers the pinned router's `execute`, `Permit2.approve`, ERC-20 `approve` and `transfer`, WETH wrap and unwrap, and plain ETH payments.
+- [L344–L376](packages/uniswap/src/decode.ts#L344-L376): `decodeContractCall`, for a contract call the owner approves. The calldata must be the canonical encoding of the signature stored with the action.
 
 **Onchain reads** ([`packages/uniswap/src/onchain.ts`](packages/uniswap/src/onchain.ts))
 
@@ -240,32 +240,32 @@ The line ranges below are for this commit.
 - [`positions.ts` L88–L132](packages/uniswap/src/positions.ts#L88-L132): `findV4Pools`, the v4 pools without hooks for a pair, read through StateView.
 - [`positions.ts` L206–L330](packages/uniswap/src/positions.ts#L206-L330): `v3Positions`. It lists the position manager's IDs for the owner and reads each position's pool, its amounts at the pool's price, and its uncollected fees from a `collect` simulated as the owner.
 - [`positions.ts` L341–L445](packages/uniswap/src/positions.ts#L341-L445): `v4Positions`, by ID through the PositionManager and StateView, with fees from the fee growth inside the range.
-- [`apps/daemon/src/mcp/positions.ts` L189–L234](apps/daemon/src/mcp/positions.ts#L189-L234): the view that `get_positions`, the portfolio total and the Portfolio page share, valued at spot like holdings.
+- [`apps/daemon/src/mcp/positions.ts` L164–L213](apps/daemon/src/mcp/positions.ts#L164-L213): the view that `get_positions`, the portfolio total and the Portfolio page share, valued at spot like holdings.
 
 **Liquidity actions** ([`packages/uniswap/src/lp.ts`](packages/uniswap/src/lp.ts), [`apps/daemon/src/actions/liquidity.ts`](apps/daemon/src/actions/liquidity.ts))
 
-- [`lp.ts` L35–L106](packages/uniswap/src/lp.ts#L35-L106) and [L157–L288](packages/uniswap/src/lp.ts#L157-L288): calls to the v3 position manager and the v4 PositionManager. Each pays only the account; on v4, unused ETH is swept back to it.
-- [`decode.ts` L161–L347](packages/uniswap/src/decode.ts#L161-L347): the decoder accepts only those shapes, with empty hook data. Anything else is an unknown call.
-- [`packages/policy/src/evaluate.ts` L323–L411](packages/policy/src/evaluate.ts#L323-L411): the Policy for liquidity. It checks the manager, approvals to the expected spender only and for no more than the deposit, recipients and the position's owner, allowed tokens, and outflows up to the maximums. The Autopilot deposit limit is checked with the caps. [L413–L537](packages/policy/src/evaluate.ts#L413-L537): a rebalance. The removal comes first and the new position last, with at most one swap between through the pinned router. The swap is measured on its own simulated step: it must pay the account at least its minimum and take no more than its input.
-- [`liquidity.ts` L195–L240](apps/daemon/src/actions/liquidity.ts#L195-L240): the range in ticks. [L258–L347](apps/daemon/src/actions/liquidity.ts#L258-L347): the market check, quoting the pair both ways for the deposit's value. [L390–L464](apps/daemon/src/actions/liquidity.ts#L390-L464): sizing the deposit, with maximums and minimums from the slippage limit. [L704–L776](apps/daemon/src/actions/liquidity.ts#L704-L776): `check_pool`. [L778–L815](apps/daemon/src/actions/liquidity.ts#L778-L815): the positions an action may change. [L1039–L1264](apps/daemon/src/actions/liquidity.ts#L1039-L1264): `prepareRebalance`. It empties the position, swaps toward the new range's ratio through the direct route, and sizes the new position at the price the quoter says the swap leaves the pool, where the market check also runs.
-- [`apps/daemon/src/actions/execute.ts` L19–L39](apps/daemon/src/actions/execute.ts#L19-L39): the ID of a minted v4 position, read from the receipt and saved.
+- [`lp.ts` L36–L107](packages/uniswap/src/lp.ts#L36-L107) and [L158–L289](packages/uniswap/src/lp.ts#L158-L289): calls to the v3 position manager and the v4 PositionManager. Each pays only the account; on v4, unused ETH is swept back to it.
+- [`decode.ts` L156–L342](packages/uniswap/src/decode.ts#L156-L342): the decoder accepts only those shapes, with empty hook data. Anything else is an unknown call.
+- [`packages/policy/src/evaluate.ts` L332–L420](packages/policy/src/evaluate.ts#L332-L420): the Policy for liquidity. It checks the manager, approvals to the expected spender only and for no more than the deposit, recipients and the position's owner, allowed tokens, and outflows up to the maximums. The Autopilot deposit limit is checked with the caps. [L422–L556](packages/policy/src/evaluate.ts#L422-L556): a rebalance. The removal comes first and the new position last, with at most one swap between through the pinned router. The swap is measured on its own simulated step: it must pay the account at least its minimum and take no more than its input.
+- [`liquidity.ts` L183–L228](apps/daemon/src/actions/liquidity.ts#L183-L228): the range in ticks. [L246–L335](apps/daemon/src/actions/liquidity.ts#L246-L335): the market check, quoting the pair both ways for the deposit's value. [L445–L519](apps/daemon/src/actions/liquidity.ts#L445-L519): sizing the deposit, with maximums and minimums from the slippage limit. [L713–L785](apps/daemon/src/actions/liquidity.ts#L713-L785): `check_pool`. [L787–L824](apps/daemon/src/actions/liquidity.ts#L787-L824): the positions an action may change. [L1039–L1231](apps/daemon/src/actions/liquidity.ts#L1039-L1231): `prepareRebalance`. It empties the position, swaps toward the new range's ratio through the direct route, and sizes the new position at the price the quoter says the swap leaves the pool, where the market check also runs.
+- [`apps/daemon/src/actions/execute.ts` L18–L38](apps/daemon/src/actions/execute.ts#L18-L38): the ID of a minted v4 position, read from the receipt and saved.
 
 **Pinned contracts:** [`chains/mainnet.json` L12–L26](chains/mainnet.json#L12-L26). These are the Universal Router 2.1.2, Permit2, and the V3 and V4 factory, quoter, state-view and position-manager addresses.
 
 **Swap pipeline** (`apps/daemon/src/actions`)
 
-- [`prepare.ts` L387–L434](apps/daemon/src/actions/prepare.ts#L387-L434): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote that moves the price more than 5% along its route, against a probe at a thousandth of the size, is refused ([L335–L349](apps/daemon/src/actions/prepare.ts#L335-L349); the probe is in [`direct.ts` L171–L187](packages/uniswap/src/direct.ts#L171-L187)).
-- [`prepare.ts` L436–L535](apps/daemon/src/actions/prepare.ts#L436-L535): builds the steps in order: allowance reset, approval, permit, swap ([L450–L477](apps/daemon/src/actions/prepare.ts#L450-L477) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and decodes each step. `finishAction` ([L292–L319](apps/daemon/src/actions/prepare.ts#L292-L319)) checks that every step comes from this account, simulates the bundle and evaluates the policy. Both routes, and every other kind of action, go through the same checks.
-- [`prepare.ts` L119–L247](apps/daemon/src/actions/prepare.ts#L119-L247): the policy inputs. These are the simulated outflow, valued by quoting it into the reference stablecoin, the last 24 hours' spending, a deposit's value quoted into the reference stablecoin and the last 24 hours' deposits, the decoded steps and the action's intent.
-- [`simulate.ts` L69–L217](apps/daemon/src/actions/simulate.ts#L69-L217): simulates every step together with `eth_simulateV1` and reads the balance changes, in all and step by step, from Transfer, Deposit and Withdrawal logs, ERC-721 and ERC-1155 transfers, and any approval the steps grant.
-- [`execute.ts` L60–L203](apps/daemon/src/actions/execute.ts#L60-L203): re-decodes ([L41–L58](apps/daemon/src/actions/execute.ts#L41-L58)), re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
+- [`prepare.ts` L412–L458](apps/daemon/src/actions/prepare.ts#L412-L458): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote that moves the price more than 5% along its route, against a probe at a thousandth of the size, is refused ([L360–L374](apps/daemon/src/actions/prepare.ts#L360-L374); the probe is in [`direct.ts` L169–L185](packages/uniswap/src/direct.ts#L169-L185)).
+- [`prepare.ts` L460–L559](apps/daemon/src/actions/prepare.ts#L460-L559): builds the steps in order: allowance reset, approval, permit, swap ([L474–L501](apps/daemon/src/actions/prepare.ts#L474-L501) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and decodes each step. `finishAction` ([L317–L344](apps/daemon/src/actions/prepare.ts#L317-L344)) checks that every step comes from this account, simulates the bundle and evaluates the policy. Both routes, and every other kind of action, go through the same checks.
+- [`prepare.ts` L144–L272](apps/daemon/src/actions/prepare.ts#L144-L272): the policy inputs. These are the simulated outflow, valued by quoting it into the reference stablecoin, the last 24 hours' spending, a deposit's value quoted into the reference stablecoin and the last 24 hours' deposits, the decoded steps and the action's intent.
+- [`simulate.ts` L69–L230](apps/daemon/src/actions/simulate.ts#L69-L230): simulates every step together with `eth_simulateV1` and reads the balance changes, in all and step by step, from Transfer, Deposit and Withdrawal logs, ERC-721 and ERC-1155 transfers, and any approval the steps grant.
+- [`execute.ts` L59–L202](apps/daemon/src/actions/execute.ts#L59-L202): re-decodes ([L40–L57](apps/daemon/src/actions/execute.ts#L40-L57)), re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
 
 **Agent tools** ([`apps/daemon/src/mcp/tools.ts`](apps/daemon/src/mcp/tools.ts))
 
-- [`find_pools` L143–L197](apps/daemon/src/mcp/tools.ts#L143-L197)
-- [`get_quote` L199–L214](apps/daemon/src/mcp/tools.ts#L199-L214)
-- [`get_price_history` L216–L244](apps/daemon/src/mcp/tools.ts#L216-L244)
-- [`prepare_swap` L339–L363](apps/daemon/src/mcp/tools.ts#L339-L363)
+- [`find_pools` L136–L190](apps/daemon/src/mcp/tools.ts#L136-L190)
+- [`get_quote` L192–L207](apps/daemon/src/mcp/tools.ts#L192-L207)
+- [`get_price_history` L209–L237](apps/daemon/src/mcp/tools.ts#L209-L237)
+- [`prepare_swap` L332–L356](apps/daemon/src/mcp/tools.ts#L332-L356)
 - [`get_positions`, `check_pool` and the liquidity prepare tools](apps/daemon/src/mcp/lp-tools.ts)
 - The wallet tools: [`apps/daemon/src/mcp/wallet-tools.ts`](apps/daemon/src/mcp/wallet-tools.ts), built by [`apps/daemon/src/actions/wallet.ts`](apps/daemon/src/actions/wallet.ts)
 

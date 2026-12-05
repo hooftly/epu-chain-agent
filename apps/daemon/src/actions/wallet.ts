@@ -4,16 +4,17 @@ import {
   AppError,
   type ChainProfile,
   NATIVE_TOKEN,
-  type TxRequest,
 } from "@epu-chain/shared";
 import {
   coerceArgs,
   decodeContractCall,
   decodeStep,
   displayArgs,
+  ERC20_ALLOWANCE_ABI,
   ERC20_APPROVE_ABI,
   ERC20_TRANSFER_ABI,
   functionText,
+  PERMIT2_ALLOWANCE_ABI,
   PERMIT2_APPROVE_ABI,
   parseSignature,
   WETH_ABI,
@@ -25,20 +26,19 @@ import {
   isAddress,
   isHex,
   type PublicClient,
-  parseAbi,
 } from "viem";
 import { mainnet } from "viem/chains";
 import { normalize } from "viem/ens";
 import type { App } from "../app.ts";
-import { ACTION_TTL_MS, finishAction, newActionId, parseAmount } from "./prepare.ts";
+import {
+  accountOnActiveChain,
+  finishAction,
+  newActionId,
+  newActionTiming,
+  parseAmount,
+  txStep,
+} from "./prepare.ts";
 import { resolveToken } from "./tokens.ts";
-
-const ALLOWANCE_ABI = parseAbi([
-  "function allowance(address owner, address spender) view returns (uint256)",
-]);
-const PERMIT2_ALLOWANCE_ABI = parseAbi([
-  "function allowance(address user, address token, address spender) view returns (uint160 amount, uint48 expiration, uint48 nonce)",
-]);
 
 /** An address, or an ENS name and the address it resolves to. */
 export interface Resolved {
@@ -127,28 +127,6 @@ export function spenderName(profile: ChainProfile, spender: string): string | nu
   );
 }
 
-async function context(app: App) {
-  const account = app.wallet.account();
-  if (!account) throw new AppError("BadRequest", "no wallet is set up");
-  const { client, profile } = await app.activeChain();
-  return { account, client, profile };
-}
-
-function step(
-  account: Address,
-  profile: ChainProfile,
-  to: Address,
-  data: Hex,
-  value = 0n,
-): TxRequest {
-  return { to, from: account, data, value, chainId: profile.chainId };
-}
-
-const timing = () => {
-  const now = Date.now();
-  return { createdAt: now, expiresAt: now + ACTION_TTL_MS, txHashes: [] as Hex[] };
-};
-
 export interface SendRequest {
   token: string;
   to: string;
@@ -161,17 +139,17 @@ export async function prepareSend(
   req: SendRequest,
   sessionId: string | null,
 ): Promise<ActionOf<"send">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const token = await resolveToken(client, profile, req.token);
   const amount = parseAmount(req.amount, token.decimals);
   const { address: recipient, ensName } = await resolveAddress(client, profile, req.to);
   if (recipient === account) throw new AppError("BadRequest", "that is this wallet's own address");
   const native = token.address === NATIVE_TOKEN;
   const tx = native
-    ? step(account, profile, recipient, "0x", amount)
-    : step(
-        account,
+    ? txStep(profile, account, recipient, "0x", amount)
+    : txStep(
         profile,
+        account,
         token.address,
         encodeFunctionData({
           abi: ERC20_TRANSFER_ABI,
@@ -201,7 +179,7 @@ export async function prepareSend(
     steps: [tx],
     decoded: [decodeStep(profile, tx)],
     quote: null,
-    ...timing(),
+    ...newActionTiming(),
   });
 }
 
@@ -220,7 +198,7 @@ export async function prepareCall(
   req: CallRequest,
   sessionId: string | null,
 ): Promise<ActionOf<"call">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const { address: target } = await resolveAddress(client, profile, req.to);
   let data: Hex;
   let signature: string | null = null;
@@ -249,7 +227,7 @@ export async function prepareCall(
     throw new AppError("BadRequest", "give a function signature, or raw calldata as data");
   }
   const value = req.value ? parseAmount(req.value, 18, true) : 0n;
-  const tx = step(account, profile, target, data, value);
+  const tx = txStep(profile, account, target, data, value);
   return finishAction(app, {
     id: newActionId(),
     sessionId,
@@ -266,7 +244,7 @@ export async function prepareCall(
     steps: [tx],
     decoded: [decodeContractCall(tx, signature)],
     quote: null,
-    ...timing(),
+    ...newActionTiming(),
   });
 }
 
@@ -288,7 +266,7 @@ export async function readAllowance(
   if (via === "erc20") {
     const amount = await client.readContract({
       address: token,
-      abi: ALLOWANCE_ABI,
+      abi: ERC20_ALLOWANCE_ABI,
       functionName: "allowance",
       args: [owner, spender],
     });
@@ -309,7 +287,7 @@ export async function prepareRevoke(
   req: RevokeRequest,
   sessionId: string | null,
 ): Promise<ActionOf<"revoke">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const token = await resolveToken(client, profile, req.token);
   if (token.address === NATIVE_TOKEN) {
     throw new AppError("BadRequest", `${token.symbol} has no allowances; name an ERC-20 token`);
@@ -332,9 +310,9 @@ export async function prepareRevoke(
   }
   const tx =
     via === "erc20"
-      ? step(
-          account,
+      ? txStep(
           profile,
+          account,
           token.address,
           encodeFunctionData({
             abi: ERC20_APPROVE_ABI,
@@ -342,9 +320,9 @@ export async function prepareRevoke(
             args: [spender, 0n],
           }),
         )
-      : step(
-          account,
+      : txStep(
           profile,
+          account,
           profile.uniswap.permit2,
           encodeFunctionData({
             abi: PERMIT2_APPROVE_ABI,
@@ -370,7 +348,7 @@ export async function prepareRevoke(
     steps: [tx],
     decoded: [decodeStep(profile, tx)],
     quote: null,
-    ...timing(),
+    ...newActionTiming(),
   });
 }
 
@@ -380,20 +358,20 @@ export async function prepareWrap(
   req: { direction: "wrap" | "unwrap"; amount: string },
   sessionId: string | null,
 ): Promise<ActionOf<"wrap"> | ActionOf<"unwrap">> {
-  const { account, profile } = await context(app);
+  const { account, profile } = await accountOnActiveChain(app);
   const amount = parseAmount(req.amount, 18);
   const tx =
     req.direction === "wrap"
-      ? step(
-          account,
+      ? txStep(
           profile,
+          account,
           profile.wrappedNative,
           encodeFunctionData({ abi: WETH_ABI, functionName: "deposit" }),
           amount,
         )
-      : step(
-          account,
+      : txStep(
           profile,
+          account,
           profile.wrappedNative,
           encodeFunctionData({ abi: WETH_ABI, functionName: "withdraw", args: [amount] }),
         );
@@ -406,7 +384,7 @@ export async function prepareWrap(
     steps: [tx],
     decoded: [decodeStep(profile, tx)],
     quote: null,
-    ...timing(),
+    ...newActionTiming(),
   };
   return req.direction === "wrap"
     ? finishAction(app, { ...base, kind: "wrap" as const })

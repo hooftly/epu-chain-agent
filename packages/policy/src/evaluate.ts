@@ -7,6 +7,7 @@ import {
   type Policy,
   SAFETY_VIOLATIONS,
   type SimResult,
+  sameAddress,
   Violation,
 } from "@epu-chain/shared";
 import { isUsd, toMicros } from "./usd.ts";
@@ -79,12 +80,11 @@ export interface PolicyResult {
   violations: Violation[];
 }
 
-const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const includes = (list: readonly string[] | undefined, a: string) =>
-  (list ?? []).some((x) => eq(x, a));
+  (list ?? []).some((x) => sameAddress(x, a));
 
 function deltaOf(sim: SimResult, token: string): bigint {
-  for (const [key, value] of Object.entries(sim.deltas)) if (eq(key, token)) return value;
+  for (const [key, value] of Object.entries(sim.deltas)) if (sameAddress(key, token)) return value;
   return 0n;
 }
 
@@ -174,17 +174,17 @@ function checkSwap(
     switch (decoded.kind) {
       case "erc20Approve":
         expectedTarget = decoded.token;
-        if (!eq(decoded.spender, permit2)) found.add("unexpectedSpender");
-        if (!eq(decoded.token, intent.tokenIn)) found.add("unexpectedSpender");
+        if (!sameAddress(decoded.spender, permit2)) found.add("unexpectedSpender");
+        if (!sameAddress(decoded.token, intent.tokenIn)) found.add("unexpectedSpender");
         break;
       case "permit2Approve":
         expectedTarget = permit2;
-        if (!eq(decoded.spender, router)) found.add("unexpectedSpender");
-        if (!eq(decoded.token, intent.tokenIn)) found.add("unexpectedSpender");
+        if (!sameAddress(decoded.spender, router)) found.add("unexpectedSpender");
+        if (!sameAddress(decoded.token, intent.tokenIn)) found.add("unexpectedSpender");
         break;
       case "routerExecute":
         expectedTarget = router;
-        if (!eq(decoded.router, router)) found.add("contractNotAllowed");
+        if (!sameAddress(decoded.router, router)) found.add("contractNotAllowed");
         break;
       case "wrap":
       case "unwrap":
@@ -195,8 +195,8 @@ function checkSwap(
         found.add("contractNotAllowed");
         continue;
     }
-    if (!eq(to, expectedTarget)) found.add("contractNotAllowed");
-    const inputTokenApproval = decoded.kind === "erc20Approve" && eq(to, intent.tokenIn);
+    if (!sameAddress(to, expectedTarget)) found.add("contractNotAllowed");
+    const inputTokenApproval = decoded.kind === "erc20Approve" && sameAddress(to, intent.tokenIn);
     if (!inputTokenApproval && !includes(contracts, to)) found.add("contractNotAllowed");
   }
 
@@ -228,7 +228,7 @@ function checkWrap(
   const step = onlyStep(i, found);
   if (step) {
     const d = step.decoded;
-    if (d.kind !== intent.kind || !eq(step.to, weth) || d.amount !== intent.amount) {
+    if (d.kind !== intent.kind || !sameAddress(step.to, weth) || d.amount !== intent.amount) {
       found.add("contractNotAllowed");
     }
     if (!includes(policy.allowedContracts[profile.id], weth)) found.add("contractNotAllowed");
@@ -246,27 +246,27 @@ function checkSend(
   const step = onlyStep(i, found);
   if (step) {
     const d = step.decoded;
-    if (eq(intent.token, NATIVE_TOKEN)) {
+    if (sameAddress(intent.token, NATIVE_TOKEN)) {
       if (d.kind !== "nativeTransfer") found.add("contractNotAllowed");
       else {
-        if (!eq(step.to, intent.recipient) || !eq(d.to, intent.recipient)) {
+        if (!sameAddress(step.to, intent.recipient) || !sameAddress(d.to, intent.recipient)) {
           found.add("unexpectedRecipient");
         }
         if (d.amount !== intent.amount) found.add("unexpectedOutflow");
       }
     } else if (
       d.kind !== "erc20Transfer" ||
-      !eq(step.to, intent.token) ||
-      !eq(d.token, intent.token)
+      !sameAddress(step.to, intent.token) ||
+      !sameAddress(d.token, intent.token)
     ) {
       found.add("contractNotAllowed");
     } else {
-      if (!eq(d.to, intent.recipient)) found.add("unexpectedRecipient");
+      if (!sameAddress(d.to, intent.recipient)) found.add("unexpectedRecipient");
       if (d.amount !== intent.amount) found.add("unexpectedOutflow");
     }
   }
   if (!includes(policy.allowedTokens[profile.id], intent.token)) found.add("tokenNotAllowed");
-  if (!policy.recipients.some((r) => eq(r.address, intent.recipient))) {
+  if (!policy.recipients.some((r) => sameAddress(r.address, intent.recipient))) {
     found.add("recipientNotSaved");
   }
   return new Map([[intent.token.toLowerCase(), intent.amount]]);
@@ -282,8 +282,8 @@ function checkCall(
     const d = step.decoded;
     if (
       d.kind !== "contractCall" ||
-      !eq(step.to, intent.target) ||
-      !eq(d.to, intent.target) ||
+      !sameAddress(step.to, intent.target) ||
+      !sameAddress(d.to, intent.target) ||
       d.value !== intent.value
     ) {
       found.add("contractNotAllowed");
@@ -307,13 +307,22 @@ function checkRevoke(
   if (step) {
     const d = step.decoded;
     if (intent.via === "erc20") {
-      if (d.kind !== "erc20Approve" || !eq(step.to, intent.token)) found.add("contractNotAllowed");
-      else if (!eq(d.token, intent.token) || !eq(d.spender, intent.spender) || d.amount !== 0n) {
+      if (d.kind !== "erc20Approve" || !sameAddress(step.to, intent.token))
+        found.add("contractNotAllowed");
+      else if (
+        !sameAddress(d.token, intent.token) ||
+        !sameAddress(d.spender, intent.spender) ||
+        d.amount !== 0n
+      ) {
         found.add("unexpectedSpender");
       }
-    } else if (d.kind !== "permit2Approve" || !eq(step.to, permit2)) {
+    } else if (d.kind !== "permit2Approve" || !sameAddress(step.to, permit2)) {
       found.add("contractNotAllowed");
-    } else if (!eq(d.token, intent.token) || !eq(d.spender, intent.spender) || d.amount !== 0n) {
+    } else if (
+      !sameAddress(d.token, intent.token) ||
+      !sameAddress(d.spender, intent.spender) ||
+      d.amount !== 0n
+    ) {
       found.add("unexpectedSpender");
     }
   }
@@ -336,19 +345,19 @@ function checkLiquidity(
   const contracts = policy.allowedContracts[profile.id];
   const manager =
     intent.version === "v3" ? profile.uniswap.v3PositionManager : profile.uniswap.v4PositionManager;
-  if (!manager || !eq(intent.manager, manager)) found.add("contractNotAllowed");
+  if (!manager || !sameAddress(intent.manager, manager)) found.add("contractNotAllowed");
   if (!includes(contracts, intent.manager)) found.add("contractNotAllowed");
   const adds = intent.op === "open" || intent.op === "add";
-  const paid = [intent.token0, intent.token1].filter((t) => !eq(t, NATIVE_TOKEN));
+  const paid = [intent.token0, intent.token1].filter((t) => !sameAddress(t, NATIVE_TOKEN));
   // v3 takes tokens with an ERC-20 allowance; v4 through Permit2.
   const erc20Spender = intent.version === "v3" ? intent.manager : permit2;
   // The most of a token the deposit may take; nothing for anything else.
   const maxOf = (t: Address) =>
     !adds
       ? 0n
-      : eq(t, intent.token0)
+      : sameAddress(t, intent.token0)
         ? intent.amount0Max
-        : eq(t, intent.token1)
+        : sameAddress(t, intent.token1)
           ? intent.amount1Max
           : 0n;
 
@@ -356,26 +365,26 @@ function checkLiquidity(
   for (const { to, decoded: d } of i.action.steps) {
     switch (d.kind) {
       case "erc20Approve":
-        if (!eq(to, d.token) || !includes(paid, d.token)) found.add("contractNotAllowed");
-        if (!adds || !eq(d.spender, erc20Spender)) found.add("unexpectedSpender");
+        if (!sameAddress(to, d.token) || !includes(paid, d.token)) found.add("contractNotAllowed");
+        if (!adds || !sameAddress(d.spender, erc20Spender)) found.add("unexpectedSpender");
         // A v3 approval is to the position manager itself, so it may cover the deposit only (or
         // reset to zero first). A v4 one is to Permit2, as for a swap; Permit2's own is bounded.
         if (intent.version === "v3" && d.amount !== 0n && d.amount > maxOf(d.token))
           found.add("contractNotAllowed");
         break;
       case "permit2Approve":
-        if (intent.version !== "v4" || !eq(to, permit2) || !includes(contracts, permit2))
+        if (intent.version !== "v4" || !sameAddress(to, permit2) || !includes(contracts, permit2))
           found.add("contractNotAllowed");
-        if (!adds || !includes(paid, d.token) || !eq(d.spender, intent.manager))
+        if (!adds || !includes(paid, d.token) || !sameAddress(d.spender, intent.manager))
           found.add("unexpectedSpender");
         if (d.amount > maxOf(d.token)) found.add("contractNotAllowed");
         break;
       case "liquidity": {
         calls++;
-        const sameToken = (a: Address | null, b: Address) => a === null || eq(a, b);
+        const sameToken = (a: Address | null, b: Address) => a === null || sameAddress(a, b);
         if (
-          !eq(to, intent.manager) ||
-          !eq(d.manager, intent.manager) ||
+          !sameAddress(to, intent.manager) ||
+          !sameAddress(d.manager, intent.manager) ||
           d.version !== intent.version ||
           d.op !== intent.op ||
           (intent.op === "open" ? d.tokenId !== null : d.tokenId !== intent.tokenId) ||
@@ -385,7 +394,7 @@ function checkLiquidity(
         ) {
           found.add("contractNotAllowed");
         }
-        if (d.recipients.some((r) => !eq(r, account))) found.add("unexpectedRecipient");
+        if (d.recipients.some((r) => !sameAddress(r, account))) found.add("unexpectedRecipient");
         // ETH sent with the call pays a native side of the deposit, up to its maximum.
         if (d.value > maxOf(NATIVE_TOKEN as Address)) found.add("contractNotAllowed");
         break;
@@ -395,7 +404,7 @@ function checkLiquidity(
     }
   }
   if (calls !== 1) found.add("contractNotAllowed");
-  if (intent.tokenId !== null && !(i.positionOwner && eq(i.positionOwner, account))) {
+  if (intent.tokenId !== null && !(i.positionOwner && sameAddress(i.positionOwner, account))) {
     found.add("unexpectedRecipient");
   }
   const tokens = policy.allowedTokens[profile.id];
@@ -432,20 +441,24 @@ function checkRebalance(
   const contracts = policy.allowedContracts[profile.id];
   const manager =
     intent.version === "v3" ? profile.uniswap.v3PositionManager : profile.uniswap.v4PositionManager;
-  if (!manager || !eq(intent.manager, manager)) found.add("contractNotAllowed");
+  if (!manager || !sameAddress(intent.manager, manager)) found.add("contractNotAllowed");
   if (!includes(contracts, intent.manager)) found.add("contractNotAllowed");
   const pair = [intent.token0, intent.token1];
-  const paid = pair.filter((t) => !eq(t, NATIVE_TOKEN));
+  const paid = pair.filter((t) => !sameAddress(t, NATIVE_TOKEN));
   const swap = intent.swap ?? null;
   if (
     swap &&
     (!includes(pair, swap.tokenIn) ||
       !includes(pair, swap.tokenOut) ||
-      eq(swap.tokenIn, swap.tokenOut))
+      sameAddress(swap.tokenIn, swap.tokenOut))
   )
     found.add("contractNotAllowed");
   const maxOf = (t: Address) =>
-    eq(t, intent.token0) ? intent.amount0Max : eq(t, intent.token1) ? intent.amount1Max : 0n;
+    sameAddress(t, intent.token0)
+      ? intent.amount0Max
+      : sameAddress(t, intent.token1)
+        ? intent.amount1Max
+        : 0n;
   const steps = i.action.steps;
   let removes = 0;
   let opens = 0;
@@ -453,10 +466,10 @@ function checkRebalance(
   for (const [k, { to, decoded: d }] of steps.entries()) {
     switch (d.kind) {
       case "liquidity": {
-        const sameToken = (a: Address | null, b: Address) => a === null || eq(a, b);
+        const sameToken = (a: Address | null, b: Address) => a === null || sameAddress(a, b);
         const samePool =
-          eq(to, intent.manager) &&
-          eq(d.manager, intent.manager) &&
+          sameAddress(to, intent.manager) &&
+          sameAddress(d.manager, intent.manager) &&
           d.version === intent.version &&
           sameToken(d.token0, intent.token0) &&
           sameToken(d.token1, intent.token1) &&
@@ -472,35 +485,40 @@ function checkRebalance(
         } else {
           found.add("contractNotAllowed");
         }
-        if (d.recipients.some((r) => !eq(r, account))) found.add("unexpectedRecipient");
+        if (d.recipients.some((r) => !sameAddress(r, account))) found.add("unexpectedRecipient");
         break;
       }
       case "routerExecute": {
         swaps++;
-        if (!swap || !eq(to, router) || !eq(d.router, router) || !includes(contracts, router)) {
+        if (
+          !swap ||
+          !sameAddress(to, router) ||
+          !sameAddress(d.router, router) ||
+          !includes(contracts, router)
+        ) {
           found.add("contractNotAllowed");
           break;
         }
-        const native = eq(swap.tokenIn, NATIVE_TOKEN) ? swap.amountIn : 0n;
+        const native = sameAddress(swap.tokenIn, NATIVE_TOKEN) ? swap.amountIn : 0n;
         if (d.value > native) found.add("contractNotAllowed");
         // What this step alone moved: at least the minimum out, no more than the amount in, and
         // nothing else spent.
         const own = Object.entries(sim.stepDeltas[k] ?? {});
-        const out = own.find(([t]) => eq(t, swap.tokenOut))?.[1] ?? 0n;
+        const out = own.find(([t]) => sameAddress(t, swap.tokenOut))?.[1] ?? 0n;
         if (out < minimumOut(swap.quotedOut, policy.maxSlippageBps))
           found.add("outputBelowMinimum");
         for (const [t, delta] of own)
-          if (delta < 0n && (!eq(t, swap.tokenIn) || -delta > swap.amountIn))
+          if (delta < 0n && (!sameAddress(t, swap.tokenIn) || -delta > swap.amountIn))
             found.add("unexpectedOutflow");
         break;
       }
       case "erc20Approve": {
-        if (!eq(to, d.token) || !includes(paid, d.token)) found.add("contractNotAllowed");
-        const forSwap = swap !== null && eq(d.token, swap.tokenIn);
-        if (eq(d.spender, permit2)) {
+        if (!sameAddress(to, d.token) || !includes(paid, d.token)) found.add("contractNotAllowed");
+        const forSwap = swap !== null && sameAddress(d.token, swap.tokenIn);
+        if (sameAddress(d.spender, permit2)) {
           // Permit2 takes the swap's input, and a v4 deposit; what it may pass on is bounded.
           if (!forSwap && intent.version !== "v4") found.add("unexpectedSpender");
-        } else if (intent.version === "v3" && eq(d.spender, intent.manager)) {
+        } else if (intent.version === "v3" && sameAddress(d.spender, intent.manager)) {
           if (d.amount !== 0n && d.amount > maxOf(d.token)) found.add("contractNotAllowed");
         } else {
           found.add("unexpectedSpender");
@@ -508,12 +526,13 @@ function checkRebalance(
         break;
       }
       case "permit2Approve": {
-        if (!eq(to, permit2) || !includes(contracts, permit2)) found.add("contractNotAllowed");
+        if (!sameAddress(to, permit2) || !includes(contracts, permit2))
+          found.add("contractNotAllowed");
         if (!includes(paid, d.token)) found.add("unexpectedSpender");
-        if (eq(d.spender, router)) {
-          if (!swap || !eq(d.token, swap.tokenIn)) found.add("unexpectedSpender");
+        if (sameAddress(d.spender, router)) {
+          if (!swap || !sameAddress(d.token, swap.tokenIn)) found.add("unexpectedSpender");
           else if (d.amount > swap.amountIn) found.add("contractNotAllowed");
-        } else if (intent.version === "v4" && eq(d.spender, intent.manager)) {
+        } else if (intent.version === "v4" && sameAddress(d.spender, intent.manager)) {
           if (d.amount > maxOf(d.token)) found.add("contractNotAllowed");
         } else {
           found.add("unexpectedSpender");
@@ -525,7 +544,7 @@ function checkRebalance(
     }
   }
   if (removes !== 1 || opens !== 1 || swaps !== (swap ? 1 : 0)) found.add("contractNotAllowed");
-  if (!(i.positionOwner && eq(i.positionOwner, account))) found.add("unexpectedRecipient");
+  if (!(i.positionOwner && sameAddress(i.positionOwner, account))) found.add("unexpectedRecipient");
   const tokens = policy.allowedTokens[profile.id];
   if (!includes(tokens, intent.token0) || !includes(tokens, intent.token1)) {
     found.add("tokenNotAllowed");

@@ -6,6 +6,7 @@ import {
   type LiquiditySummary,
   NATIVE_TOKEN,
   type RebalanceDetail,
+  sameAddress,
   type TokenInfo,
   type TxRequest,
 } from "@epu-chain/shared";
@@ -15,6 +16,7 @@ import {
   decodeStep,
   deepestByReserves,
   directApprovals,
+  ERC20_BALANCE_ABI,
   findV3Pools,
   findV4Pools,
   liquidityForAmounts,
@@ -47,13 +49,15 @@ import { formatUnits, type Hex, type PublicClient, parseAbi, zeroAddress } from 
 import type { App } from "../app.ts";
 import { quoteIsToken0, rangePrices, token } from "../mcp/positions.ts";
 import {
-  ACTION_TTL_MS,
+  accountOnActiveChain,
   finishAction,
   marketQuote,
   newActionId,
+  newActionTiming,
   OWNER_OF_ABI,
   parseAmount,
   refuseHighImpact,
+  txStep,
 } from "./prepare.ts";
 import { resolveToken } from "./tokens.ts";
 
@@ -63,13 +67,10 @@ const DEADLINE_S = 30n * 60n;
 const SLOT0_ABI = parseAbi([
   "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16, uint16, uint16, uint8, bool)",
 ]);
-const BALANCE_ABI = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 const POOL_LIQUIDITY_ABI = parseAbi(["function liquidity() view returns (uint128)"]);
 const STATE_VIEW_LIQUIDITY_ABI = parseAbi([
   "function getLiquidity(bytes32 poolId) view returns (uint128)",
 ]);
-
-const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** The pool an action uses, with its tokens in pool order and its price when read. */
 export interface PoolState {
@@ -101,20 +102,7 @@ export interface OpenRequest {
   amountB?: string;
 }
 
-async function context(app: App) {
-  const account = app.wallet.account();
-  if (!account) throw new AppError("BadRequest", "no wallet is set up");
-  const { client, profile } = await app.activeChain();
-  return { account, client, profile };
-}
-
 const deadline = () => BigInt(Math.floor(Date.now() / 1000)) + DEADLINE_S;
-const timing = () => {
-  const now = Date.now();
-  return { createdAt: now, expiresAt: now + ACTION_TTL_MS, txHashes: [] as Hex[] };
-};
-const step = (profile: ChainProfile, from: Address, to: Address, data: Hex, value = 0n) =>
-  ({ to, from, data, value, chainId: profile.chainId }) satisfies TxRequest;
 
 /** The pool to open a position in: by fee tier when given, else the pair's deepest. */
 async function openPool(
@@ -128,7 +116,7 @@ async function openPool(
   const tier = fee === null ? "" : ` with a ${req.feePct}% fee`;
   if (req.version === "v3") {
     const [ta, tb] = [poolToken(profile, a.address), poolToken(profile, b.address)];
-    if (eq(ta, tb)) throw new AppError("BadRequest", "a pool needs two different tokens");
+    if (sameAddress(ta, tb)) throw new AppError("BadRequest", "a pool needs two different tokens");
     const pools = await findV3Pools(client, profile, ta, tb);
     const pool =
       fee === null ? await deepestByReserves(client, pools) : pools.find((p) => p.fee === fee);
@@ -369,22 +357,89 @@ async function requireBalance(
   need: bigint,
 ) {
   if (need === 0n) return;
-  const held = eq(t.address, NATIVE_TOKEN)
+  const held = sameAddress(t.address, NATIVE_TOKEN)
     ? await client.getBalance({ address: account })
     : await client.readContract({
         address: t.address,
-        abi: BALANCE_ABI,
+        abi: ERC20_BALANCE_ABI,
         functionName: "balanceOf",
         args: [account],
       });
   if (held >= need) return;
-  const wrap = eq(t.address, profile.wrappedNative)
+  const wrap = sameAddress(t.address, profile.wrappedNative)
     ? " The v3 position manager takes WETH, not ETH: wrap some first with prepare_wrap."
     : "";
   throw new AppError(
     "BadRequest",
     `this needs up to ${formatUnits(need, t.decimals)} ${t.symbol} and the account holds ${formatUnits(held, t.decimals)}.${wrap}`,
   );
+}
+
+/** Refuse a deposit the account cannot pay at its maximums. */
+async function requireDepositBalances(
+  client: PublicClient,
+  profile: ChainProfile,
+  account: Address,
+  pool: PoolState,
+  names: Labels,
+  max: { amount0: bigint; amount1: bigint },
+) {
+  await requireBalance(
+    client,
+    profile,
+    account,
+    { ...names.t0, address: pool.key.currency0 },
+    max.amount0,
+  );
+  await requireBalance(
+    client,
+    profile,
+    account,
+    { ...names.t1, address: pool.key.currency1 },
+    max.amount1,
+  );
+}
+
+/** The call minting a position over the range, sized as `size`, owned by and paid from the account. */
+function mintStep(
+  profile: ChainProfile,
+  account: Address,
+  pool: PoolState,
+  tickLower: number,
+  tickUpper: number,
+  size: ReturnType<typeof sizeDeposit>,
+): TxRequest {
+  if (pool.version === "v3") {
+    return txStep(
+      profile,
+      account,
+      pool.manager,
+      v3MintData({
+        token0: pool.key.currency0,
+        token1: pool.key.currency1,
+        fee: pool.key.fee,
+        tickLower,
+        tickUpper,
+        amount0Desired: size.max.amount0,
+        amount1Desired: size.max.amount1,
+        amount0Min: size.min.amount0,
+        amount1Min: size.min.amount1,
+        recipient: account,
+        deadline: deadline(),
+      }),
+    );
+  }
+  const { data, value } = v4MintData({
+    key: pool.key,
+    tickLower,
+    tickUpper,
+    liquidity: size.liquidity,
+    amount0Max: size.max.amount0,
+    amount1Max: size.max.amount1,
+    owner: account,
+    deadline: deadline(),
+  });
+  return txStep(profile, account, pool.manager, data, value);
 }
 
 /**
@@ -477,7 +532,7 @@ async function depositApprovals(
     [pool.key.currency0, max.amount0],
     [pool.key.currency1, max.amount1],
   ] as const) {
-    if (amount === 0n || eq(currency, NATIVE_TOKEN)) continue;
+    if (amount === 0n || sameAddress(currency, NATIVE_TOKEN)) continue;
     out.push(
       ...(pool.version === "v3"
         ? await v3Approvals(client, profile, { account, token: currency, amount })
@@ -578,13 +633,13 @@ async function draftOf(
     steps,
     decoded: steps.map((s) => decodeStep(profile, s)),
     quote: null,
-    ...timing(),
+    ...newActionTiming(),
   });
 }
 
 /** A new position as asked: its pool, range and deposit, before any check or transaction. */
 async function planOpen(app: App, req: OpenRequest) {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   if (req.amountA === undefined && req.amountB === undefined)
     throw new AppError("BadRequest", "give an amount of at least one of the two tokens");
   const [a, b] = await Promise.all([
@@ -592,7 +647,7 @@ async function planOpen(app: App, req: OpenRequest) {
     resolveToken(client, profile, req.tokenB),
   ]);
   const pool = await openPool(client, profile, a, b, req);
-  const aIs0 = eq(inPool(profile, pool, a.address), pool.key.currency0);
+  const aIs0 = sameAddress(inPool(profile, pool, a.address), pool.key.currency0);
   const { tickLower, tickUpper } = rangeTicks(req.range, pool, aIs0);
   const amountA = req.amountA === undefined ? null : parseAmount(req.amountA, a.decimals);
   const amountB = req.amountB === undefined ? null : parseAmount(req.amountB, b.decimals);
@@ -625,56 +680,10 @@ export async function prepareOpen(
     req,
   );
   const market = await checkMarket(app, client, profile, account, pool, size.expected, names);
-  await requireBalance(
-    client,
-    profile,
-    account,
-    { ...names.t0, address: pool.key.currency0 },
-    size.max.amount0,
-  );
-  await requireBalance(
-    client,
-    profile,
-    account,
-    { ...names.t1, address: pool.key.currency1 },
-    size.max.amount1,
-  );
+  await requireDepositBalances(client, profile, account, pool, names, size.max);
 
   const steps = await depositApprovals(client, profile, account, pool, size.max);
-  if (pool.version === "v3") {
-    steps.push(
-      step(
-        profile,
-        account,
-        pool.manager,
-        v3MintData({
-          token0: pool.key.currency0,
-          token1: pool.key.currency1,
-          fee: pool.key.fee,
-          tickLower,
-          tickUpper,
-          amount0Desired: size.max.amount0,
-          amount1Desired: size.max.amount1,
-          amount0Min: size.min.amount0,
-          amount1Min: size.min.amount1,
-          recipient: account,
-          deadline: deadline(),
-        }),
-      ),
-    );
-  } else {
-    const { data, value } = v4MintData({
-      key: pool.key,
-      tickLower,
-      tickUpper,
-      liquidity: size.liquidity,
-      amount0Max: size.max.amount0,
-      amount1Max: size.max.amount1,
-      owner: account,
-      deadline: deadline(),
-    });
-    steps.push(step(profile, account, pool.manager, data, value));
-  }
+  steps.push(mintStep(profile, account, pool, tickLower, tickUpper, size));
   const summary = summaryOf(
     profile,
     pool,
@@ -727,7 +736,7 @@ export async function checkPool(app: App, req: OpenRequest) {
             amount: formatUnits(
               await client.readContract({
                 address: t.address,
-                abi: BALANCE_ABI,
+                abi: ERC20_BALANCE_ABI,
                 functionName: "balanceOf",
                 args: [pool.id as Address],
               }),
@@ -780,7 +789,7 @@ export async function checkPool(app: App, req: OpenRequest) {
  * Anything else is refused by name.
  */
 export async function ownedPosition(app: App, version: "v3" | "v4", id: bigint): Promise<Position> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   let p: Position | undefined;
   if (version === "v3") {
     const owner = await client
@@ -791,7 +800,7 @@ export async function ownedPosition(app: App, version: "v3" | "v4", id: bigint):
         args: [id],
       })
       .catch(() => null);
-    if (!owner || !eq(owner, account))
+    if (!owner || !sameAddress(owner, account))
       throw new AppError("BadRequest", `this account does not own v3 position #${id}`);
     p = (await v3Positions(client, profile, account, { ids: [id] })).positions[0];
   } else {
@@ -862,7 +871,7 @@ export async function prepareAdd(
   req: { version: "v3" | "v4"; positionId: string; token: string; amount: string },
   sessionId: string | null,
 ): Promise<ActionOf<"liquidity">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const id = BigInt(req.positionId);
   const p = await ownedPosition(app, req.version, id);
   const pool = await positionPool(client, profile, p);
@@ -870,7 +879,11 @@ export async function prepareAdd(
   const symbols: [string, string] = [names.t0.symbol, names.t1.symbol];
   const t = await resolveToken(client, profile, req.token);
   const at = inPool(profile, pool, t.address);
-  const side = eq(at, pool.key.currency0) ? 0 : eq(at, pool.key.currency1) ? 1 : null;
+  const side = sameAddress(at, pool.key.currency0)
+    ? 0
+    : sameAddress(at, pool.key.currency1)
+      ? 1
+      : null;
   if (side === null)
     throw new AppError(
       "BadRequest",
@@ -888,25 +901,12 @@ export async function prepareAdd(
     symbols,
   );
   const market = await checkMarket(app, client, profile, account, pool, size.expected, names);
-  await requireBalance(
-    client,
-    profile,
-    account,
-    { ...names.t0, address: pool.key.currency0 },
-    size.max.amount0,
-  );
-  await requireBalance(
-    client,
-    profile,
-    account,
-    { ...names.t1, address: pool.key.currency1 },
-    size.max.amount1,
-  );
+  await requireDepositBalances(client, profile, account, pool, names, size.max);
 
   const steps = await depositApprovals(client, profile, account, pool, size.max);
   if (pool.version === "v3") {
     steps.push(
-      step(
+      txStep(
         profile,
         account,
         pool.manager,
@@ -930,7 +930,7 @@ export async function prepareAdd(
       owner: account,
       deadline: deadline(),
     });
-    steps.push(step(profile, account, pool.manager, data, value));
+    steps.push(txStep(profile, account, pool.manager, data, value));
   }
   const summary = summaryOf(
     profile,
@@ -968,7 +968,7 @@ export async function prepareRemove(
   req: { version: "v3" | "v4"; positionId: string; percent: number | null },
   sessionId: string | null,
 ): Promise<ActionOf<"liquidity">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const id = BigInt(req.positionId);
   const p = await ownedPosition(app, req.version, id);
   const pool = await positionPool(client, profile, p);
@@ -1029,7 +1029,7 @@ export async function prepareRemove(
     poolShare: null,
   });
   return draftOf(app, sessionId, account, profile, summary, [
-    step(profile, account, pool.manager, data),
+    txStep(profile, account, pool.manager, data),
   ]);
 }
 
@@ -1054,7 +1054,7 @@ export async function prepareRebalance(
   req: { version: "v3" | "v4"; positionId: string; range: RangeRequest },
   sessionId: string | null,
 ): Promise<ActionOf<"liquidity">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const id = BigInt(req.positionId);
   const p = await ownedPosition(app, req.version, id);
   if (p.liquidity === 0n)
@@ -1116,7 +1116,7 @@ export async function prepareRebalance(
   let h0 = g0;
   let h1 = g1;
   let postPool: PoolState = pool;
-  const steps: TxRequest[] = [step(profile, account, pool.manager, removeData)];
+  const steps: TxRequest[] = [txStep(profile, account, pool.manager, removeData)];
   if (value > 0 && sellValue / value >= MIN_SWAP_SHARE) {
     const zeroFor1 = sell0 > 0;
     const amountIn = zeroFor1
@@ -1143,7 +1143,7 @@ export async function prepareRebalance(
       h0 = g0 + quote.minimumOut;
     }
     // The pool's price after the swap, when the route runs through it.
-    const k = quote.hops.findIndex((h) => pool.id !== undefined && eq(h.pool, pool.id));
+    const k = quote.hops.findIndex((h) => pool.id !== undefined && sameAddress(h.pool, pool.id));
     const after = k >= 0 ? quote.sqrtPricesAfter[k] : undefined;
     if (after) postPool = { ...pool, sqrtPriceX96: after, tick: tickAtSqrtRatio(after) };
     const now = BigInt(Math.floor(Date.now() / 1000));
@@ -1189,41 +1189,8 @@ export async function prepareRebalance(
   const approvals = await depositApprovals(client, profile, account, postPool, size.max);
   // A v4 deposit and the swap may both need the same ERC-20 allowance to Permit2.
   for (const a of approvals)
-    if (!steps.some((s) => eq(s.to, a.to) && s.data === a.data)) steps.push(a);
-  if (pool.version === "v3") {
-    steps.push(
-      step(
-        profile,
-        account,
-        pool.manager,
-        v3MintData({
-          token0: pool.key.currency0,
-          token1: pool.key.currency1,
-          fee: pool.key.fee,
-          tickLower,
-          tickUpper,
-          amount0Desired: size.max.amount0,
-          amount1Desired: size.max.amount1,
-          amount0Min: size.min.amount0,
-          amount1Min: size.min.amount1,
-          recipient: account,
-          deadline: deadline(),
-        }),
-      ),
-    );
-  } else {
-    const { data, value: ethValue } = v4MintData({
-      key: pool.key,
-      tickLower,
-      tickUpper,
-      liquidity: size.liquidity,
-      amount0Max: size.max.amount0,
-      amount1Max: size.max.amount1,
-      owner: account,
-      deadline: deadline(),
-    });
-    steps.push(step(profile, account, pool.manager, data, ethValue));
-  }
+    if (!steps.some((s) => sameAddress(s.to, a.to) && s.data === a.data)) steps.push(a);
+  steps.push(mintStep(profile, account, pool, tickLower, tickUpper, size));
 
   const from = rangePrices(profile, names.t0, names.t1, { ...p, sqrtPriceX96: pool.sqrtPriceX96 });
   const summary = summaryOf(
