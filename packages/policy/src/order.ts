@@ -1,0 +1,145 @@
+import { type Address, type ChainProfile, NATIVE_TOKEN, type Policy } from "@epu-chain/shared";
+import { isUsd } from "./usd.ts";
+
+const lower = (xs: readonly string[] | undefined) =>
+  new Set((xs ?? []).map((x) => x.toLowerCase()));
+
+function subset(next: readonly string[] | undefined, prev: readonly string[] | undefined): boolean {
+  const allowed = lower(prev);
+  for (const x of lower(next)) if (!allowed.has(x)) return false;
+  return true;
+}
+
+function sameSet(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  return subset(a, b) && subset(b, a);
+}
+
+function mapSubset(next: Record<string, Address[]>, prev: Record<string, Address[]>): boolean {
+  return Object.keys(next).every((k) => subset(next[k], prev[k]));
+}
+
+function mapSame(a: Record<string, Address[]>, b: Record<string, Address[]>): boolean {
+  return mapSubset(a, b) && mapSubset(b, a);
+}
+
+/** Auto-lock as minutes, with "never" as infinity. */
+const lockMinutes = (p: Policy) => p.autoLockMinutes ?? Number.POSITIVE_INFINITY;
+
+/**
+ * True when every field of `next` is no more permissive than in `prev`. Any other change is a
+ * Loosening Change and needs the owner's password (Requirement 13.2).
+ */
+export function isTightening(prev: Policy, next: Policy): boolean {
+  return (
+    next.version === prev.version &&
+    (next.approvalMode === "ask" || prev.approvalMode === "autopilot") &&
+    (next.paused || !prev.paused) &&
+    subset(next.allowedChains, prev.allowedChains) &&
+    mapSubset(next.allowedTokens, prev.allowedTokens) &&
+    mapSubset(next.allowedContracts, prev.allowedContracts) &&
+    next.perTxCapUsd <= prev.perTxCapUsd &&
+    next.dailyCapUsd <= prev.dailyCapUsd &&
+    next.maxSlippageBps <= prev.maxSlippageBps &&
+    lockMinutes(next) <= lockMinutes(prev)
+  );
+}
+
+/** Equality as the tightening order sees it: lists compare as sets of lowercase strings. */
+export function samePolicy(a: Policy, b: Policy): boolean {
+  return (
+    a.version === b.version &&
+    a.approvalMode === b.approvalMode &&
+    a.paused === b.paused &&
+    sameSet(a.allowedChains, b.allowedChains) &&
+    mapSame(a.allowedTokens, b.allowedTokens) &&
+    mapSame(a.allowedContracts, b.allowedContracts) &&
+    a.perTxCapUsd === b.perTxCapUsd &&
+    a.dailyCapUsd === b.dailyCapUsd &&
+    a.maxSlippageBps === b.maxSlippageBps &&
+    lockMinutes(a) === lockMinutes(b)
+  );
+}
+
+/** Changes that can only make the Policy stricter. Used by the no-password routes. */
+export type TighteningOp =
+  | { op: "pause" }
+  | { op: "askMode" }
+  | { op: "removeChain"; profileId: string }
+  | { op: "removeToken"; profileId: string; token: Address }
+  | { op: "removeContract"; profileId: string; contract: Address }
+  | { op: "lowerPerTxCap"; usd: number }
+  | { op: "lowerDailyCap"; usd: number }
+  | { op: "lowerSlippage"; bps: number }
+  | { op: "shortenAutoLock"; minutes: number };
+
+const without = (xs: Address[] | undefined, x: string) =>
+  (xs ?? []).filter((y) => y.toLowerCase() !== x.toLowerCase());
+
+/**
+ * Apply a tightening operation. A value that would loosen the Policy, or that is not valid for
+ * the field, leaves that field unchanged.
+ */
+export function tighten(p: Policy, change: TighteningOp): Policy {
+  switch (change.op) {
+    case "pause":
+      return { ...p, paused: true };
+    case "askMode":
+      return { ...p, approvalMode: "ask" };
+    case "removeChain":
+      return { ...p, allowedChains: p.allowedChains.filter((c) => c !== change.profileId) };
+    case "removeToken":
+      return {
+        ...p,
+        allowedTokens: {
+          ...p.allowedTokens,
+          [change.profileId]: without(p.allowedTokens[change.profileId], change.token),
+        },
+      };
+    case "removeContract":
+      return {
+        ...p,
+        allowedContracts: {
+          ...p.allowedContracts,
+          [change.profileId]: without(p.allowedContracts[change.profileId], change.contract),
+        },
+      };
+    case "lowerPerTxCap":
+      return isUsd(change.usd) ? { ...p, perTxCapUsd: Math.min(p.perTxCapUsd, change.usd) } : p;
+    case "lowerDailyCap":
+      return isUsd(change.usd) ? { ...p, dailyCapUsd: Math.min(p.dailyCapUsd, change.usd) } : p;
+    case "lowerSlippage":
+      return Number.isInteger(change.bps) && change.bps >= 0
+        ? { ...p, maxSlippageBps: Math.min(p.maxSlippageBps, change.bps) }
+        : p;
+    case "shortenAutoLock":
+      return Number.isInteger(change.minutes) && change.minutes > 0
+        ? { ...p, autoLockMinutes: Math.min(lockMinutes(p), change.minutes) }
+        : p;
+  }
+}
+
+/** Contracts a fresh Policy allows on a profile: the pinned router, Permit2 and the wrapped native token. */
+export function defaultContracts(profile: ChainProfile): Address[] {
+  return [profile.uniswap.universalRouter.address, profile.uniswap.permit2, profile.wrappedNative];
+}
+
+/**
+ * The Policy a new install starts with: Ask Every Time, the profile's own tokens plus the native
+ * asset, small caps, 0.5% slippage and a 30-minute auto-lock. The owner loosens it deliberately.
+ */
+export function defaultPolicy(profiles: ChainProfile[]): Policy {
+  return {
+    version: 1,
+    approvalMode: "ask",
+    paused: false,
+    allowedChains: profiles.map((p) => p.id),
+    allowedTokens: Object.fromEntries(
+      profiles.map((p) => [p.id, [NATIVE_TOKEN as Address, ...p.tokens.map((t) => t.address)]]),
+    ),
+    allowedContracts: Object.fromEntries(profiles.map((p) => [p.id, defaultContracts(p)])),
+    perTxCapUsd: 100,
+    dailyCapUsd: 500,
+    maxSlippageBps: 50,
+    autoLockMinutes: 30,
+  };
+}

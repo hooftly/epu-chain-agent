@@ -1,0 +1,26 @@
+{
+  "status": 404,
+  "headers": {
+    "x-ratelimit-limit": "6",
+    "x-ratelimit-remaining": "5"
+  },
+  "request": {
+    "tokenInChainId": 1,
+    "tokenOutChainId": 1,
+    "swapper": "0x8EB8a3b98659Cce290402893d0123abb75E3ab28",
+    "slippageTolerance": 0.5,
+    "routingPreference": "BEST_PRICE",
+    "protocols": ["V2", "V3", "V4"],
+    "generatePermitAsTransaction": true,
+    "permitAmount": "EXACT",
+    "type": "EXACT_INPUT",
+    "amount": "1000",
+    "tokenIn": "0x000000000000000000000000000000000000dEaD",
+    "tokenOut": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+  },
+  "response": {
+    "errorCode": "NoRouteFoundError",
+    "detail": "No route with sufficient liquidity was found for this pair.",
+    "requestId": "2fd49ee9ac186995c7c96eabfb6729fe"
+  }
+}

@@ -1,0 +1,190 @@
+import {
+  Activity,
+  CircleCheck,
+  CircleSlash,
+  MessageSquare,
+  Plus,
+  Settings,
+  Wallet,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { api, type Conversation, type InferenceSource, type ModelConnection } from "../api.ts";
+import { ago } from "../format.ts";
+import { useApp, useEvents } from "../state.tsx";
+import { Badge, Button, Empty, ErrorText, Modal } from "./ui.tsx";
+
+export const REASONS: Record<string, string> = {
+  notInstalled: "The CLI is not installed",
+  belowMinimumVersion: "The CLI is older than the tested version",
+  notSignedIn: "Not signed in; run the CLI's login once",
+  endpointUnreachable: "The endpoint could not be reached",
+  keyRejected: "The API key was rejected",
+  keyMissing: "Add an API key in Settings → Connections",
+  lockdownFailed: "This Codex version can't be restricted to the app's tools, so it is off",
+};
+
+/** Why a connection is unavailable, with the sign-in step for Codex. */
+export function reasonText(c: { harness: string; reason?: string }): string {
+  if (c.harness === "codex" && c.reason === "notSignedIn")
+    return "Not signed in; run `epu-chain login codex` in a terminal";
+  return REASONS[c.reason ?? ""] ?? c.reason ?? "";
+}
+
+function NewConversation({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { setView } = useApp();
+  const [connections, setConnections] = useState<ModelConnection[] | null>(null);
+  const [models, setModels] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setConnections(null);
+    setError(null);
+    api
+      .connections()
+      .then(setConnections)
+      .catch((e) => setError(e));
+  }, [open]);
+
+  const start = async (c: ModelConnection) => {
+    let source: InferenceSource = c.source;
+    const model = models[c.id];
+    if (model && (source.kind === "anthropic-api" || source.kind === "openai-compatible"))
+      source = { ...source, model };
+    setBusy(c.id);
+    setError(null);
+    try {
+      const conv = await api.createConversation(source);
+      setView({ kind: "chat", id: conv.id });
+      onClose();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="New conversation">
+      <p className="muted small">
+        Pick how the agent runs. Subscriptions use your own signed-in CLI; API keys and endpoints go
+        through the app's relay so the agent never holds the key.
+      </p>
+      {connections === null && !error ? <div className="muted">Checking connections…</div> : null}
+      <ul className="connections">
+        {connections?.map((c) => (
+          <li key={c.id} className={c.available ? "" : "unavailable"}>
+            <div className="conn-main">
+              {c.available ? (
+                <CircleCheck size={16} className="good" />
+              ) : (
+                <CircleSlash size={16} className="muted" />
+              )}
+              <div>
+                <div>{c.label}</div>
+                <div className="muted small">
+                  {c.available
+                    ? c.status?.version
+                      ? `${c.harness} ${c.status.version}`
+                      : c.harness
+                    : reasonText(c)}
+                </div>
+              </div>
+            </div>
+            {c.available && c.source.kind === "anthropic-api" ? (
+              <input
+                className="model-input"
+                aria-label="Model"
+                value={models[c.id] ?? c.source.model}
+                onChange={(e) => setModels((m) => ({ ...m, [c.id]: e.target.value }))}
+              />
+            ) : null}
+            {c.available && c.source.kind === "openai-compatible" && (c.models?.length ?? 0) > 0 ? (
+              <select
+                className="model-input"
+                aria-label="Model"
+                value={models[c.id] ?? c.source.model}
+                onChange={(e) => setModels((m) => ({ ...m, [c.id]: e.target.value }))}
+              >
+                {c.models?.map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            ) : null}
+            <Button
+              variant="primary"
+              disabled={!c.available}
+              busy={busy === c.id}
+              onClick={() => start(c)}
+            >
+              Start
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <ErrorText error={error} />
+    </Modal>
+  );
+}
+
+export function Sidebar() {
+  const { view, setView, status } = useApp();
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [picker, setPicker] = useState(false);
+
+  const load = useCallback(() => {
+    api
+      .conversations()
+      .then(setConversations)
+      .catch(() => undefined);
+  }, []);
+  useEffect(load, [load]);
+  useEvents((e) => e.type === "conversation", load);
+
+  const activeId = view.kind === "chat" ? view.id : null;
+  return (
+    <nav className="sidebar" aria-label="Conversations">
+      <div className="brand">
+        <Wallet size={18} />
+        <span>EPU Chain Agent</span>
+      </div>
+      <Button variant="primary" className="new-conv" onClick={() => setPicker(true)}>
+        <Plus size={15} /> New conversation
+      </Button>
+      <div className="conv-list">
+        {conversations.length === 0 ? <Empty>No conversations yet.</Empty> : null}
+        {conversations.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className={`conv ${c.id === activeId ? "active" : ""}`}
+            onClick={() => setView({ kind: "chat", id: c.id })}
+          >
+            <MessageSquare size={14} />
+            <span className="conv-title">{c.title || "New conversation"}</span>
+            <span className="muted small">{ago(c.updatedAt)}</span>
+          </button>
+        ))}
+      </div>
+      <div className="side-nav">
+        <button
+          type="button"
+          className={view.kind === "activity" ? "active" : ""}
+          onClick={() => setView({ kind: "activity" })}
+        >
+          <Activity size={15} /> Activity
+        </button>
+        <button
+          type="button"
+          className={view.kind === "settings" ? "active" : ""}
+          onClick={() => setView({ kind: "settings" })}
+        >
+          <Settings size={15} /> Settings
+          {status?.activeProfile?.fork ? <Badge tone="fork">fork</Badge> : null}
+        </button>
+      </div>
+      <NewConversation open={picker} onClose={() => setPicker(false)} />
+    </nav>
+  );
+}
