@@ -375,6 +375,73 @@ async function requireBalance(
   );
 }
 
+/** Refuse a deposit the account cannot pay at its maximums. */
+async function requireDepositBalances(
+  client: PublicClient,
+  profile: ChainProfile,
+  account: Address,
+  pool: PoolState,
+  names: Labels,
+  max: { amount0: bigint; amount1: bigint },
+) {
+  await requireBalance(
+    client,
+    profile,
+    account,
+    { ...names.t0, address: pool.key.currency0 },
+    max.amount0,
+  );
+  await requireBalance(
+    client,
+    profile,
+    account,
+    { ...names.t1, address: pool.key.currency1 },
+    max.amount1,
+  );
+}
+
+/** The call minting a position over the range, sized as `size`, owned by and paid from the account. */
+function mintStep(
+  profile: ChainProfile,
+  account: Address,
+  pool: PoolState,
+  tickLower: number,
+  tickUpper: number,
+  size: ReturnType<typeof sizeDeposit>,
+): TxRequest {
+  if (pool.version === "v3") {
+    return txStep(
+      profile,
+      account,
+      pool.manager,
+      v3MintData({
+        token0: pool.key.currency0,
+        token1: pool.key.currency1,
+        fee: pool.key.fee,
+        tickLower,
+        tickUpper,
+        amount0Desired: size.max.amount0,
+        amount1Desired: size.max.amount1,
+        amount0Min: size.min.amount0,
+        amount1Min: size.min.amount1,
+        recipient: account,
+        deadline: deadline(),
+      }),
+    );
+  }
+  const { data, value } = v4MintData({
+    key: pool.key,
+    tickLower,
+    tickUpper,
+    liquidity: size.liquidity,
+    amount0Max: size.max.amount0,
+    amount1Max: size.max.amount1,
+    owner: account,
+    deadline: deadline(),
+  });
+  return txStep(profile, account, pool.manager, data, value);
+}
+
 /**
  * Size a deposit into a range from the amounts given (null for one worked out from the range).
  * v3 is given desired amounts and minimums; v4 a liquidity and maximums that hold within the
@@ -613,56 +680,10 @@ export async function prepareOpen(
     req,
   );
   const market = await checkMarket(app, client, profile, account, pool, size.expected, names);
-  await requireBalance(
-    client,
-    profile,
-    account,
-    { ...names.t0, address: pool.key.currency0 },
-    size.max.amount0,
-  );
-  await requireBalance(
-    client,
-    profile,
-    account,
-    { ...names.t1, address: pool.key.currency1 },
-    size.max.amount1,
-  );
+  await requireDepositBalances(client, profile, account, pool, names, size.max);
 
   const steps = await depositApprovals(client, profile, account, pool, size.max);
-  if (pool.version === "v3") {
-    steps.push(
-      txStep(
-        profile,
-        account,
-        pool.manager,
-        v3MintData({
-          token0: pool.key.currency0,
-          token1: pool.key.currency1,
-          fee: pool.key.fee,
-          tickLower,
-          tickUpper,
-          amount0Desired: size.max.amount0,
-          amount1Desired: size.max.amount1,
-          amount0Min: size.min.amount0,
-          amount1Min: size.min.amount1,
-          recipient: account,
-          deadline: deadline(),
-        }),
-      ),
-    );
-  } else {
-    const { data, value } = v4MintData({
-      key: pool.key,
-      tickLower,
-      tickUpper,
-      liquidity: size.liquidity,
-      amount0Max: size.max.amount0,
-      amount1Max: size.max.amount1,
-      owner: account,
-      deadline: deadline(),
-    });
-    steps.push(txStep(profile, account, pool.manager, data, value));
-  }
+  steps.push(mintStep(profile, account, pool, tickLower, tickUpper, size));
   const summary = summaryOf(
     profile,
     pool,
@@ -880,20 +901,7 @@ export async function prepareAdd(
     symbols,
   );
   const market = await checkMarket(app, client, profile, account, pool, size.expected, names);
-  await requireBalance(
-    client,
-    profile,
-    account,
-    { ...names.t0, address: pool.key.currency0 },
-    size.max.amount0,
-  );
-  await requireBalance(
-    client,
-    profile,
-    account,
-    { ...names.t1, address: pool.key.currency1 },
-    size.max.amount1,
-  );
+  await requireDepositBalances(client, profile, account, pool, names, size.max);
 
   const steps = await depositApprovals(client, profile, account, pool, size.max);
   if (pool.version === "v3") {
@@ -1182,40 +1190,7 @@ export async function prepareRebalance(
   // A v4 deposit and the swap may both need the same ERC-20 allowance to Permit2.
   for (const a of approvals)
     if (!steps.some((s) => sameAddress(s.to, a.to) && s.data === a.data)) steps.push(a);
-  if (pool.version === "v3") {
-    steps.push(
-      txStep(
-        profile,
-        account,
-        pool.manager,
-        v3MintData({
-          token0: pool.key.currency0,
-          token1: pool.key.currency1,
-          fee: pool.key.fee,
-          tickLower,
-          tickUpper,
-          amount0Desired: size.max.amount0,
-          amount1Desired: size.max.amount1,
-          amount0Min: size.min.amount0,
-          amount1Min: size.min.amount1,
-          recipient: account,
-          deadline: deadline(),
-        }),
-      ),
-    );
-  } else {
-    const { data, value: ethValue } = v4MintData({
-      key: pool.key,
-      tickLower,
-      tickUpper,
-      liquidity: size.liquidity,
-      amount0Max: size.max.amount0,
-      amount1Max: size.max.amount1,
-      owner: account,
-      deadline: deadline(),
-    });
-    steps.push(txStep(profile, account, pool.manager, data, ethValue));
-  }
+  steps.push(mintStep(profile, account, pool, tickLower, tickUpper, size));
 
   const from = rangePrices(profile, names.t0, names.t1, { ...p, sqrtPriceX96: pool.sqrtPriceX96 });
   const summary = summaryOf(
