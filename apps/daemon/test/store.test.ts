@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isAppError } from "@epu-chain/shared";
+import { isAppError, type PendingAction } from "@epu-chain/shared";
 import { Store } from "../src/store/db.ts";
 
 let dir: string;
@@ -131,5 +131,79 @@ describe("keystores and settings", () => {
     store.setSetting("x", 1);
     expect(store.getSetting<number>("x")).toBe(1);
     expect(store.getPolicy()).toBeNull();
+  });
+});
+
+describe("pending actions", () => {
+  const swap = (over: Record<string, unknown> = {}) =>
+    ({
+      id: "pa_storetestaaa",
+      sessionId: null,
+      profileId: "mainnet",
+      account: "0x00000000000000000000000000000000000000a1",
+      kind: "swap",
+      summary: {
+        side: "exactIn",
+        tokenIn: "0x0000000000000000000000000000000000000000",
+        tokenOut: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        symbolIn: "ETH",
+        symbolOut: "USDC",
+        decimalsIn: 18,
+        decimalsOut: 6,
+        amountIn: 1n,
+        amountOut: 1n,
+        minimumOut: 1n,
+        priceImpactPct: null,
+        gasFeeUsd: null,
+        route: null,
+        source: "direct",
+      },
+      steps: [
+        {
+          to: "0x00000000000000000000000000000000000000a1",
+          from: "0x00000000000000000000000000000000000000a1",
+          data: "0x",
+          value: 0n,
+          chainId: 1,
+        },
+      ],
+      decoded: [],
+      quote: null,
+      sim: {
+        ok: true,
+        blockNumber: 1n,
+        gasUsed: [],
+        deltas: {},
+        foreignApprovals: [],
+        nftTransfers: [],
+      },
+      policy: { ok: true, violations: [] },
+      status: "awaiting_approval",
+      tokens: {},
+      createdAt: 1,
+      expiresAt: 2,
+      txHashes: [],
+      ...over,
+    }) as unknown as PendingAction;
+
+  test("an action that does not parse is never stored", () => {
+    const store = Store.open(":memory:");
+    // A token an agent named can report any decimals; the schema allows at most 36.
+    const bad = swap({
+      tokens: { "0x00000000000000000000000000000000000000b0": { symbol: "X", decimals: 77 } },
+    });
+    expect(() => store.putAction(bad)).toThrow();
+    expect(store.listActions()).toEqual([]);
+    store.putAction(swap());
+    expect(store.getAction("pa_storetestaaa")?.status).toBe("awaiting_approval");
+  });
+
+  test("a stored row that no longer parses is left out of the list", () => {
+    const store = Store.open(":memory:");
+    store.putAction(swap());
+    store.putAction(swap({ id: "pa_storetestbbb" }));
+    // Corrupt one row behind the store's back, as an older or damaged database might hold.
+    store.db.query("UPDATE pending_actions SET body = ? WHERE id = ?").run("{}", "pa_storetestbbb");
+    expect(store.listActions(["awaiting_approval"]).map((a) => a.id)).toEqual(["pa_storetestaaa"]);
   });
 });

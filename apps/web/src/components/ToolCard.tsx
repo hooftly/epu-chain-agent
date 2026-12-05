@@ -12,6 +12,7 @@ import { useEvents } from "../state.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ChartView } from "./ChartView.tsx";
 import { Badge } from "./ui.tsx";
+import { WALLET_CARDS } from "./WalletCards.tsx";
 
 interface QuoteData {
   chain: string;
@@ -53,8 +54,27 @@ const LABELS: Record<string, string> = {
   get_pending_action: "Checked an action",
   list_activity: "Read activity",
   prepare_swap: "Prepared a swap",
+  get_balance: "Read a balance",
+  read_contract: "Read a contract",
+  get_transaction: "Read a transaction",
+  resolve_name: "Looked up a name",
+  get_allowances: "Read allowances",
+  prepare_send: "Prepared a send",
+  prepare_contract_call: "Prepared a contract call",
+  prepare_revoke: "Prepared a revoke",
+  prepare_wrap: "Prepared a wrap",
   pause_autopilot: "Paused Autopilot",
 };
+
+/** Tools whose result is a Pending Action, drawn as its live approval card. */
+const ACTION_TOOLS = new Set([
+  "prepare_swap",
+  "prepare_send",
+  "prepare_contract_call",
+  "prepare_revoke",
+  "prepare_wrap",
+  "get_pending_action",
+]);
 
 export function PortfolioTable({ data }: { data: Portfolio }) {
   return (
@@ -206,8 +226,13 @@ export function ToolCard({ record }: { record: ToolRecord }) {
     body = <ChartView spec={data as unknown as ChartSpec} />;
   } else if (record.tool === "get_price_history" && data) {
     body = <ChartView spec={historySpec(data as unknown as HistoryData)} />;
-  } else if ((record.tool === "prepare_swap" || record.tool === "get_pending_action") && data?.id) {
+  } else if (ACTION_TOOLS.has(record.tool) && data?.id) {
     body = <LiveAction id={String(data.id)} />;
+  } else if (WALLET_CARDS[record.tool] && data) {
+    const Card = WALLET_CARDS[record.tool] as (p: {
+      data: Record<string, unknown>;
+    }) => React.ReactNode;
+    body = <Card data={data} />;
   }
 
   return (

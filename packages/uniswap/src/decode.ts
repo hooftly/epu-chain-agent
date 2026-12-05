@@ -1,5 +1,6 @@
 import { AppError, type ChainProfile, type DecodedStep, type TxRequest } from "@epu-chain/shared";
 import { decodeFunctionData, encodeFunctionData, getAddress, type Hex, parseAbi } from "viem";
+import { displayArgs, functionText, parseSignature } from "./signature.ts";
 
 export const ERC20_APPROVE_ABI = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
@@ -11,6 +12,9 @@ export const ROUTER_EXECUTE_ABI = parseAbi([
   "function execute(bytes commands, bytes[] inputs, uint256 deadline) payable",
 ]);
 export const WETH_ABI = parseAbi(["function deposit() payable", "function withdraw(uint256 wad)"]);
+export const ERC20_TRANSFER_ABI = parseAbi([
+  "function transfer(address to, uint256 amount) returns (bool)",
+]);
 
 const SELECTOR = {
   erc20Approve: "0x095ea7b3",
@@ -18,6 +22,7 @@ const SELECTOR = {
   routerExecute: "0x3593564c",
   deposit: "0xd0e30db0",
   withdraw: "0x2e1a7d4d",
+  erc20Transfer: "0xa9059cbb",
 } as const;
 
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -60,8 +65,9 @@ function strictDecode<const A extends readonly unknown[]>(abi: A, tx: TxRequest,
 }
 
 /**
- * Decode one transaction the App is about to sign. Only the calls a classic Uniswap swap or a
- * wrap needs are understood; anything else throws UnknownCall.
+ * Decode one transaction the App is about to sign. Only the calls a classic Uniswap swap, a wrap,
+ * a send or a revoke needs are understood; anything else throws UnknownCall. A contract call is
+ * decoded with `decodeContractCall` instead.
  */
 export function decodeStep(profile: ChainProfile, tx: TxRequest): DecodedStep {
   if (tx.chainId !== profile.chainId) {
@@ -121,7 +127,53 @@ export function decodeStep(profile: ChainProfile, tx: TxRequest): DecodedStep {
     return { kind: "erc20Approve", token: getAddress(tx.to), spender: getAddress(spender), amount };
   }
 
+  if (selector === SELECTOR.erc20Transfer) {
+    if (tx.value !== 0n) throw unknown(tx, "transfer carries no value");
+    const { args } = strictDecode(ERC20_TRANSFER_ABI, tx);
+    const [to, amount] = args as [Hex, bigint];
+    return { kind: "erc20Transfer", token: getAddress(tx.to), to: getAddress(to), amount };
+  }
+
+  if (tx.data === "0x") {
+    if (tx.value === 0n) throw unknown(tx, "an empty call moves nothing");
+    return { kind: "nativeTransfer", to: getAddress(tx.to), amount: tx.value };
+  }
+
   throw unknown(tx, "unrecognized function");
+}
+
+/**
+ * Decode a contract-call action's one transaction. With a signature, the calldata must be that
+ * function's canonical encoding, and the arguments are returned for display. Without one, the
+ * call is shown by its selector only.
+ */
+export function decodeContractCall(tx: TxRequest, signature: string | null): DecodedStep {
+  const selector = (tx.data.length >= 10 ? tx.data.slice(0, 10) : tx.data).toLowerCase() as Hex;
+  if (signature === null) {
+    return {
+      kind: "contractCall",
+      to: getAddress(tx.to),
+      selector,
+      signature: null,
+      args: null,
+      value: tx.value,
+    };
+  }
+  let fn: ReturnType<typeof parseSignature>;
+  try {
+    fn = parseSignature(signature);
+  } catch (e) {
+    throw unknown(tx, e instanceof Error ? e.message : "the signature does not parse");
+  }
+  const { args } = strictDecode([fn] as const, tx);
+  return {
+    kind: "contractCall",
+    to: getAddress(tx.to),
+    selector,
+    signature: functionText(fn),
+    args: displayArgs(args),
+    value: tx.value,
+  };
 }
 
 /** Universal Router command names by type (low 6 bits), for display. */

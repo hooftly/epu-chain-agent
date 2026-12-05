@@ -3,7 +3,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ChainProfile, isAppError, type TxRequest } from "@epu-chain/shared";
 import { encodeFunctionData, maxUint256 } from "viem";
-import { decodeStep, ERC20_APPROVE_ABI, routerCommandNames, WETH_ABI } from "../src/decode.ts";
+import {
+  decodeContractCall,
+  decodeStep,
+  ERC20_APPROVE_ABI,
+  ERC20_TRANSFER_ABI,
+  routerCommandNames,
+  WETH_ABI,
+} from "../src/decode.ts";
 import { parseQuote, TradingApi } from "../src/trading-api.ts";
 
 const root = join(import.meta.dir, "..", "..", "..");
@@ -116,7 +123,21 @@ describe("decodeStep refuses anything else", () => {
   });
 
   test("an unknown selector", () => {
+    expectUnknown({ to: USDC, from: SWAPPER, chainId: 1, data: "0x12345678", value: 0n });
+  });
+
+  test("a transfer selector without its arguments, or with value", () => {
     expectUnknown({ to: USDC, from: SWAPPER, chainId: 1, data: "0xa9059cbb", value: 0n });
+    const transfer = encodeFunctionData({
+      abi: ERC20_TRANSFER_ABI,
+      functionName: "transfer",
+      args: [SWAPPER, 1n],
+    });
+    expectUnknown({ to: USDC, from: SWAPPER, chainId: 1, data: transfer, value: 1n });
+  });
+
+  test("an empty call that moves nothing", () => {
+    expectUnknown({ to: SWAPPER, from: SWAPPER, chainId: 1, data: "0x", value: 0n });
   });
 
   test("an approve sent to the router or Permit2", () => {
@@ -184,5 +205,89 @@ describe("routerCommandNames", () => {
     expect(routerCommandNames("0x0b100c")).toEqual(["WRAP_ETH", "V4_SWAP", "UNWRAP_WETH"]);
     expect(routerCommandNames("0x80")).toEqual(["V3_SWAP_EXACT_IN"]);
     expect(routerCommandNames("0x3f")).toEqual(["UNKNOWN_0x3f"]);
+  });
+});
+
+describe("transfers", () => {
+  const FRIEND = "0x00000000000000000000000000000000000000f1";
+
+  test("an ERC-20 transfer names the token, recipient and amount", () => {
+    const data = encodeFunctionData({
+      abi: ERC20_TRANSFER_ABI,
+      functionName: "transfer",
+      args: [FRIEND, 5_000_000n],
+    });
+    expect(decodeStep(mainnet, { to: USDC, from: SWAPPER, chainId: 1, data, value: 0n })).toEqual({
+      kind: "erc20Transfer",
+      token: USDC,
+      to: "0x00000000000000000000000000000000000000f1",
+      amount: 5_000_000n,
+    });
+  });
+
+  test("empty calldata with value is a native transfer", () => {
+    expect(
+      decodeStep(mainnet, { to: FRIEND, from: SWAPPER, chainId: 1, data: "0x", value: 3n }),
+    ).toEqual({
+      kind: "nativeTransfer",
+      to: "0x00000000000000000000000000000000000000f1",
+      amount: 3n,
+    });
+  });
+});
+
+describe("decodeContractCall", () => {
+  const TARGET = "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984";
+  const delegate = encodeFunctionData({
+    abi: [
+      {
+        type: "function",
+        name: "delegate",
+        stateMutability: "nonpayable",
+        inputs: [{ type: "address", name: "delegatee" }],
+        outputs: [],
+      },
+    ],
+    args: [SWAPPER],
+  });
+  const tx: TxRequest = { to: TARGET, from: SWAPPER, chainId: 1, data: delegate, value: 0n };
+
+  test("decodes the arguments from the signature given", () => {
+    for (const sig of ["delegate(address)", "function delegate(address delegatee)"]) {
+      expect(decodeContractCall(tx, sig)).toEqual({
+        kind: "contractCall",
+        to: TARGET,
+        selector: "0x5c19a95c",
+        signature: "delegate(address)",
+        args: [SWAPPER],
+        value: 0n,
+      });
+    }
+  });
+
+  test("without a signature it shows the selector only", () => {
+    expect(decodeContractCall({ ...tx, value: 2n }, null)).toEqual({
+      kind: "contractCall",
+      to: TARGET,
+      selector: "0x5c19a95c",
+      signature: null,
+      args: null,
+      value: 2n,
+    });
+  });
+
+  test("calldata that is not the signature's canonical encoding is refused", () => {
+    for (const [data, sig] of [
+      [delegate, "transfer(address,uint256)"],
+      [`${delegate}00`, "delegate(address)"],
+      [delegate, "not a signature"],
+    ] as const) {
+      try {
+        decodeContractCall({ ...tx, data: data as TxRequest["data"] }, sig);
+        throw new Error("expected UnknownCall");
+      } catch (e) {
+        expect(isAppError(e, "UnknownCall")).toBe(true);
+      }
+    }
   });
 });

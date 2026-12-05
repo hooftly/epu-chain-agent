@@ -146,9 +146,7 @@ export function toInput(s: Scenario): PolicyInput {
     now: s.now,
     action: {
       steps: s.steps,
-      quotedOut: s.quotedOut,
-      tokenIn: s.tokenIn,
-      tokenOut: s.tokenOut,
+      intent: { kind: "swap", tokenIn: s.tokenIn, tokenOut: s.tokenOut, quotedOut: s.quotedOut },
       expiresAt: s.expiresAt,
     },
     sim: {
@@ -157,6 +155,7 @@ export function toInput(s: Scenario): PolicyInput {
       gasUsed: s.steps.map(() => 21_000n),
       deltas: { ...s.extraDeltas, [s.tokenIn]: -s.amountIn, [s.tokenOut]: s.outDelta },
       foreignApprovals: s.foreignApprovals,
+      nftTransfers: [],
     },
     outflowUsdTwap: s.outflowCents === null ? null : s.outflowCents / 100,
     spentLast24hUsd: s.spentCents / 100,

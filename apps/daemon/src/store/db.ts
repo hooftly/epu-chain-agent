@@ -181,6 +181,9 @@ export class Store {
   // pending actions --------------------------------------------------------
 
   putAction(a: PendingAction, conversationId: string | null = null): void {
+    // Validate before storing: a row that does not parse would break every later read of the
+    // action list, and the values come partly from tokens an agent named.
+    PendingActionSchema.parse(a);
     this.db
       .query(
         `INSERT INTO pending_actions (id, conversation_id, session_id, profile_id, account, kind, body, status, created_at, expires_at)
@@ -218,7 +221,11 @@ export class Store {
       : this.db
           .query<{ body: string }, []>("SELECT body FROM pending_actions ORDER BY created_at DESC")
           .all();
-    return rows.map((r) => PendingActionSchema.parse(JSON.parse(r.body)));
+    // A row that no longer parses is left out, so one bad row cannot stop the list or the sweep.
+    return rows.flatMap((r) => {
+      const parsed = PendingActionSchema.safeParse(JSON.parse(r.body));
+      return parsed.success ? [parsed.data] : [];
+    });
   }
 
   // conversations ------------------------------------------------------------

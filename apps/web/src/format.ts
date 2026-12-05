@@ -105,6 +105,9 @@ export const VIOLATIONS: Record<string, string> = {
   valuationUnavailable: "No reliable price to value this against your limits.",
   expired: "The action has expired.",
   foreignApproval: "The simulation shows an approval to an unknown spender.",
+  unexpectedRecipient: "A transfer goes to an address other than the recipient shown.",
+  recipientNotSaved: "The recipient is not in your address book, so Autopilot will not send to it.",
+  ownerApprovalOnly: "Contract calls always need your approval; Autopilot never signs them.",
 };
 
 /** Violations nobody can override (the daemon refuses these outright). */

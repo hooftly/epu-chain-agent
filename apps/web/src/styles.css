@@ -1162,3 +1162,29 @@ button:focus-visible {
     display: none;
   }
 }
+
+/* Wallet tools */
+.address-book li {
+  align-items: center;
+}
+.address-book li .mono {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.address-add {
+  align-items: end;
+}
+.call-args div,
+.call-result div {
+  overflow-wrap: anywhere;
+}
+.call-result {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.call-note {
+  margin-top: 0.25rem;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}

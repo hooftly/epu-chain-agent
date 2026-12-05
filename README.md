@@ -14,9 +14,14 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
   - No Trading API key? The app quotes Uniswap v3 pools onchain and builds the swap itself (the direct route).
   - The app builds every transaction the swap needs, decodes each one and simulates them together.
   - It checks the result against your limits, then shows you an approval card.
+- **Use your wallet by asking.** The agent has the everyday parts of Foundry's `cast`, as tools rather than a shell:
+  - read balances, contract views, transactions, ENS names and your allowances;
+  - send ETH or a token to an address or ENS name, wrap and unwrap ETH, and revoke an allowance;
+  - call any contract function. A call always waits for your click, even on Autopilot.
+  - Every one of these goes through the same simulation, policy check and approval card as a swap.
 - **Choose how much the agent may do.**
   - **Ask every time:** nothing is signed without your click and, if the wallet is locked, your password.
-  - **Autopilot:** swaps within your per-transaction and daily USD caps are signed without asking, while the wallet is unlocked.
+  - **Autopilot:** swaps and sends within your per-transaction and daily USD caps are signed without asking, while the wallet is unlocked. Autopilot sends only to addresses saved in your address book.
   - An agent can pause Autopilot, but it cannot resume it or change your limits.
 - **Pick your inference.** The app has no agent loop of its own. Each conversation runs through an unmodified agent CLI, restricted to this app's tools:
 
@@ -89,10 +94,12 @@ The agent is treated as untrusted. Everything below is enforced by the daemon, n
   - there are no safety violations;
   - the keystore and chain sit on the same side of the fork line;
   - the signing key is the account the action was prepared for.
-- **Only known calls are signed.**
-  - The decoder accepts the pinned Universal Router's `execute`, `Permit2.approve`, an ERC-20 `approve`, and WETH `deposit` and `withdraw`.
+- **Only known calls are signed without the owner.**
+  - The decoder accepts the pinned Universal Router's `execute`, `Permit2.approve`, ERC-20 `approve` and `transfer`, WETH `deposit` and `withdraw`, and plain ETH payments.
   - Each must be canonically ABI-encoded. Anything else is refused.
+  - A call to any other function is decoded from the signature stored with it. It always needs the owner's approval, and it is refused if the simulation shows it granting any approval.
   - Swaps are signed as plain transactions, never as typed-data signatures.
+- **Funds leave only by a send, or by a call the owner approves.** A swap, wrap or unwrap must pay only the account. A send must move exactly its amount to its recipient, and Autopilot sends only to the address book. Saving an address asks for the password.
 - **Secrets stay in the daemon.**
   - RPC URLs and API keys live in a vault encrypted with your wallet password. The private key is a Foundry keystore, decrypted into memory only while unlocked.
   - Harnesses get a scrubbed environment and a fresh working folder. Before launch, the arguments and environment are scanned for any vault value.
@@ -207,8 +214,9 @@ The line ranges below are for this commit.
 
 **Calldata decoder** ([`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts))
 
-- [L32–L60](packages/uniswap/src/decode.ts#L32-L60): strict decoding. Calldata must be the canonical ABI encoding, optionally followed by the Trading API's 22-byte quote tag.
-- [L62–L125](packages/uniswap/src/decode.ts#L62-L125): `decodeStep`, the allowlist of calls the app will sign. It covers the pinned router's `execute`, `Permit2.approve`, ERC-20 `approve`, and WETH wrap and unwrap.
+- [L37–L65](packages/uniswap/src/decode.ts#L37-L65): strict decoding. Calldata must be the canonical ABI encoding, optionally followed by the Trading API's 22-byte quote tag.
+- [L66–L143](packages/uniswap/src/decode.ts#L66-L143): `decodeStep`, the allowlist of calls the app will sign. It covers the pinned router's `execute`, `Permit2.approve`, ERC-20 `approve` and `transfer`, WETH wrap and unwrap, and plain ETH payments.
+- [L144–L177](packages/uniswap/src/decode.ts#L144-L177): `decodeContractCall`, for a contract call the owner approves. The calldata must be the canonical encoding of the signature stored with the action.
 
 **Onchain reads** ([`packages/uniswap/src/onchain.ts`](packages/uniswap/src/onchain.ts))
 
@@ -221,18 +229,19 @@ The line ranges below are for this commit.
 
 **Swap pipeline** (`apps/daemon/src/actions`)
 
-- [`prepare.ts` L151–L196](apps/daemon/src/actions/prepare.ts#L151-L196): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP, or that cannot be valued on both sides, is refused ([L89–L149](apps/daemon/src/actions/prepare.ts#L89-L149)).
-- [`prepare.ts` L198–L303](apps/daemon/src/actions/prepare.ts#L198-L303): builds the steps in order: allowance reset, approval, permit, swap ([L212–L239](apps/daemon/src/actions/prepare.ts#L212-L239) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and that every step comes from this account, decodes each, simulates the bundle and evaluates the policy. Both routes go through the same checks.
-- [`prepare.ts` L53–L87](apps/daemon/src/actions/prepare.ts#L53-L87): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, and the decoded steps.
-- [`simulate.ts` L49–L143](apps/daemon/src/actions/simulate.ts#L49-L143): simulates every step together with `eth_simulateV1` and reads the balance changes from Transfer, Deposit and Withdrawal logs.
-- [`execute.ts` L17–L144](apps/daemon/src/actions/execute.ts#L17-L144): re-decodes, re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
+- [`prepare.ts` L301–L346](apps/daemon/src/actions/prepare.ts#L301-L346): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP, or that cannot be valued on both sides, is refused ([L239–L299](apps/daemon/src/actions/prepare.ts#L239-L299)).
+- [`prepare.ts` L348–L447](apps/daemon/src/actions/prepare.ts#L348-L447): builds the steps in order: allowance reset, approval, permit, swap ([L360–L389](apps/daemon/src/actions/prepare.ts#L360-L389) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and decodes each step. `finishAction` ([L196–L223](apps/daemon/src/actions/prepare.ts#L196-L223)) checks that every step comes from this account, simulates the bundle and evaluates the policy. Both routes, and every other kind of action, go through the same checks.
+- [`prepare.ts` L82–L154](apps/daemon/src/actions/prepare.ts#L82-L154): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, the decoded steps and the action's intent.
+- [`simulate.ts` L69–L211](apps/daemon/src/actions/simulate.ts#L69-L211): simulates every step together with `eth_simulateV1` and reads the balance changes from Transfer, Deposit and Withdrawal logs, ERC-721 and ERC-1155 transfers, and any approval the steps grant.
+- [`execute.ts` L30–L168](apps/daemon/src/actions/execute.ts#L30-L168): re-decodes ([L17–L33](apps/daemon/src/actions/execute.ts#L17-L33)), re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
 
 **Agent tools** ([`apps/daemon/src/mcp/tools.ts`](apps/daemon/src/mcp/tools.ts))
 
-- [`find_pools` L126–L165](apps/daemon/src/mcp/tools.ts#L126-L165)
-- [`get_quote` L167–L182](apps/daemon/src/mcp/tools.ts#L167-L182)
-- [`get_price_history` L184–L212](apps/daemon/src/mcp/tools.ts#L184-L212)
-- [`prepare_swap` L292–L316](apps/daemon/src/mcp/tools.ts#L292-L316)
+- [`find_pools` L127–L166](apps/daemon/src/mcp/tools.ts#L127-L166)
+- [`get_quote` L168–L183](apps/daemon/src/mcp/tools.ts#L168-L183)
+- [`get_price_history` L185–L213](apps/daemon/src/mcp/tools.ts#L185-L213)
+- [`prepare_swap` L293–L317](apps/daemon/src/mcp/tools.ts#L293-L317)
+- The wallet tools: [`apps/daemon/src/mcp/wallet-tools.ts`](apps/daemon/src/mcp/wallet-tools.ts), built by [`apps/daemon/src/actions/wallet.ts`](apps/daemon/src/actions/wallet.ts)
 
 ## Tests
 
