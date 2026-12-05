@@ -174,9 +174,11 @@ Each connection is added in **Settings → Connections**. The status line there 
 - **Claude subscription.** Install Claude Code and run `claude` once to sign in. The app uses that sign-in as is.
 - **Anthropic API key.** Add the key in Settings → Connections. It goes into the vault, and Claude Code reaches Anthropic through the relay.
 - **ChatGPT subscription.** Install Codex CLI, then run `bun run epu-chain login codex`, or add `--device-auth` on a headless machine. This signs Codex in to the app's own Codex home, separate from your personal one. Before offering the connection, the app checks once per Codex version that subagents inherit the restrictions. If the check fails, the connection is disabled.
-- **OpenAI-compatible or local model.** Install OMP. Add the endpoint's base URL, model name and optional key in Settings → Connections.
+- **OpenAI-compatible or local model.** Install OMP.
 
-  For a local model, serve it on loopback with any OpenAI-compatible server and use that URL. It was tested with Inkling 2 Mini.
+  For a local model, start it with Ollama, LM Studio, llama.cpp, vLLM, Jan, KoboldCpp or any other OpenAI-compatible server on this computer. Then open **New conversation**. The app looks for model servers at their usual ports on 127.0.0.1 and lists each one it finds with an **Add** button. For a server on another port, type its address, such as `127.0.0.1:18080`, in the box below the list. It was tested with Inkling 2 Mini.
+
+  For a hosted endpoint, add its base URL, a label and an optional key in Settings → Connections.
 
 ## Demo on a mainnet fork
 

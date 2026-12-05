@@ -1,6 +1,6 @@
 // The daemon for the Playwright smoke test: a mainnet fork in anvil, a funded fork-only wallet,
-// the built UI, and a scripted Harness. Needs ETH_MAINNET and anvil. A fork swaps through the
-// direct route, so no Trading API key is set.
+// the built UI, scripted Harnesses, and a stub model server for the app to find. Needs
+// ETH_MAINNET and anvil. A fork swaps through the direct route, so no Trading API key is set.
 import { join } from "node:path";
 import { PASSWORD, startDaemon } from "../../daemon/test/helpers.ts";
 import { scriptedHarness } from "./scripted-harness.ts";
@@ -30,11 +30,22 @@ for (let i = 0; i < 300; i++) {
   await Bun.sleep(100);
 }
 
+// A model server that only lists its models; the scripted OMP never calls it.
+const models = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: (req) =>
+    new URL(req.url).pathname === "/v1/models"
+      ? Response.json({ object: "list", data: [{ id: "stub-model" }] })
+      : new Response("not found", { status: 404 }),
+});
+
 const h = await startDaemon({
   serve: true,
   port,
   staticDir: join(import.meta.dir, "../dist"),
-  adapters: [scriptedHarness()],
+  adapters: [scriptedHarness(), scriptedHarness("omp")],
+  localServers: [{ name: "Stub server", port: models.port as number }],
 });
 const { address } = await h.app.wallet.setup({
   mode: "create",
@@ -53,6 +64,7 @@ console.log(`smoke daemon ready at ${h.url}`);
 
 const stop = async () => {
   await h.cleanup();
+  models.stop(true);
   fork.kill();
   process.exit(0);
 };
