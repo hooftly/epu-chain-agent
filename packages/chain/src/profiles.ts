@@ -92,6 +92,9 @@ export async function activateProfile(
     chain,
     // A local fork mines instantly; poll receipts and blocks faster there.
     pollingInterval: profile.fork ? 500 : 4_000,
+    // Every read asks for the current block. A cached block number would let a balance read
+    // right after a confirmation miss it.
+    cacheTime: 0,
     // Concurrent requests share one JSON-RPC batch (price history reads 48 past blocks at once).
     transport: http(rpcUrl, {
       timeout: opts.timeoutMs ?? 10_000,

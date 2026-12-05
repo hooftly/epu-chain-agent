@@ -8,5 +8,8 @@
   "dependencies": {
     "@epu-chain/shared": "workspace:*"
   },
-  "devDependencies": {}
+  "devDependencies": {},
+  "bin": {
+    "epu-chain": "./src/main.ts"
+  }
 }

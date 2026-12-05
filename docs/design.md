@@ -194,7 +194,7 @@ packages/
   uniswap/           Trading API client, onchain reads, calldata decoders
   policy/            pure Policy evaluation and tighten/loosen ordering
 chains/              chain profile JSON (mainnet, mainnet-fork)
-scripts/             demo fork setup
+scripts/             demo fork setup (`demo-fork.ts`)
 docs/                requirements.md, design.md, tasks.md, AI attribution
 ```
 
@@ -583,7 +583,7 @@ export interface HarnessRun {
   - The files are rewritten at every launch. Each Harness keeps its own session history in its own home.
 - **Environment.** The environment is built from an allowlist: `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `XDG_RUNTIME_DIR`. Then the adapter sets `HOME` and its own variables.
 - **No Secrets.** Before spawning, the Daemon scans the arguments and environment for any vault value, and aborts on a match.
-- **MCP shim.** Every Harness gets the same MCP entry: `bun <app>/apps/shim/dist/shim.js`, with `EPU_MCP_URL` and `EPU_SESSION_TOKEN` in its environment.
+- **MCP shim.** Every Harness gets the same MCP entry: the Daemon's own Bun running the shim, bundled once per start into `$XDG_RUNTIME_DIR/epu-chain-agent/shim/shim.js`, with `EPU_MCP_URL` and `EPU_SESSION_TOKEN` in its environment.
 
 #### Verified lockdown (2026-12-03)
 
@@ -592,24 +592,32 @@ export interface HarnessRun {
 | Harness | Launch | What the model saw |
 |---|---|---|
 | Claude Code 2.1.336 | flags: `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --tools "" --strict-mcp-config --mcp-config <dir>/mcp.json --allowedTools "mcp__epu__*" --permission-mode dontAsk --setting-sources project --disable-slash-commands --system-prompt <App instructions> [--resume <id>]`; env: `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; `HOME` is the user's real home, so their own sign-in works | Our MCP tools, plus Claude Code's inert `DeferredToolPlaceholder` ("never call this tool"). No user `CLAUDE.md`, memory, skills or hooks. The context is our prompt plus an environment block. |
-| Claude Code, API-key mode | the same, plus `--bare`; env `ANTHROPIC_BASE_URL=<relay>/relay/anthropic`, `ANTHROPIC_API_KEY=<relay token>` (`--bare` accepts only an API key or `apiKeyHelper`, and the relay accepts the token in `x-api-key`) | Our MCP tools only, with a 393-character system prompt before ours. |
+| Claude Code, API-key mode | the same, plus `--bare` and `--model <model>`; env `ANTHROPIC_BASE_URL=<relay>/relay/anthropic`, `ANTHROPIC_API_KEY=<relay token>`, and `HOME=<state>/home` (App-owned, since no sign-in is needed) (`--bare` accepts only an API key or `apiKeyHelper`, and the relay accepts the token in `x-api-key`) | Our MCP tools only, with a 393-character system prompt before ours. |
 | Codex CLI 0.173.0 | `codex exec --json --ignore-rules --skip-git-repo-check --sandbox read-only -C <dir>`; `--disable` each of `shell_tool unified_exec apps browser_use browser_use_external in_app_browser computer_use image_generation memories plugins hooks tool_suggest skill_search sleep_tool goals view_image`; `-c web_search="disabled"`; `-c mcp_servers.epu.{command,args,env}=…`; env `CODEX_HOME=<app>/codex-home`, `HOME=<app>/codex-user-home`; one process per turn, continued with `exec resume <id>` | Codex's code-mode `exec` tool (a JavaScript isolate with no file system or network) that calls nested tools. The nested tools left are `apply_patch`, the MCP resource readers and a clock. Top-level tools left: `wait`, `request_user_input`, `send_message_to_user_async`, and the subagent tools (`spawn_agent` and others), which `--disable multi_agent` did not remove. Our server appears as a deferred namespace. Four bundled Codex skills are described. There is no shell, web, browser or image tool, and no user `AGENTS.md` or skills. |
-| OMP 19.4.1 | `omp --mode rpc --no-ui --no-title --offline --no-skills --no-extensions --no-rules --no-context-files --no-lsp --cwd <dir> --model epu-relay/<model> --tools <mcp__epu_… names> --system-prompt <App instructions> --config <overlay: mcp.startupTimeoutMs 10000>`; env `PI_CODING_AGENT_DIR=<app>/omp-agent` (holds `models.yml` and `mcp.json`), `HOME=<app>/omp-home` | Our MCP tools, plus OMP's `report_issue`, which records a tool complaint locally. No user context files, skills or rules. |
+| OMP 19.4.1 | `omp --mode rpc --no-ui --no-title --offline --no-skills --no-extensions --no-rules --no-context-files --no-lsp --cwd <dir> --model epu-relay/<model> --tools <mcp__epu_… names> --system-prompt <App instructions> --config <overlay: mcp.startupTimeoutMs 10000>`; env `PI_CODING_AGENT_DIR=<state>/agent` (holds `models.yml` and `mcp.json`), `HOME=<state>/home`, where `<state>` is the conversation's App-owned folder | Our MCP tools, plus OMP's `report_issue`, which records a tool complaint locally. No user context files, skills or rules. |
 
 **What each setting is for:**
 - **Codex homes.**
   - A Codex home owned by the App is the only way found to stop Codex loading the user's global `AGENTS.md`. Neither `--ignore-user-config` nor `project_doc_max_bytes=0` stopped it.
-  - The user signs in once with Codex's own flow (`codex login`, run with that `CODEX_HOME`). The App never touches the resulting credential file (Req 7.2).
+  - The user signs in once with Codex's own flow: `epu-chain login codex` runs `codex login` with that `CODEX_HOME` in the user's terminal. The App never touches the resulting credential file (Req 7.2). Sign-in is read from `codex login status`.
+- **Codex turns.** `exec resume` has no `--sandbox` or `-C`, so the read-only sandbox is set with `-c sandbox_mode="read-only"` on every turn and the process runs in the session folder. The prompt goes on stdin (`-`), not in the arguments. `view_image` is not a 0.173.0 feature flag, so it is not passed.
+- **Codex tool names.** Codex offers MCP servers to the model as a deferred `mcp__epu` namespace, called from its `exec` tool as `tools.mcp__epu__<tool>`. The `AGENTS.md` written for Codex adds that sentence and the tool names to the App instructions.
 - **OMP flags.**
   - `--no-skills` is required. Without it, OMP made one model call per installed skill to summarize it (15 calls in the test), which a paid key would be billed for.
   - Its own `HOME` is required. Otherwise OMP writes every failed model request, conversation included, to `~/.omp/logs/http-400-requests/` in the user's real home.
   - MCP tools must be named in `--tools`. They are registered as `mcp__<server>_<tool>`, and without that flag they were not sent at all.
 - **The OMP agent directory** is App-owned and contains no subscription sign-ins (Req 7.4).
-- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The lockdown test checks this. The stub answers the first request with a scripted `spawn_agent` call, then captures the subagent's own model request and checks its tool list. If a subagent does not inherit the restrictions, the Codex connection is marked unavailable.
+- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The Daemon checks this at runtime, once per installed Codex version, before offering the connection or starting a conversation (`src/harness/codex-check.ts`):
+  - Codex runs once with the App's real flags, in a throwaway home, against a local scripted model on loopback. No real model is called.
+  - The model spawns a subagent and waits for it. Every model request is inspected: each agent's tools must be within the verified set (`exec`, `wait`, the user-question tools and the subagent tools), and its turn metadata must report the read-only sandbox.
+  - If the subagent makes no request or gets anything more, the connection is unavailable with reason `lockdownFailed`, and starting a Codex conversation is refused.
+  - During a turn, a `command_execution`, `file_change` or `web_search` item ends the turn with an error.
 
-**Still to confirm during implementation:**
-- `apply_patch` in Codex is refused under the read-only sandbox;
-- Codex loads `AGENTS.md` from the session folder under the isolated home.
+**Confirmed for Codex 0.173.0 (2026-12-04):**
+- `apply_patch` is refused under the read-only sandbox ("writing is blocked by read-only sandbox"), and no file is written;
+- MCP tool calls through `exec` run without an approval prompt;
+- Codex loads `AGENTS.md` from the session folder under the App-owned homes, and nothing from the user's own Codex home;
+- a subagent's request has the same tools as its parent minus the async user-question tools, under the read-only sandbox.
 
 **Turn handling.**
 - **Claude Code** keeps one process per conversation and reads one JSON user message per line on stdin.
@@ -620,27 +628,34 @@ export interface HarnessRun {
 - the Harness is not installed;
 - its version is below the tested minimum;
 - it reports it is not signed in;
-- or the relay's upstream check fails, through `GET /models` or a 1-token request.
+- its API key is not set yet;
+- its runtime lockdown check failed (Codex);
+- or the upstream check fails, through `GET /models` with the stored key (no model call).
 
 ### Model relay (`apps/daemon/src/relay`)
 
 ```ts
-export interface RelayRoute { token: string; sessionId: string; upstream: Upstream }
+// A Relay Token is a `relay` token bound to a session; the session holds one upstream.
 export type Upstream =
-  | { kind: "anthropic"; base: "https://api.anthropic.com"; keyName: "anthropic.apiKey" }
+  | { kind: "anthropic"; base: string /* https://api.anthropic.com/v1 */; keyName: "anthropic.apiKey" }
   | { kind: "openai-compatible"; base: string; keyName?: `openai.${string}.apiKey` };
 ```
 
-**Per request** (Req 8):
-1. Hash the bearer token, from `Authorization` or `x-api-key`, and look up its route. If none matches, return 401.
-2. Allow only the routes listed in the HTTP surface table.
-3. Copy the request to `upstream.base + path` with these header changes:
-   - remove `Authorization`, `x-api-key` and `Host`;
-   - for Anthropic, set `x-api-key` and keep `anthropic-version` and `anthropic-beta`;
-   - for an OpenAI-compatible source with a key, set `Authorization: Bearer <key>`.
-4. Stream the response body back unchanged.
+`base` is the URL a client of that API uses as its base, ending in `/v1`. The relay appends the allowed path that follows `/relay/<family>/v1`.
 
-Logs record only the session ID, route, status and duration. A subscription session never gets a relay route.
+**Per request** (Req 8):
+1. Hash the bearer token, from `Authorization` or `x-api-key`, and look up its session and upstream. If none matches, or the session has ended, return 401. A token for the other provider family gets 403.
+2. Allow only the routes listed in the HTTP surface table.
+3. Copy the request to `upstream.base + path + query` with these header changes:
+   - remove `Authorization`, `x-api-key`, `Host`, cookies, `Origin`, `Referer`, hop-by-hop headers, `Accept-Encoding` and `x-epu-*`;
+   - for Anthropic, set `x-api-key` from the vault and keep `anthropic-version` and `anthropic-beta`;
+   - for an OpenAI-compatible source with a key, set `Authorization: Bearer <key>`.
+4. Stream a successful response body back unchanged, without `Set-Cookie` or encoding headers.
+   - An error response is read whole (up to 256 KiB) and every vault value in it is redacted before it is returned. Providers often quote the key they were sent in an error, and the Harness would pass that text to the model.
+   - A response header that carries a Secret is dropped.
+   - A redirect from the provider becomes a 502 and is never followed, so traffic reaches only that upstream.
+
+Logs record only the method, path, session ID, status and duration. A subscription session never gets a relay route. The Daemon keeps idle connections open for 255 seconds so a paused model stream is not cut off.
 
 ### MCP shim (`apps/shim`)
 
@@ -672,6 +687,9 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - Policy result with each violation;
   - Approve and Reject buttons.
 - **Owner token.** It lives in a React context in memory only. Reloading the page means signing in again.
+- **Serving.** The Daemon serves the built UI (`apps/web/dist`) on its own loopback origin for any GET outside `/api/`, `/mcp` and `/relay/`, falling back to `index.html`. Every UI response carries a Content-Security-Policy that allows scripts and connections only from that origin and forbids framing. In development, Vite proxies `/api` to the Daemon, which is started with `EPU_CHAIN_DEV_ORIGIN` set to the Vite origin.
+- **Live updates.** The UI reads `GET /api/owner/events` with `fetch` and parses the server-sent events itself, because `EventSource` cannot send the owner token. It reconnects after a drop and returns to sign-in when the Daemon is sealed.
+- **Figures.** Cards and charts are drawn from each Tool record's `data` and from Pending Actions, never from the model's text (Property 13). The wallet panel's total comes from `GET /api/owner/portfolio`, the same read as `get_portfolio`.
 
 ### CLI (`apps/cli`, binary `epu-chain`)
 
@@ -682,9 +700,29 @@ epu-chain lock                   # POST /api/lock
 epu-chain pause                  # POST /api/pause
 epu-chain resume                 # password prompt, then POST /api/owner/resume
 epu-chain daemon                 # start the Daemon in the foreground
+epu-chain login codex            # run `codex login` with the App's CODEX_HOME, in this terminal
 ```
 
 The CLI refuses to prompt unless stdin is a TTY. It has no `--password` flag and reads no password from the environment (Req 5.1–5.2, 17).
+
+### Demo fork (`scripts/demo-fork.ts`)
+
+`bun run demo-fork` sets up the running App for a demo on a local fork of Ethereum mainnet (Req 19.1). It runs in its own terminal and keeps the fork alive until Ctrl-C:
+
+1. **Start the fork.** Anvil forks mainnet at the latest block (or `--block N`) on loopback port 8546 (or `--port N`).
+   - The mainnet RPC URL comes from `EPU_FORK_RPC_URL`. It often carries an API key, so it never goes on a command line, where other local users could read it from the process list.
+   - Instead, Anvil forks from a loopback relay inside the script, which forwards JSON-RPC to the URL held in memory. The relay never echoes the URL, even in errors.
+2. **Make a fork-only Keystore active.**
+   - A fresh App gets a new fork-only Keystore, `demo-fork`, through the setup route, with a password typed twice at a no-echo prompt.
+   - Otherwise the script signs in with the wallet password. If the active Keystore is not fork-only, it asks before creating `demo-fork` with the same password, or before switching to an existing fork-only Keystore. Saying no stops the script with nothing changed. The owner can switch back in Settings → Keystores.
+3. **Point the App at the fork.**
+   - Store the fork's loopback URL as `rpc.mainnet-fork`.
+   - If the Trading API key is not set, offer a hidden prompt for it; it can be skipped.
+   - Fund the account with `anvil_setBalance` (10 ETH, or `--eth N`).
+   - Activate `mainnet-fork`.
+4. **Print the next steps.** These are the App's URL, the funded address and a few prompts to try. Nothing secret is printed.
+
+The task plan named a shell script; it is TypeScript instead, so it can reuse the CLI's no-echo prompt and the loopback check on the App's URL.
 
 ## Data Models
 
@@ -727,10 +765,11 @@ CREATE INDEX activity_at ON activity(at);
 | `~/.foundry/keystores/<name>` | 0600 | Web3 Secret Storage v3 (scrypt) |
 | `$XDG_DATA_HOME/epu-chain-agent/vault.json` | 0600 | `VaultFile` |
 | `$XDG_DATA_HOME/epu-chain-agent/app.db` | 0600 | SQLite, no Secrets |
-| `$XDG_RUNTIME_DIR/epu-chain-agent/sessions/<id>/` | 0700 | `mcp.json` or `.omp/mcp.json`, `AGENTS.md`; rewritten at each launch |
+| `$XDG_RUNTIME_DIR/epu-chain-agent/sessions/<id>/` | 0700 | `mcp.json`, OMP's config overlay, `AGENTS.md`; created at each launch and removed when the session ends |
+| `$XDG_RUNTIME_DIR/epu-chain-agent/shim/shim.js` | 0700 dir | the MCP shim, bundled at Daemon start |
 | `$XDG_DATA_HOME/epu-chain-agent/codex-home/` | 0700 | Codex's own state and the user's Codex sign-in (written by `codex login`, never read by the App) |
-| `$XDG_DATA_HOME/epu-chain-agent/codex-user-home/`, `omp-home/` | 0700 | `HOME` for Codex and OMP, so they never read or write the user's real home |
-| `$XDG_DATA_HOME/epu-chain-agent/omp-agent/` | 0700 | `models.yml` (relay URL and Relay Token only), `mcp.json`, OMP sessions |
+| `$XDG_DATA_HOME/epu-chain-agent/codex-user-home/` | 0700 | `HOME` for Codex, so it never reads or writes the user's real home |
+| `$XDG_DATA_HOME/epu-chain-agent/harness/<conversation>/` | 0700 | per conversation: `home/` (`HOME` for OMP, and for Claude Code in API-key mode), `agent/` (OMP's `models.yml` with the relay URL and Relay Token only, `mcp.json`, OMP sessions) |
 | `chains/*.json` (repo) and `$XDG_CONFIG_HOME/epu-chain-agent/chains/*.json` (user) | – | Chain Profiles (no RPC URLs) |
 
 ## Correctness Properties
@@ -804,12 +843,12 @@ The test runner is `bun test`. Property tests use `fast-check`.
 | Onchain reads | `packages/uniswap/test/onchain.fork.test.ts` | Anvil fork, gated on the RPC | 10.1, 10.6, P14 |
 | Keystore and vault | `packages/chain/test/keystore.test.ts` | unit + `cast` cross-check | P11, 3.1 |
 | Token confinement | `apps/daemon/test/auth.test.ts` | route matrix | P2, P3 |
-| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, run tools, a relay, launches and errors, then scan every output | P1 |
+| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, the password and the private key. Then run owner routes, every tool, approve error paths, both relays against upstreams that echo the key, and a launch of every Harness for every source kind (a fake binary in `test/fixtures` that records its arguments, environment and visible files and calls the relay). Scan every response, record, log line, launch and file on disk. With a mainnet RPC and Trading API key, a real fork swap runs through a canary-keyed RPC URL and Trading API key and is scanned too | P1 |
 | Relay | `apps/daemon/test/relay.test.ts` | stub upstream | P12 |
 | Sign gate | `apps/daemon/test/execute.test.ts` | state matrix | P4, P9, P10 |
 | End-to-end swap | `apps/daemon/test/swap.fork.test.ts` | Anvil fork + Trading API key: ETH→USDC and USDC→ETH (approval steps) | 11, 12 |
 | Harness adapters | `apps/daemon/test/harness/*.test.ts` | fake binaries replay recorded JSONL | 6, 7 |
-| Harness lockdown | `apps/daemon/test/harness-lockdown.test.ts` | runs each installed Harness with the real launch settings against a capture stub; asserts the tool list is exactly the `epu` tools plus the known extras, and that no canary text from the user's real instruction files appears; skipped when a Harness is missing | 7.4–7.6, 14.5, P1 |
+| Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts` (Claude Code), `harness/conversations.e2e.test.ts` (OMP), `harness/codex.test.ts` (Codex, plus the runtime check) | runs each installed Harness with the real launch settings against a capture stub; asserts the tool list is exactly the `epu` tools plus the known extras, and that no canary text from the user's real instruction files appears; skipped when a Harness is missing | 7.4–7.6, 14.5, P1 |
 | UI | `apps/web/e2e/smoke.spec.ts` | Playwright: sign in, chat with a fake harness, approve | 9, P13 |
 
 Live checks for each Harness are a manual checklist in `docs/testing.md`, and are not counted as automated proof.
@@ -817,7 +856,7 @@ Live checks for each Harness are a manual checklist in `docs/testing.md`, and ar
 ## Open items to verify during implementation
 
 1. **Trading API permits.** *Resolved 2026-12-04:* `generatePermitAsTransaction: true` returns `permitTransaction` as an onchain `Permit2.approve` for the exact amount with `permitData: null`, so the proxy-approval flow is not needed. The decoder accepts the API's 22-byte calldata tag after the router arguments and nothing else.
-2. **Codex leftovers.** Confirm that `apply_patch` is refused under the read-only sandbox, that MCP tool calls run without an approval prompt in exec mode, and that `AGENTS.md` in the session folder is loaded. Subagent inheritance is a requirement, enforced by the lockdown test (see Harness adapters).
+2. **Codex leftovers.** *Resolved 2026-12-04:* see "Confirmed for Codex 0.173.0" under Harness adapters. Subagent inheritance is enforced at runtime by the lockdown check. A real ChatGPT sign-in through these flags is still to be tried by the owner.
 3. **Claude Code status.** Confirm that the subscription sign-in works with these settings, and find a status command that reports sign-in without reading credential files.
 4. **OMP tool names.** Read the exact `mcp__epu_…` names from OMP when the session starts (its "Unknown tools" message lists the registered names), rather than hard-coding them.
 5. **Codex terms.** Confirm OpenAI's terms for a third-party app that drives the unmodified Codex CLI with the user's own ChatGPT sign-in, before shipping that connection.

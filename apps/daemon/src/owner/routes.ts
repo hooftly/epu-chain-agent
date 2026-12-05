@@ -10,6 +10,7 @@ import { ActivityType, type Address, AppError, Hex, Policy } from "@epu-chain/sh
 import { z } from "zod";
 import { type App, sourceOf } from "../app.ts";
 import { json, type Route, readJson } from "../http.ts";
+import { portfolio } from "../mcp/views.ts";
 
 const Password = z.string().min(1);
 const KeystoreName = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
@@ -303,6 +304,9 @@ export function ownerRoutes(app: App): Route[] {
             name: p.name,
             chainId: p.chainId,
             fork: p.fork,
+            explorer: p.explorer,
+            nativeSymbol: p.nativeSymbol,
+            router: p.uniswap.universalRouter,
             active: p.id === activeId,
             rpcSet: vault?.has(p.rpcSecret as never) ?? false,
           })),
@@ -317,6 +321,20 @@ export function ownerRoutes(app: App): Route[] {
         const { id } = await readJson(req, z.object({ id: z.string() }));
         await app.activate(id, sourceOf(req));
         return json(app.status());
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/owner/portfolio",
+      auth: "owner",
+      handler: async ({ url }) => {
+        try {
+          return json(await portfolio(app, url.searchParams.get("chain") ?? undefined));
+        } catch (e) {
+          if (e instanceof AppError) throw e;
+          // An RPC failure says what went wrong, with Secrets removed, rather than "internal error".
+          throw new AppError("UpstreamError", `could not read the portfolio: ${app.errorText(e)}`);
+        }
       },
     },
     {
@@ -338,24 +356,5 @@ export function ownerRoutes(app: App): Route[] {
         );
       },
     },
-  ];
-}
-
-/** Placeholders so the route families exist for authorization before their handlers land. */
-export function pendingRoutes(): Route[] {
-  const notYet = () =>
-    json({ error: { code: "NotImplemented", message: "not implemented yet" } }, 501);
-  return [
-    { method: "POST", path: "/mcp", auth: "session", handler: notYet },
-    { method: "GET", path: "/mcp", auth: "session", handler: notYet },
-    { method: "POST", path: "/relay/anthropic/v1/messages", auth: "relay", handler: notYet },
-    {
-      method: "POST",
-      path: "/relay/anthropic/v1/messages/count_tokens",
-      auth: "relay",
-      handler: notYet,
-    },
-    { method: "POST", path: "/relay/openai/v1/chat/completions", auth: "relay", handler: notYet },
-    { method: "GET", path: "/relay/openai/v1/models", auth: "relay", handler: notYet },
   ];
 }
