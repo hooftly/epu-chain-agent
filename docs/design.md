@@ -688,7 +688,7 @@ In Autopilot, any violation falls back to Ask (Req 12.3).
   - The daemon checks the password, or unlocks with it for this one signature, and reads the action again.
   - It then adds the action's `additions` to the current Policy with `withAdditions`, records a `policy.change` with the action's ID, and approves.
   - Nothing is added if the password is wrong or the action is no longer waiting. A cap or a deposit limit is a number rather than a list, so an action over one is approved once; the limit itself is changed in Settings.
-- The agent's view of a waiting action carries `notInPolicy`, so it can tell the user what the wait is for. It cannot approve or add anything itself.
+- The agent's view of a waiting action carries `notInPolicy`, so it can tell the user what the wait is for. A contract the chain profile names carries its name, such as "Uniswap v4 PositionManager", and one of the profile's own tokens its symbol. Another token's symbol is left out, because any contract can call itself anything. The agent cannot approve or add anything itself.
 
 **Tighten or loosen.** `isTightening(prev, next)` is true only when every field of `next` is no more permissive than in `prev`:
 - `ask` is tighter than `autopilot`;

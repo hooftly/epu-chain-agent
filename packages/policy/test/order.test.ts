@@ -5,6 +5,7 @@ import {
   defaultContracts,
   defaultPolicy,
   isTightening,
+  namedContracts,
   samePolicy,
   type TighteningOp,
   tighten,
@@ -228,5 +229,16 @@ describe("defaultPolicy", () => {
       mainnet.uniswap.v4PositionManager as `0x${string}`,
     ]);
     expect(p.allowedTokens.mainnet).toContain(NATIVE_TOKEN);
+  });
+});
+
+describe("namedContracts", () => {
+  test("names every contract a fresh Policy allows, in the same order", () => {
+    const named = namedContracts(mainnet);
+    expect(named.map((c) => c.address)).toEqual(defaultContracts(mainnet));
+    expect(named.find((c) => c.address === mainnet.uniswap.v4PositionManager)?.name).toBe(
+      "Uniswap v4 PositionManager",
+    );
+    expect(named.find((c) => c.address === mainnet.uniswap.permit2)?.name).toBe("Permit2");
   });
 });
