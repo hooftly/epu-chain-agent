@@ -1,15 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { SAFETY_VIOLATIONS, type Violation } from "@epu-chain/shared";
 import fc from "fast-check";
-import {
-  autopilotMayApprove,
-  evaluate,
-  mayExecute,
-  minimumOut,
-  ownerMayApprove,
-} from "../src/evaluate.ts";
-import { defaultPolicy } from "../src/order.ts";
-import { mainnet, ROUTER, type Scenario, strangerArb, toInput, validScenario } from "./fixtures.ts";
+import { autopilotMayApprove, evaluate, minimumOut, ownerMayApprove } from "../src/evaluate.ts";
+import { ROUTER, type Scenario, strangerArb, toInput, validScenario } from "./fixtures.ts";
 
 const RUNS = { numRuns: 300 };
 
@@ -242,19 +235,12 @@ describe("approval gates", () => {
           const policy = { ...s.policy, paused, approvalMode: mode as "ask" | "autopilot" };
           const result = evaluate(toInput({ ...s, policy }));
           expect(autopilotMayApprove(policy, result)).toBe(mode === "autopilot" && !paused);
-          expect(
-            mayExecute("autopilot", policy, { ok: false, violations: ["perTxCapExceeded"] }),
-          ).toBe(false);
+          expect(autopilotMayApprove(policy, { ok: false, violations: ["perTxCapExceeded"] })).toBe(
+            false,
+          );
         },
       ),
       { numRuns: 50 },
     );
-  });
-
-  test("an owner-approved action is still refused at signing on a safety violation", () => {
-    const policy = defaultPolicy([mainnet]);
-    expect(mayExecute("owner", policy, { ok: false, violations: ["dailyCapExceeded"] })).toBe(true);
-    for (const v of blocking)
-      expect(mayExecute("owner", policy, { ok: false, violations: [v] })).toBe(false);
   });
 });

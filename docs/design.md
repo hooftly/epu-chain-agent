@@ -373,8 +373,7 @@ export interface ClassicQuote {
 // onchain.ts
 export function findV3Pools(c: Client, p: ChainProfile, a: Address, b: Address): Promise<V3Pool[]>; // fee tiers 100/500/3000/10000, with liquidity()
 export function spotPrice(c: Client, pool: V3Pool, base: Address, blockNumber?: bigint): Promise<Price>;
-export function twapPrice(c: Client, pool: V3Pool, base: Address, seconds = 1800): Promise<Price | null>; // observe()
-export function usdPrice(c: Client, p: ChainProfile, token: Address, o: { mode: "spot" | "twap"; blockNumber?: bigint }): Promise<Price | null>;
+export function usdPrice(c: Client, p: ChainProfile, token: Address, o?: { blockNumber?: bigint }): Promise<Price | null>;
   // direct pool to referenceStable, else via wrappedNative; deepest pool by liquidity
 
 // direct.ts — quotes and swaps without the Trading API (Req 10.4, 11.7–11.9)

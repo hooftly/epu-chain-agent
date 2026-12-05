@@ -374,38 +374,6 @@ button:focus-visible {
   background: var(--good);
 }
 
-.toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-.switch {
-  width: 32px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--surface-3);
-  border: 1px solid var(--border);
-  position: relative;
-  padding: 0;
-  cursor: pointer;
-}
-.switch[data-checked] {
-  background: var(--accent);
-}
-.switch-thumb {
-  display: block;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #fff;
-  transform: translateX(1px);
-  transition: transform 0.15s;
-}
-.switch-thumb[data-checked] {
-  transform: translateX(15px);
-}
-
 /* gate */
 .boot,
 .gate {

@@ -10,7 +10,6 @@ import {
   findV3Pools,
   priceHistory,
   spotPrice,
-  twapPrice,
   usdPrice,
 } from "../src/onchain.ts";
 
@@ -72,29 +71,24 @@ describe.skipIf(!upstream || !anvil)("onchain reads (anvil fork of mainnet)", ()
     expect((deepest(pools)?.liquidity ?? 0n) > 0n).toBe(true);
   }, 60_000);
 
-  test("spot and 30-minute TWAP agree within 1% and carry their source (Property 14)", async () => {
+  test("the spot price carries its source and block (Property 14)", async () => {
     const pool = deepest(await findV3Pools(client, mainnet, WETH, USDC));
     if (!pool) throw new Error("no pool");
     const spot = await spotPrice(client, pool, WETH);
-    const twap = await twapPrice(client, pool, WETH);
     expect(spot.quote).toBe(USDC);
     expect(spot.price).toBeGreaterThan(100);
     expect(spot.price).toBeLessThan(100_000);
-    expect(twap).not.toBeNull();
-    expect(Math.abs((twap?.price ?? 0) / spot.price - 1)).toBeLessThan(0.01);
-    for (const p of [spot, twap]) {
-      expect(p?.source).toContain(pool.address);
-      expect((p?.blockNumber ?? 0n) > 0n).toBe(true);
-    }
+    expect(spot.source).toContain(pool.address);
+    expect(spot.blockNumber > 0n).toBe(true);
   }, 60_000);
 
   test("USD prices: the stablecoin is 1, ETH matches the pool, WBTC routes", async () => {
-    const usdc = await usdPrice(client, mainnet, USDC, { mode: "spot" });
+    const usdc = await usdPrice(client, mainnet, USDC);
     expect(usdc?.price).toBe(1);
-    const eth = await usdPrice(client, mainnet, NATIVE_TOKEN as Address, { mode: "twap" });
+    const eth = await usdPrice(client, mainnet, NATIVE_TOKEN as Address);
     expect(eth?.price).toBeGreaterThan(100);
     expect(eth?.base).toBe(NATIVE_TOKEN as Address);
-    const wbtc = await usdPrice(client, mainnet, token("WBTC"), { mode: "spot" });
+    const wbtc = await usdPrice(client, mainnet, token("WBTC"));
     expect(wbtc?.price).toBeGreaterThan(1_000);
     expect(wbtc?.source).toContain("uniswap-v3:");
   }, 60_000);
