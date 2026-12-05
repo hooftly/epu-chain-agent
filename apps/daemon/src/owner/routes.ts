@@ -5,7 +5,7 @@ import {
   listFoundryKeystores,
   SecretName,
 } from "@epu-chain/chain";
-import { isTightening, samePolicy } from "@epu-chain/policy";
+import { changedFields, isTightening, samePolicy } from "@epu-chain/policy";
 import { ActivityType, type Address, AppError, Hex, Policy } from "@epu-chain/shared";
 import { v4Positions } from "@epu-chain/uniswap";
 import { maxUint256 } from "viem";
@@ -48,12 +48,6 @@ async function slowFail<T>(p: Promise<T>): Promise<T> {
     if (e instanceof AppError && e.code === "WrongPassword") await Bun.sleep(300);
     throw e;
   }
-}
-
-function changedFields(a: Policy, b: Policy): string[] {
-  return (Object.keys(b) as (keyof Policy)[]).filter(
-    (k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]),
-  );
 }
 
 /** Secrets the App knows how to use, so the UI can show which are missing. */

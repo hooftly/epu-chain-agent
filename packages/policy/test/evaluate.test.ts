@@ -10,7 +10,11 @@ describe("evaluate", () => {
   test("valid scenarios pass every check", () => {
     fc.assert(
       fc.property(validScenario, (s) => {
-        expect(evaluate(toInput(s))).toEqual({ ok: true, violations: [] });
+        expect(evaluate(toInput(s))).toEqual({
+          ok: true,
+          violations: [],
+          additions: { chains: [], contracts: [], tokens: [], recipients: [] },
+        });
       }),
       RUNS,
     );
@@ -29,7 +33,16 @@ describe("evaluate", () => {
     fc.Arbitrary<(s: Scenario) => Scenario | null>
   > = {
     chainNotAllowed: fc.constant((s) => ({ ...s, policy: { ...s.policy, allowedChains: [] } })),
-    contractNotAllowed: strangerArb.map((to) => (s) => ({
+    contractNotAllowed: fc.constant((s) => ({
+      ...s,
+      policy: {
+        ...s.policy,
+        allowedContracts: {
+          mainnet: (s.policy.allowedContracts.mainnet ?? []).filter((c) => c !== ROUTER),
+        },
+      },
+    })),
+    unexpectedCall: strangerArb.map((to) => (s) => ({
       ...s,
       steps: s.steps.map((st) => (st.decoded.kind === "routerExecute" ? { ...st, to } : st)),
     })),
@@ -140,7 +153,7 @@ describe("evaluate", () => {
           ...s,
           steps: [{ to: ROUTER, decoded: { kind: "wrap" as const, amount: 1n } }],
         };
-        expect(evaluate(toInput(wrapAtRouter)).violations).toContain("contractNotAllowed");
+        expect(evaluate(toInput(wrapAtRouter)).violations).toContain("unexpectedCall");
       }),
       { numRuns: 20 },
     );
@@ -183,6 +196,48 @@ describe("evaluate", () => {
     );
   });
 
+  test("an allowlist violation names what the Policy would have to add", () => {
+    fc.assert(
+      fc.property(validScenario, (s) => {
+        const policy = {
+          ...s.policy,
+          allowedChains: [],
+          allowedContracts: { mainnet: [] },
+          allowedTokens: {
+            mainnet: (s.policy.allowedTokens.mainnet ?? []).filter((t) => t !== s.tokenOut),
+          },
+        };
+        const r = evaluate(toInput({ ...s, policy }));
+        expect(r.violations).toEqual(["chainNotAllowed", "contractNotAllowed", "tokenNotAllowed"]);
+        expect(r.additions.chains).toEqual(["mainnet"]);
+        // Each contract the steps call, once; the approval on the input token itself needs none.
+        const called = s.steps
+          .filter((st) => st.decoded.kind !== "erc20Approve")
+          .map((st) => st.to);
+        expect(r.additions.contracts.toSorted()).toEqual(called.toSorted());
+        expect(r.additions.tokens).toEqual([s.tokenOut]);
+        expect(r.additions.recipients).toEqual([]);
+        expect(ownerMayApprove(r)).toBe(true);
+      }),
+      { numRuns: 50 },
+    );
+  });
+
+  test("a step that does not match its action adds nothing to offer", () => {
+    fc.assert(
+      fc.property(validScenario, strangerArb, (s, to) => {
+        const steps = s.steps.map((st) =>
+          st.decoded.kind === "routerExecute" ? { ...st, to } : st,
+        );
+        const r = evaluate(toInput({ ...s, steps }));
+        expect(r.violations).toEqual(["unexpectedCall"]);
+        expect(r.additions.contracts).toEqual([]);
+        expect(ownerMayApprove(r)).toBe(false);
+      }),
+      { numRuns: 50 },
+    );
+  });
+
   test("violations come back in a fixed order without duplicates", () => {
     fc.assert(
       fc.property(validScenario, (s) => {
@@ -219,10 +274,17 @@ describe("approval gates", () => {
   const blocking = [...SAFETY_VIOLATIONS];
 
   test("the owner may approve anything without a safety violation", () => {
-    expect(
-      ownerMayApprove({ ok: false, violations: ["perTxCapExceeded", "tokenNotAllowed"] }),
-    ).toBe(true);
-    for (const v of blocking) expect(ownerMayApprove({ ok: false, violations: [v] })).toBe(false);
+    const ownersOwn: Violation[] = [
+      "chainNotAllowed",
+      "contractNotAllowed",
+      "tokenNotAllowed",
+      "recipientNotSaved",
+      "perTxCapExceeded",
+      "dailyCapExceeded",
+      "depositLimitExceeded",
+    ];
+    expect(ownerMayApprove({ violations: ownersOwn })).toBe(true);
+    for (const v of blocking) expect(ownerMayApprove({ violations: [v] })).toBe(false);
   });
 
   test("Autopilot approves only in autopilot mode, unpaused, with every check passing", () => {
@@ -235,9 +297,7 @@ describe("approval gates", () => {
           const policy = { ...s.policy, paused, approvalMode: mode as "ask" | "autopilot" };
           const result = evaluate(toInput({ ...s, policy }));
           expect(autopilotMayApprove(policy, result)).toBe(mode === "autopilot" && !paused);
-          expect(autopilotMayApprove(policy, { ok: false, violations: ["perTxCapExceeded"] })).toBe(
-            false,
-          );
+          expect(autopilotMayApprove(policy, { ok: false })).toBe(false);
         },
       ),
       { numRuns: 50 },

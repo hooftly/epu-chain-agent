@@ -1004,6 +1004,22 @@ button:focus-visible {
   align-items: center;
   gap: 8px;
 }
+.not-in-policy ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.allow-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.allow-form p {
+  margin: 0;
+}
+.allow-form > input {
+  max-width: 280px;
+}
 .txs {
   display: flex;
   gap: 10px;

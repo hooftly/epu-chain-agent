@@ -1,4 +1,10 @@
-import { autopilotMayApprove, ownerMayApprove } from "@epu-chain/policy";
+import {
+  autopilotMayApprove,
+  changedFields,
+  needsAdditions,
+  ownerMayApprove,
+  withAdditions,
+} from "@epu-chain/policy";
 import { type ActivitySource, AppError, type PendingAction } from "@epu-chain/shared";
 import type { App } from "../app.ts";
 import { actionTitle } from "./describe.ts";
@@ -51,15 +57,27 @@ export function submitPrepared(
  * of the same action in that window must not start a second signing. */
 const approving = new Set<string>();
 
+export interface ApproveOptions {
+  /**
+   * Also add to the Policy what the action needs and it does not list (`policy.additions`), so
+   * actions like it are allowed from now on. A Loosening Change: it needs the password.
+   */
+  remember?: boolean;
+  /** The Address Book name for a recipient added this way. */
+  recipientLabel?: string;
+}
+
 /**
  * The owner approves an action. Safety violations block it. If the wallet is locked, the password
- * unlocks it for this one signature and it locks again afterwards.
+ * unlocks it for this one signature and it locks again afterwards. With `remember`, the Policy
+ * gains what the action needs once the password is confirmed, just before the approval.
  */
 export async function approve(
   app: App,
   id: string,
   password: string | undefined,
   source: ActivitySource,
+  opts: ApproveOptions = {},
 ): Promise<{ action: PendingAction; done: Promise<PendingAction> }> {
   const action = app.store.getAction(id);
   if (!action) throw new AppError("BadRequest", `no action ${id}`);
@@ -71,6 +89,15 @@ export async function approve(
   }
   if (!ownerMayApprove(action.policy))
     throw new AppError("PolicyRefused", "a safety check failed; this action cannot be approved");
+  const additions = action.policy.additions;
+  const label = opts.recipientLabel?.trim();
+  if (opts.remember) {
+    if (!needsAdditions(additions))
+      throw new AppError("BadRequest", "this action needs nothing added to your policy");
+    if (!password) throw new AppError("WrongPassword", "adding to your policy needs the password");
+    if (additions.recipients.length && !label)
+      throw new AppError("BadRequest", "name the recipient for your Address Book");
+  }
   if (app.wallet.state !== "unlocked" && !password)
     throw new AppError("Locked", "the wallet is locked: approve with the password to sign once");
   if (approving.has(id)) throw new AppError("BadRequest", `action ${id} is already being approved`);
@@ -80,6 +107,8 @@ export async function approve(
     if (app.wallet.state !== "unlocked") {
       await app.wallet.unlock(password as string, null);
       oneTime = true;
+    } else if (opts.remember) {
+      await app.wallet.checkPassword(password as string);
     }
     // It may have been rejected or expired while the password was checked.
     const current = app.store.getAction(id);
@@ -88,6 +117,17 @@ export async function approve(
     if (Date.now() >= current.expiresAt) {
       expire(app, current);
       throw new AppError("Expired", `action ${id} has expired`);
+    }
+    if (opts.remember && needsAdditions(additions)) {
+      const before = app.policy();
+      const next = withAdditions(before, current.profileId, additions, label);
+      app.store.setPolicy(next);
+      app.log(
+        "policy.change",
+        source,
+        { loosening: true, fields: changedFields(before, next) },
+        { actionId: id },
+      );
     }
     const approved = app.saveAction({ ...current, status: "approved" });
     app.log("action.approved", source, { oneTimeUnlock: oneTime }, { actionId: id });

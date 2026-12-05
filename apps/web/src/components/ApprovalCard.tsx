@@ -28,6 +28,14 @@ import { Badge, Button, ErrorText, PasswordForm, useTick } from "./ui.tsx";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 
+/** Violations about what the Policy lists, which "Always allow" adds. */
+const LISTED = new Set([
+  "chainNotAllowed",
+  "contractNotAllowed",
+  "tokenNotAllowed",
+  "recipientNotSaved",
+]);
+
 const STATUS: Record<
   string,
   { label: string; tone: "neutral" | "good" | "warn" | "bad" | "info" }
@@ -80,6 +88,38 @@ function contractName(chain: ChainView | undefined, address: string): string {
   const k = chain?.contracts?.find((c) => c.address.toLowerCase() === address.toLowerCase());
   if (!k) return short(address);
   return `${k.name.startsWith("Uniswap") ? "the " : ""}${k.name} (${short(address)})`;
+}
+
+/** What the action needs that the Policy does not list, in plain words, from `policy.additions`. */
+function notInPolicy(
+  a: PendingAction,
+  chain: ChainView | undefined,
+  chains: ChainView[],
+): { key: string; what: string; where: string }[] {
+  const add = a.policy.additions;
+  if (!add) return [];
+  return [
+    ...add.chains.map((c) => ({
+      key: `chain ${c}`,
+      what: chains.find((x) => x.id === c)?.name ?? c,
+      where: "allowed chains",
+    })),
+    ...add.contracts.map((c) => ({
+      key: `contract ${c}`,
+      what: contractName(chain, c).replace(/^the /, ""),
+      where: "allowed contracts",
+    })),
+    ...add.tokens.map((t) => ({
+      key: `token ${t}`,
+      what: `${tokenInfo(a, chain, t).symbol} (${short(t)})`,
+      where: "allowed tokens",
+    })),
+    ...add.recipients.map((r) => ({
+      key: `recipient ${r}`,
+      what: recipientName(a, r),
+      where: "address book",
+    })),
+  ];
 }
 
 /** One decoded transaction step, in plain words. */
@@ -585,6 +625,8 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [askPassword, setAskPassword] = useState(false);
+  const [allowing, setAllowing] = useState(false);
+  const [recipientLabel, setRecipientLabel] = useState("");
   const a = action;
   const chain = chains.find((c) => c.id === a.profileId);
   const st = STATUS[a.status] ?? { label: a.status, tone: "neutral" as const };
@@ -595,15 +637,24 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
   const routerMatches =
     router && chain ? router.router.toLowerCase() === chain.router.address.toLowerCase() : null;
   const locked = status?.wallet !== "unlocked";
+  const missing = notInPolicy(a, chain, chains);
+  const canAllow = waiting && !blocked && missing.length > 0;
+  const needsName = (a.policy.additions?.recipients.length ?? 0) > 0;
 
-  const approve = async (password?: string) => {
+  const approve = async (password?: string, remember = false) => {
     setBusy("approve");
     setError(null);
     try {
-      await api.approve(a.id, password);
+      await api.approve(
+        a.id,
+        password,
+        remember ? { remember, ...(needsName ? { recipientLabel } : {}) } : {},
+      );
       setAskPassword(false);
+      setAllowing(false);
     } catch (e) {
-      setError(e);
+      // A password form shows its own error.
+      if (!password) setError(e);
       throw e;
     } finally {
       setBusy(null);
@@ -718,7 +769,11 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
               {SAFETY.has(v) ? <ShieldAlert size={14} /> : <AlertTriangle size={14} />}
               <span>
                 {VIOLATIONS[v] ?? v}
-                {SAFETY.has(v) ? " This cannot be approved." : " You can still approve it by hand."}
+                {SAFETY.has(v)
+                  ? " This cannot be approved."
+                  : canAllow && LISTED.has(v)
+                    ? " Approve it once, or always allow it."
+                    : " You can still approve it by hand."}
               </span>
             </li>
           ))}
@@ -728,6 +783,19 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
           <CheckCircle2 size={14} className="good" /> Within your policy
         </div>
       )}
+
+      {canAllow ? (
+        <div className="not-in-policy small">
+          <div>Not in your policy{chain ? ` for ${chain.name}` : ""}:</div>
+          <ul>
+            {missing.map((m) => (
+              <li key={m.key}>
+                {m.what} <span className="muted">· {m.where}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {a.txHashes.length ? (
         <div className="txs small">
@@ -747,7 +815,35 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
 
       {waiting ? (
         <div className="approval-actions">
-          {askPassword ? (
+          {allowing ? (
+            <div className="allow-form">
+              <p className="small">
+                Adds {missing.length === 1 ? "it" : "them"} to your policy, then approves this
+                action. That loosens your policy, so it needs your password. You can remove{" "}
+                {missing.length === 1 ? "it" : "them"} in Settings.
+              </p>
+              {needsName ? (
+                <input
+                  aria-label="Name for your address book"
+                  placeholder="Name for your address book"
+                  maxLength={64}
+                  value={recipientLabel}
+                  onChange={(e) => setRecipientLabel(e.target.value)}
+                />
+              ) : null}
+              <div className="approval-actions">
+                <PasswordForm
+                  label="Wallet password"
+                  submit="Allow and approve"
+                  autoFocus={!needsName}
+                  action={(pw) => approve(pw, true)}
+                />
+                <Button variant="ghost" onClick={() => setAllowing(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : askPassword ? (
             <PasswordForm
               label="Wallet password"
               submit="Sign and send"
@@ -764,8 +860,13 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
                   locked ? setAskPassword(true) : void approve().catch(() => undefined)
                 }
               >
-                Approve
+                {canAllow ? "Approve once" : "Approve"}
               </Button>
+              {canAllow ? (
+                <Button disabled={remaining <= 0} onClick={() => setAllowing(true)}>
+                  Always allow
+                </Button>
+              ) : null}
               <Button
                 variant="ghost"
                 busy={busy === "reject"}
