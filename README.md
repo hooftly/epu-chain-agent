@@ -24,7 +24,7 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
   - v3 positions are found onchain. The v4 position manager cannot list an owner's positions, so the app lists the v4 positions it minted and the IDs you save.
 - **Manage your liquidity by asking.** "Provide 0.5 ETH and USDC liquidity, 5% either side of the price" opens a position. The agent can also add to a position, remove part or all of it, or collect its fees. This works on v3 pools and on v4 pools without hooks.
   - The app builds the calls itself. It sizes the deposit, approves only what it needs, and sets minimums from your slippage limit.
-  - Before a deposit it quotes the pair both ways for the deposit's value, and refuses when the pool's price is further from the market than the pool's fee plus your slippage limit. A stale or pushed pool would otherwise sell your deposit at the wrong price.
+  - Before a deposit it quotes the pair both ways for the deposit's value, and refuses when the pool's price is further from the market than the pool's fee plus your slippage limit. A stale or pushed pool would otherwise sell your deposit at the wrong price. "Is the 0.05% ETH/USDC pool on price for 1 ETH?" runs the same check without preparing anything.
   - Every action pays only your account. Anyone may add to a v3 position, so the app checks that you own the position before preparing and again before signing.
   - Liquidity counts nothing toward the spending caps, since it stays yours. Autopilot deposits up to $1,000 a day by default; past that, deposits wait for you. Settings lets you change that limit and remove the position managers from the allowed contracts.
 - **Choose how much the agent may do.**
@@ -265,7 +265,7 @@ The line ranges below are for this commit.
 - [`get_quote` L197–L212](apps/daemon/src/mcp/tools.ts#L197-L212)
 - [`get_price_history` L214–L242](apps/daemon/src/mcp/tools.ts#L214-L242)
 - [`prepare_swap` L337–L361](apps/daemon/src/mcp/tools.ts#L337-L361)
-- [`get_positions`](apps/daemon/src/mcp/lp-tools.ts)
+- [`get_positions`, `check_pool` and the liquidity prepare tools](apps/daemon/src/mcp/lp-tools.ts)
 - The wallet tools: [`apps/daemon/src/mcp/wallet-tools.ts`](apps/daemon/src/mcp/wallet-tools.ts), built by [`apps/daemon/src/actions/wallet.ts`](apps/daemon/src/actions/wallet.ts)
 
 ## Tests

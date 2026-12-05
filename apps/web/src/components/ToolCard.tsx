@@ -66,6 +66,7 @@ const LABELS: Record<string, string> = {
   prepare_revoke: "Prepared a revoke",
   prepare_wrap: "Prepared a wrap",
   get_positions: "Read liquidity positions",
+  check_pool: "Checked a pool against the market",
   prepare_open_position: "Prepared a new position",
   prepare_add_liquidity: "Prepared adding liquidity",
   prepare_remove_liquidity: "Prepared removing liquidity",

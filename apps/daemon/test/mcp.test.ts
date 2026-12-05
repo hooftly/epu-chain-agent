@@ -28,6 +28,7 @@ const EXPECTED = [
   "prepare_revoke",
   "prepare_wrap",
   "get_positions",
+  "check_pool",
   "prepare_open_position",
   "prepare_add_liquidity",
   "prepare_remove_liquidity",
