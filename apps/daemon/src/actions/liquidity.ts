@@ -348,7 +348,6 @@ function poolShare(pool: PoolState, tickLower: number, tickUpper: number, liquid
   return Number(share.toPrecision(3));
 }
 
-/** Refuse when the account holds less than `need` of a token. */
 /** What the account holds of a pool currency: the native asset or an ERC-20. */
 function holding(client: PublicClient, account: Address, currency: Address): Promise<bigint> {
   return sameAddress(currency, NATIVE_TOKEN)
@@ -361,6 +360,7 @@ function holding(client: PublicClient, account: Address, currency: Address): Pro
       });
 }
 
+/** Refuse when the account holds less than `need` of a token. */
 async function requireBalance(
   client: PublicClient,
   profile: ChainProfile,
