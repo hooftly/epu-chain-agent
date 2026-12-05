@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { AppError, type HarnessStatus, type InferenceSource } from "@epu-chain/shared";
+import { AppError, CliModel, type HarnessStatus, type InferenceSource } from "@epu-chain/shared";
 import {
   assertNoSecrets,
   baseEnv,
@@ -85,19 +85,28 @@ export function codexCommonArgs(mcp?: StartOptions["mcp"]): string[] {
   return args;
 }
 
-/** One turn: `exec` for the first, `exec resume <thread>` after that. The prompt comes on stdin. */
+/**
+ * One turn: `exec` for the first, `exec resume <thread>` after that. The prompt comes on stdin.
+ * A chosen model is named on every turn, since a resumed turn otherwise takes the default.
+ */
 export function codexLaunch(
-  o: { sessionDir: string; instructions: string; mcp?: StartOptions["mcp"] },
+  o: {
+    sessionDir: string;
+    instructions: string;
+    mcp?: StartOptions["mcp"];
+    source?: InferenceSource;
+  },
   opts: CodexOptions,
   threadId?: string,
 ): LaunchSpec {
   const head = threadId
     ? ["exec", "resume", ...codexCommonArgs(o.mcp)]
     : ["exec", "--sandbox", "read-only", "-C", o.sessionDir, ...codexCommonArgs(o.mcp)];
+  const model = o.source?.kind === "subscription" ? o.source.model : undefined;
   const tailArgs = threadId ? [threadId, "-"] : ["-"];
   return {
     command: opts.command ?? "codex",
-    args: [...head, ...(opts.extraArgs ?? []), ...tailArgs],
+    args: [...head, ...(model ? ["-m", model] : []), ...(opts.extraArgs ?? []), ...tailArgs],
     env: {
       ...baseEnv(),
       CODEX_HOME: opts.codexHome,
@@ -187,7 +196,7 @@ async function run(
   command: string[],
   env: Record<string, string>,
   timeoutMs = 15_000,
-): Promise<{ code: number; out: string } | null> {
+): Promise<{ code: number; out: string; stdout: string } | null> {
   try {
     const proc = Bun.spawn(command, { env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
     const timer = setTimeout(() => proc.kill(), timeoutMs);
@@ -196,13 +205,42 @@ async function run(
       new Response(proc.stderr).text(),
     ]);
     clearTimeout(timer);
-    return { code: await proc.exited, out: `${out}\n${err}` };
+    return { code: await proc.exited, out: `${out}\n${err}`, stdout: out };
   } catch {
     return null;
   }
 }
 
-export type LockdownCheck = (version: string) => Promise<{ ok: true } | { ok: false; why: string }>;
+/**
+ * The models Codex lists for picking, best first, from `codex debug models`: its catalog, which it
+ * refreshes for the signed-in account. Hidden entries are left out, and so is anything that is not
+ * a plain model name.
+ */
+export function codexModels(catalog: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(catalog);
+  } catch {
+    return [];
+  }
+  const list = (parsed as { models?: unknown })?.models;
+  if (!Array.isArray(list)) return [];
+  return list
+    .flatMap((m: { slug?: unknown; visibility?: unknown; priority?: unknown }) =>
+      typeof m?.slug === "string" && m.visibility === "list" && CliModel.safeParse(m.slug).success
+        ? [{ slug: m.slug, priority: typeof m.priority === "number" ? m.priority : 1e9 }]
+        : [],
+    )
+    .sort((a, b) => a.priority - b.priority)
+    .map((m) => m.slug)
+    .filter((s, i, all) => all.indexOf(s) === i);
+}
+
+/** Check a Codex version, with a model the owner picked or else Codex's default. */
+export type LockdownCheck = (
+  version: string,
+  model?: string,
+) => Promise<{ ok: true } | { ok: false; why: string }>;
 
 export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): HarnessAdapter {
   const command = opts.command ?? "codex";
@@ -213,14 +251,35 @@ export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): Ha
     ...(opts.extraEnv ?? {}),
   });
   const checks = new Map<string, ReturnType<LockdownCheck>>();
-  const lockdown = (version: string) => {
+  /** Settled checks: whether each version and model held. */
+  const held = new Map<string, boolean>();
+  const checkKey = (version: string, model?: string) => `${version} ${model ?? ""}`;
+  // Once per version and model: a model's catalog entry decides which tools Codex offers it.
+  const lockdown = (version: string, model?: string) => {
     if (opts.skipCheck || !opts.check) return Promise.resolve({ ok: true as const });
-    let c = checks.get(version);
+    const key = checkKey(version, model);
+    let c = checks.get(key);
     if (!c) {
-      c = opts.check(version);
-      checks.set(version, c);
+      c = opts.check(version, model).catch((e: unknown) => ({
+        ok: false as const,
+        why: e instanceof Error ? e.message : String(e),
+      }));
+      checks.set(key, c);
+      void c.then((r) => held.set(key, r.ok));
     }
     return c;
+  };
+  // Listed models are checked one at a time in the background, each once per version, so the list
+  // can leave out those that fail without the owner waiting for every check.
+  let sweeping = false;
+  const sweep = (version: string, models: string[]) => {
+    if (opts.skipCheck || !opts.check || sweeping) return;
+    sweeping = true;
+    void (async () => {
+      for (const m of models) await lockdown(version, m);
+    })().finally(() => {
+      sweeping = false;
+    });
   };
   const version = async () => {
     await privateDir(opts.codexHome);
@@ -228,6 +287,8 @@ export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): Ha
     const v = await run([command, "--version"], env());
     return v && v.code === 0 ? /(\d+\.\d+\.\d+)/.exec(v.out)?.[1] : undefined;
   };
+  // The catalog changes rarely; ask Codex at most every ten minutes.
+  let catalog: { at: number; models: string[] } | null = null;
 
   return {
     id: "codex",
@@ -249,15 +310,29 @@ export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): Ha
         lockdown: check.ok ? "verified" : "failed",
       };
     },
+    async models(): Promise<string[]> {
+      const v = await version();
+      if (!v) return [];
+      if (!catalog || Date.now() - catalog.at >= 600_000) {
+        const out = await run([command, "debug", "models"], env());
+        const models = out?.code === 0 ? codexModels(out.stdout) : [];
+        catalog = models.length ? { at: Date.now(), models } : null;
+      }
+      const models = catalog?.models ?? [];
+      sweep(v, models);
+      // A model whose check failed is not offered; one still being checked is, and its start waits.
+      return models.filter((m) => held.get(checkKey(v, m)) !== false);
+    },
     async start(o: StartOptions): Promise<HarnessRun> {
       const v = await version();
       if (!v || !versionAtLeast(v, CODEX_MIN_VERSION))
         throw new AppError("BadRequest", `Codex ${CODEX_MIN_VERSION} or later is required`);
-      const check = await lockdown(v);
+      const model = o.source.kind === "subscription" ? o.source.model : undefined;
+      const check = await lockdown(v, model);
       if (!check.ok)
         throw new AppError(
           "BadRequest",
-          `Codex is disabled: its subagents or tools are not restricted (${check.why})`,
+          `Codex is disabled${model ? ` with ${model}` : ""}: its subagents or tools are not restricted (${check.why})`,
         );
       const events = new EventQueue();
       const st: CodexParseState = { threadId: o.resumeId, spoke: false, ended: false };

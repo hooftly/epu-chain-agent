@@ -58,8 +58,8 @@ function NewConversation({ open, onClose }: { open: boolean; onClose: () => void
   const start = async (c: ModelConnection) => {
     let source: InferenceSource = c.source;
     const model = models[c.id];
-    if (model && (source.kind === "anthropic-api" || source.kind === "openai-compatible"))
-      source = { ...source, model };
+    // A subscription with no pick runs the CLI's own default model.
+    if (model) source = { ...source, model };
     setBusy(c.id);
     setError(null);
     try {
@@ -107,6 +107,19 @@ function NewConversation({ open, onClose }: { open: boolean; onClose: () => void
                 value={models[c.id] ?? c.source.model}
                 onChange={(e) => setModels((m) => ({ ...m, [c.id]: e.target.value }))}
               />
+            ) : null}
+            {c.available && c.source.kind === "subscription" && (c.models?.length ?? 0) > 0 ? (
+              <select
+                className="model-input"
+                aria-label="Model"
+                value={models[c.id] ?? ""}
+                onChange={(e) => setModels((m) => ({ ...m, [c.id]: e.target.value }))}
+              >
+                <option value="">CLI default</option>
+                {c.models?.map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
             ) : null}
             {c.available && c.source.kind === "openai-compatible" && (c.models?.length ?? 0) > 0 ? (
               <select

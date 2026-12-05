@@ -39,4 +39,6 @@ export interface HarnessAdapter {
   supports(source: InferenceSource): boolean;
   status(source?: InferenceSource): Promise<HarnessStatus>;
   start(o: StartOptions): Promise<HarnessRun>;
+  /** Models a subscription conversation may pick; empty when the CLI cannot say. */
+  models?(): Promise<string[]>;
 }

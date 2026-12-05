@@ -808,7 +808,7 @@ export interface ChartSpec {
 ```ts
 export type HarnessId = "claude-code" | "codex" | "omp";
 export type InferenceSource =
-  | { kind: "subscription"; vendor: "anthropic" | "openai" }
+  | { kind: "subscription"; vendor: "anthropic" | "openai"; model?: string }  // no model: the CLI's default
   | { kind: "anthropic-api"; model: string }
   | { kind: "openai-compatible"; sourceId: string; baseUrl: string; model: string; hasKey: boolean };
 export interface HarnessStatus {
@@ -819,6 +819,7 @@ export interface HarnessAdapter {
   id: HarnessId;
   supports(src: InferenceSource): boolean;
   status(): Promise<HarnessStatus>;
+  models?(): Promise<string[]>;        // what a subscription conversation may pick
   start(o: {
     sessionDir: string; env: Record<string, string>; source: InferenceSource;
     instructions: string; mcp: { command: string; args: string[]; env: Record<string, string> };
@@ -869,10 +870,11 @@ export interface HarnessRun {
   - Its own `HOME` is required. Otherwise OMP writes every failed model request, conversation included, to `~/.omp/logs/http-400-requests/` in the user's real home.
   - MCP tools must be named in `--tools`. They are registered as `mcp__<server>_<tool>`, and without that flag they were not sent at all.
 - **The OMP agent directory** is App-owned and contains no subscription sign-ins (Req 7.4).
-- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The Daemon checks this at runtime, once per installed Codex version, before offering the connection or starting a conversation (`src/harness/codex-check.ts`):
+- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The Daemon checks this at runtime, once per installed Codex version and model, before offering the connection or starting a conversation (`src/harness/codex-check.ts`). Codex picks a model's tools from its catalog entry, so a model the owner picks is checked by its own name:
   - Codex runs once with the App's real flags, in a throwaway home, against a local scripted model on loopback. No real model is called.
   - The model spawns a subagent and waits for it. Every model request is inspected: each agent's tools must be within the verified set (`exec`, `wait`, the user-question tools and the subagent tools), and its turn metadata must report the read-only sandbox.
-  - If the subagent makes no request or gets anything more, the connection is unavailable with reason `lockdownFailed`, and starting a Codex conversation is refused.
+  - If any agent gets anything more, or the subagent makes no request although `spawn_agent` was offered, the check fails. A model offered no way to start a subagent has none to check. On Codex 0.173.0, `gpt-5.6-luna` is offered only `exec`, `wait` and `request_user_input`, and passes; `gpt-5.5` is offered `apply_patch`, `view_image` and `tool_search`, and fails.
+  - When the default model fails, the connection is unavailable with reason `lockdownFailed`. When a picked model fails, it leaves the picker and starting a conversation with it is refused.
   - During a turn, a `command_execution`, `file_change` or `web_search` item ends the turn with an error.
 
 **Confirmed for Codex 0.173.0 (2026-12-04):**
@@ -885,6 +887,17 @@ export interface HarnessRun {
 - **Claude Code** keeps one process per conversation and reads one JSON user message per line on stdin.
 - **Codex** runs one process per turn and continues with `exec resume <thread id>`.
 - **OMP** keeps one process per conversation and is driven with RPC `prompt` and `abort` commands.
+
+**Proposal status (Req 9.6).** The owner approves or rejects a proposal in the app, and nothing tells the agent. Without help, an agent repeats the status it last saw, for example that a removal it proposed still waits when the owner approved it minutes ago. So each owner message reaches the Harness with a note ahead of it (`harness/action-note.ts`):
+- It lists the conversation's Pending Actions with any logged event other than their preparation since the owner's previous message, then those still awaiting approval and not yet expired (`Store.actionUpdates`). Each change is told once, in the first message after it.
+- Each line is the action's ID, kind and status in words, such as `- pa_… (liquidity): confirmed onchain`. Nothing else goes in: titles and summaries can carry token names, which a token's creator chooses.
+- The note opens by saying it comes from the app, not the owner, and that `get_pending_action` has the details. The agent instructions say never to report a proposal's status from memory.
+- The first message of a conversation gets no note. The owner's message is stored and shown as written; only the Harness gets the note.
+
+**Subscription models (Req 6.10).** A subscription conversation runs the CLI's own default model unless the owner picks one in **New conversation**. The conversation keeps the pick, and it is passed on every turn:
+- **Claude Code** offers the aliases `fable`, `opus`, `sonnet` and `haiku`, which it resolves to the latest model of each family. The plan decides which of them it may use, and Claude Code reports a refusal in the chat. The pick is passed as `--model`.
+- **Codex** offers what `codex debug models` lists as visible, best first. That is its model catalog, which it refreshes for the signed-in account, and the list is kept for ten minutes. Once listed, each model gets the lockdown check in the background, one at a time; a model that fails is left out of the list, and a start waits for its model's check. The pick is passed as `-m` on the first turn and on every `exec resume`, since a resumed turn otherwise takes the default. If the catalog cannot be read, only the default is offered.
+- A model name must start with a letter or digit and hold only letters, digits and `._:/[]-`, so it can never be read as an option of the CLI. The chat header shows the model next to the Harness.
 
 **Connection status (Req 6.8).** A connection is listed as unavailable when:
 - the Harness is not installed;
@@ -989,18 +1002,26 @@ The Desktop App is a Tauri 2 shell written in Rust (Req 21). It adds no features
 - `chains/`: the shipped Chain Profiles;
 - `instructions.md`: the agent instructions.
 
-When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from there instead of the source tree. Nothing else changes. The data folder, keystore folder and port are the same as for `epu-chain daemon`, so the CLI and the Desktop App share one wallet.
+The folder also holds `licenses/bun.md`, the license of the Bun the app ships. When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from there instead of the source tree. Nothing else changes. The data folder, keystore folder and port are the same as for `epu-chain daemon`, so the CLI and the Desktop App share one wallet.
+
+**Bundled Bun.** The packages carry the Bun the Daemon runs on, so the app needs no Bun on the user's computer. `scripts/desktop-bun.ts`, run by the asset bundle, places it:
+
+- It downloads Bun 1.4.4's official release for the build's target: the x64 baseline build, which also runs on CPUs without AVX2, or the arm64 build.
+- It checks the archive's SHA-256 against the value pinned from the release's `SHASUMS256.txt`. An archive that does not match is neither kept nor unpacked. The verified archive is cached in `apps/desktop/src-tauri/binaries/.cache` and checked again on every run.
+- It unpacks `bun`, checks that it reports 1.4.4, and writes it as Tauri's sidecar `binaries/epu-chain-bun-<target triple>` (not committed).
+- Tauri installs the sidecar next to the shell's binary: `/usr/bin/epu-chain-bun` from the `.deb`, `usr/bin` inside the AppImage. A name of its own keeps it from standing in for a `bun` the user installed. Building the AppImage gives the binary a library search path into the image. Bun needs only glibc's libraries, which the image does not carry, so it still loads the system's.
+- A test keeps the version equal to the repository's `packageManager` and to CI's Bun.
 
 **Startup.**
 1. **One instance.** A second launch focuses the existing window (`tauri-plugin-single-instance`).
 2. **Loading page.** The window first shows a bundled static page while the steps below run.
-3. **`PATH`.** Programs started from a desktop menu do not get the `PATH` a terminal sets up, where Bun, Foundry, `claude`, `codex` and `omp` usually live. The shell runs the user's `$SHELL` as a login, interactive shell with a 5-second timeout and reads its `PATH` between two marker strings. If that fails, it uses its own `PATH` plus `~/.bun/bin`, `~/.local/bin` and `~/.foundry/bin`.
-4. **Bun.** Find `bun` on that `PATH` and require version 1.4.4 or later.
+3. **`PATH`.** Programs started from a desktop menu do not get the `PATH` a terminal sets up, where Foundry, `claude`, `codex` and `omp` usually live. The shell runs the user's `$SHELL` as a login, interactive shell with a 5-second timeout and reads its `PATH` between two marker strings. If that fails, it uses its own `PATH` plus `~/.bun/bin`, `~/.local/bin` and `~/.foundry/bin`.
+4. **Bun.** Use the bundled `epu-chain-bun` next to the shell's own binary, and check that it runs (`--version`). A missing file, or one that cannot run, such as a build for another CPU, is reported on the loading page.
 5. **Port.** Read `/proc/net/tcp` for a listener on `127.0.0.1:<port>` (`EPU_CHAIN_PORT`, default 4870).
    - A listener owned by another OS user is refused. Another local user could otherwise stand up a look-alike page and collect the wallet password.
    - A listener owned by this user must answer `GET /api/status` with the Daemon's status shape. The shell then uses it and leaves it running on quit.
    - With no listener, the shell starts the Daemon.
-6. **Start.** Run `bun <assets>/daemon.js` with the login `PATH` and `EPU_CHAIN_ASSETS_DIR`, and the rest of the environment inherited.
+6. **Start.** Run `epu-chain-bun <assets>/daemon.js` with the login `PATH` and `EPU_CHAIN_ASSETS_DIR`, and the rest of the environment inherited. The Daemon starts the MCP shim with the Bun it runs on, so Harnesses reach it through the bundled Bun too.
    - Output goes to `$XDG_STATE_HOME/epu-chain-agent/desktop-daemon.log`, replaced at each start. The Daemon's log carries no Secrets (Property 1).
    - The child gets `PR_SET_PDEATHSIG(SIGTERM)`, so it stops even if the shell is killed.
    - The shell polls `/api/status` every 200 ms for up to 30 seconds. If the Daemon exits or times out, the loading page shows the reason, the log path and the log's last lines.
@@ -1013,7 +1034,7 @@ When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from 
 - Navigation is allowed only to the loading page and to `http://127.0.0.1:<port>`.
 - Other `http` and `https` links, including block explorer links and `target="_blank"`, open in the system browser through `tauri-plugin-opener`. Every other scheme is dropped.
 
-**Packaging.** `bun run desktop:build` runs the asset bundle and then `tauri build` for a `.deb` and an AppImage. The packages carry the shell and the assets. They do not carry Bun, Foundry or any Harness.
+**Packaging.** `bun run desktop:build` runs the asset bundle, which also places Bun, and then `tauri build` for a `.deb` and an AppImage. The packages carry the shell, the assets and Bun. They do not carry Foundry or any Harness.
 
 **Limits.**
 - The port check runs at startup. If the Daemon dies later and another user binds the port, the window would load that user's page. Restart the Desktop App after a Daemon crash.

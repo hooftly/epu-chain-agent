@@ -155,7 +155,7 @@ The desktop app shows the same UI in its own window.
 - A daemon you started from a terminal is used as is, and left running.
 - Links to other sites open in your browser.
 
-To build it you need Rust 1.85 or later and the WebKitGTK 4.1 development package (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Then run:
+To build it you need Rust 1.85 or later, `unzip` and the WebKitGTK 4.1 development package (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Then run:
 
 ```sh
 bun install --frozen-lockfile
@@ -165,7 +165,8 @@ bun run desktop:build    # or desktop:dev, to run it from source
 The `.deb` and the AppImage are written to `apps/desktop/src-tauri/target/release/bundle/`.
 
 - They include the daemon, the UI and the chain profiles.
-- They do not include Bun, Foundry or any Harness. Install those as above. The app finds them on your login shell's `PATH`, as a terminal would.
+- They include Bun 1.4.4, which runs the daemon, so the app needs no Bun of its own on your computer. The build downloads Bun's official release and checks it against the checksum Bun publishes. Bun's license ships in the app as `app/licenses/bun.md`.
+- They do not include Foundry or any Harness. Install those as above. The app finds them on your login shell's `PATH`, as a terminal would.
 - The daemon's log is `~/.local/state/epu-chain-agent/desktop-daemon.log`. If the daemon fails to start, the window shows that path.
 
 ### Connect a Harness
@@ -174,12 +175,14 @@ Each connection is added in **Settings → Connections**. The status line there 
 
 - **Claude subscription.** Install Claude Code and run `claude` once to sign in. The app uses that sign-in as is.
 - **Anthropic API key.** Add the key in Settings → Connections. It goes into the vault, and Claude Code reaches Anthropic through the relay.
-- **ChatGPT subscription.** Install Codex CLI, then run `bun run epu-chain login codex`, or add `--device-auth` on a headless machine. This signs Codex in to the app's own Codex home, separate from your personal one. Before offering the connection, the app checks once per Codex version that subagents inherit the restrictions. If the check fails, the connection is disabled.
+- **ChatGPT subscription.** Install Codex CLI, then run `bun run epu-chain login codex`, or add `--device-auth` on a headless machine. This signs Codex in to the app's own Codex home, separate from your personal one. Before offering the connection, the app checks once per Codex version that subagents inherit the restrictions. If the check fails, the connection is disabled. Each model you can pick is checked the same way, and one that fails is not offered.
 - **OpenAI-compatible or local model.** Install OMP.
 
   For a local model, start it with Ollama, LM Studio, llama.cpp, vLLM, Jan, KoboldCpp or any other OpenAI-compatible server on this computer. Then open **New conversation**. The app looks for model servers at their usual ports on 127.0.0.1 and lists each one it finds with an **Add** button. For a server on another port, type its address, such as `127.0.0.1:18080`, in the box below the list. It was tested with Inkling 2 Mini.
 
   For a hosted endpoint, add its base URL, a label and an optional key in Settings → Connections.
+
+A subscription conversation runs the CLI's default model unless you pick another in **New conversation**: `fable`, `opus`, `sonnet` or `haiku` for Claude Code, and the models Codex lists for your account.
 
 ## Demo on a mainnet fork
 

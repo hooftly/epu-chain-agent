@@ -141,6 +141,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 7. THE App SHALL let the user choose the Model Connection for each conversation.
 8. IF a Model Connection is unavailable, THEN THE UI SHALL state the reason: Harness not installed, Harness version below the tested minimum, not signed in, endpoint unreachable, or key rejected.
 9. THE App SHALL look for OpenAI-compatible model servers at their usual ports on 127.0.0.1 and offer each one that lists models as a connection to add in one step. While looking, it SHALL contact no other address and save nothing. IF none answers, THEN THE UI SHALL name the servers and ports it checked and accept another address. THE UI SHALL offer this wherever a conversation is started, and SHALL say when OMP is missing or too old.
+10. WHEN the user starts a conversation on a Claude or ChatGPT Subscription, THE UI SHALL offer the models its CLI can run, and the CLI's own default. THE App SHALL start the CLI with the chosen model on every turn, and SHALL accept only a model name that cannot be read as a CLI option.
 
 ### Requirement 7: Harness terms compliance
 
@@ -186,6 +187,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 3. THE UI SHALL render Tool results as structured cards or charts, built from the Daemon's own record of each call, so that results look the same with every Harness.
 4. THE App SHALL keep conversation history locally, across restarts.
 5. WHEN a Tool produces a figure such as a balance, price or quote, THE UI SHALL display the Tool's figure, not the model's restatement of it.
+6. WHEN the owner sends a message, THE Daemon SHALL put ahead of it, for the Harness only, the status of the conversation's Pending Actions that changed since the owner's previous message and of those still awaiting approval. The note SHALL carry only action IDs, kinds and statuses. The conversation SHALL keep and show the owner's message as written.
 
 ### Requirement 10: Read Tools
 
@@ -364,10 +366,10 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 3. WHEN a Daemon run by the same OS user is already listening, THE Desktop App SHALL use it and SHALL leave it running on quit.
 4. IF the Daemon's port is held by another OS user's process, or by something that does not answer as the Daemon, THEN THE Desktop App SHALL refuse to load it and SHALL say why.
 5. THE window SHALL navigate only within the UI. Other web links SHALL open in the system browser, and the page SHALL have no access to desktop APIs.
-6. IF Bun is missing or older than the supported version, or the Daemon fails to start, THEN THE Desktop App SHALL show the reason and where the Daemon's log is.
-7. THE Desktop App SHALL find Bun and the Harness CLIs on the user's login-shell `PATH`, as a terminal would.
+6. IF the bundled Bun is missing or cannot run, or the Daemon fails to start, THEN THE Desktop App SHALL show the reason and where the Daemon's log is.
+7. THE Desktop App SHALL find the Harness CLIs on the user's login-shell `PATH`, as a terminal would.
 8. A second launch SHALL bring the running window forward instead of starting another instance.
-9. THE Desktop App SHALL be packaged for Linux as a `.deb` and an AppImage. Bun, Foundry and the Harness CLIs remain separate installs.
+9. THE Desktop App SHALL be packaged for Linux as a `.deb` and an AppImage. The packages SHALL include the Bun the Daemon runs on: an official release, pinned by version and checksum, shipped with its license. Foundry and the Harness CLIs remain separate installs.
 
 ### Requirement 22: Portfolio page
 

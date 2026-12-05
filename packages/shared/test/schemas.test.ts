@@ -4,6 +4,7 @@ import {
   BigIntish,
   ChainProfile,
   harnessFor,
+  InferenceSource,
   PendingAction,
   SAFETY_VIOLATIONS,
   toJson,
@@ -44,6 +45,27 @@ describe("harnessFor", () => {
         hasKey: false,
       }),
     ).toBe("omp");
+  });
+});
+
+describe("subscription models", () => {
+  test("a model is optional and can never read as a CLI option", () => {
+    const sub = (model?: string) =>
+      InferenceSource.safeParse({ kind: "subscription", vendor: "openai", model }).success;
+    expect(sub()).toBe(true);
+    for (const m of ["fable", "opus", "gpt-6.2-sol", "sonnet[1m]", "org/model:8b"])
+      expect(sub(m)).toBe(true);
+    for (const m of [
+      "",
+      "-m",
+      "--dangerously-skip-permissions",
+      "a b",
+      "x;y",
+      "a\nb",
+      "é",
+      "a".repeat(101),
+    ])
+      expect(sub(m)).toBe(false);
   });
 });
 

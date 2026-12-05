@@ -147,7 +147,13 @@ export function Chat({ id }: { id: string }) {
     <div className="chat">
       <header className="chat-head">
         <div className="chat-title">{conversation?.title ?? "…"}</div>
-        {conversation ? <Badge>{conversation.harness}</Badge> : null}
+        {conversation ? (
+          <Badge>
+            {"model" in conversation.source && conversation.source.model
+              ? `${conversation.harness} · ${conversation.source.model}`
+              : conversation.harness}
+          </Badge>
+        ) : null}
       </header>
       <div
         className="chat-scroll"

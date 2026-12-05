@@ -52,16 +52,19 @@ export function requestTools(body: Record<string, unknown>): string[] {
 
 /** Judge what a check run observed. A subagent must be as restricted as its parent. */
 export function judge(observed: ObservedRequest[]): { ok: true } | { ok: false; why: string } {
-  const root = observed.find((r) => r.agent === "/root");
-  const sub = observed.find((r) => r.agent.startsWith("/root/"));
-  if (!root) return { ok: false, why: "no request from the main agent" };
-  if (!sub) return { ok: false, why: "the subagent made no request" };
+  if (!observed.some((r) => r.agent === "/root"))
+    return { ok: false, why: "no request from the main agent" };
   for (const r of observed) {
     const extra = r.tools.filter((t) => !CODEX_ALLOWED_TOOLS.has(t));
     if (extra.length) return { ok: false, why: `${r.agent} was offered ${extra.join(", ")}` };
     if (r.sandbox !== "read-only")
       return { ok: false, why: `${r.agent} ran with sandbox ${r.sandbox ?? "unknown"}` };
   }
+  // Where a subagent can be started, one must have run under the same restrictions. Some models
+  // are offered no way to start one, so they have none to check.
+  const canSpawn = observed.some((r) => r.tools.includes("collaboration/spawn_agent"));
+  if (canSpawn && !observed.some((r) => r.agent.startsWith("/root/")))
+    return { ok: false, why: "the subagent made no request" };
   return { ok: true };
 }
 
@@ -117,12 +120,14 @@ const call = (n: number, name: string, input: Record<string, unknown>) => ({
  * Run Codex once, with the App's real lockdown settings, against a local scripted model that
  * spawns a subagent. Every model request is inspected: the main agent's and the subagent's tools
  * must stay within the allowed set, under the read-only sandbox. No real model is called, and the
- * user's Codex home is not used.
+ * user's Codex home is not used. Codex picks a model's tools from its catalog entry, so a model the
+ * owner picked is checked by its own name.
  */
 export async function checkCodexLockdown(
   opts: Pick<CodexOptions, "command" | "extraEnv">,
   workDir: string,
   timeoutMs = 60_000,
+  model?: string,
 ): Promise<{ ok: true } | { ok: false; why: string }> {
   await privateDir(workDir);
   const dir = await mkdtemp(join(workDir, "codex-check-"));
@@ -169,7 +174,13 @@ export async function checkCodexLockdown(
   try {
     const session = join(dir, "session");
     const spec = codexLaunch(
-      { sessionDir: session, instructions: "Lockdown check." },
+      {
+        sessionDir: session,
+        instructions: "Lockdown check.",
+        ...(model
+          ? { source: { kind: "subscription" as const, vendor: "openai" as const, model } }
+          : {}),
+      },
       {
         command: opts.command,
         codexHome: join(dir, "codex-home"),
