@@ -71,6 +71,12 @@ export function conversationRoutes(app: App, conversations: Conversations): Rout
     },
     {
       method: "GET",
+      path: "/api/owner/local-models",
+      auth: "owner",
+      handler: async () => json(await conversations.localModels()),
+    },
+    {
+      method: "GET",
       path: "/api/owner/endpoints",
       auth: "owner",
       handler: () => json(conversations.endpoints()),

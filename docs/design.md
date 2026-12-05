@@ -232,6 +232,7 @@ The Daemon binds `127.0.0.1:4870` by default (configurable) (Req 1.1). It reject
 | `GET/POST /api/owner/keystores` | owner token | – | list, create, import key, import from the Foundry directory | 4 |
 | `GET/PUT /api/owner/chains` | owner token | adding a chain is loosening | Chain Profiles, each with the Uniswap contracts Settings can allow | 2, 24.9 |
 | `GET/POST /api/owner/conversations` | owner token | – | list and create (with a Model Connection) | 6.7, 9.4 |
+| `GET /api/owner/local-models` | owner token | – | model servers answering at their usual ports on 127.0.0.1, and OMP's state | 6.9 |
 | `POST /api/owner/conversations/:id/messages` | owner token | – | sends user text to the Harness | 9 |
 | `POST /api/owner/conversations/:id/interrupt` | owner token | – | interrupts the Harness turn | 9 |
 | `GET /api/owner/events` | owner token | – | SSE (`fetch` stream) of chat deltas, tool records, actions, activity | 9.1 |
@@ -868,6 +869,8 @@ export interface HarnessRun {
 - its API key is not set yet;
 - its runtime lockdown check failed (Codex);
 - or the upstream check fails, through `GET /models` with the stored key (no model call).
+
+**Local model servers (Req 6.9).** `Conversations.localModels` asks `http://127.0.0.1:<port>/v1/models` on the default ports of Ollama (11434), LM Studio (1234), llama.cpp (8080), vLLM (8000), Jan (1337) and KoboldCpp (5001), each with a 1.5-second limit and no key. A server that lists at least one model is offered, marked with the saved endpoint at the same address if there is one; `localhost` and `127.0.0.1`, and a trailing slash, count as the same address. Nothing is saved until the owner adds a server, which saves an ordinary OpenAI-compatible endpoint. The answer also carries OMP's install state, so the UI can say when it is missing or too old.
 
 ### Model relay (`apps/daemon/src/relay`)
 
