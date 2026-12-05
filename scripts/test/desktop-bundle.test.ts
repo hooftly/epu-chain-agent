@@ -41,7 +41,7 @@ describe("desktop asset bundle", () => {
     // A second run replaces its own folder.
     await bundleAssets(out, { webDist: web });
     expect((await readdir(out)).sort()).toEqual(
-      [MARKER, "chains", "daemon.js", "instructions.md", "shim.js", "web"].sort(),
+      [MARKER, "chains", "daemon.js", "instructions.md", "licenses", "shim.js", "web"].sort(),
     );
 
     const state = await temp();

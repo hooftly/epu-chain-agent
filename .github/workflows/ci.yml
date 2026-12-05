@@ -46,7 +46,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - run: bun install --frozen-lockfile
         working-directory: .
-      # tauri-build requires the bundled daemon assets to exist.
+      # tauri-build requires the bundled daemon assets and the Bun sidecar to exist.
       - run: bun run desktop:bundle
         working-directory: .
       - run: cargo fmt --check

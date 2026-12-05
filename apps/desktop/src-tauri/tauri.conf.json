@@ -21,8 +21,9 @@
     "targets": ["deb", "appimage"],
     "category": "Finance",
     "shortDescription": "Chat-driven Uniswap and portfolio app",
-    "longDescription": "A desktop window for EPU Chain Agent. It starts the local daemon, which holds the wallet and serves the agent tools, and shows its UI. Bun 1.4.4 or later must be installed.",
+    "longDescription": "A desktop window for EPU Chain Agent. It starts the local daemon, which holds the wallet and serves the agent tools, and shows its UI. It includes Bun 1.4.4 to run the daemon.",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"],
-    "resources": { "resources/app/": "app/" }
+    "resources": { "resources/app/": "app/" },
+    "externalBin": ["binaries/epu-chain-bun"]
   }
 }

@@ -364,10 +364,10 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 3. WHEN a Daemon run by the same OS user is already listening, THE Desktop App SHALL use it and SHALL leave it running on quit.
 4. IF the Daemon's port is held by another OS user's process, or by something that does not answer as the Daemon, THEN THE Desktop App SHALL refuse to load it and SHALL say why.
 5. THE window SHALL navigate only within the UI. Other web links SHALL open in the system browser, and the page SHALL have no access to desktop APIs.
-6. IF Bun is missing or older than the supported version, or the Daemon fails to start, THEN THE Desktop App SHALL show the reason and where the Daemon's log is.
-7. THE Desktop App SHALL find Bun and the Harness CLIs on the user's login-shell `PATH`, as a terminal would.
+6. IF the bundled Bun is missing or cannot run, or the Daemon fails to start, THEN THE Desktop App SHALL show the reason and where the Daemon's log is.
+7. THE Desktop App SHALL find the Harness CLIs on the user's login-shell `PATH`, as a terminal would.
 8. A second launch SHALL bring the running window forward instead of starting another instance.
-9. THE Desktop App SHALL be packaged for Linux as a `.deb` and an AppImage. Bun, Foundry and the Harness CLIs remain separate installs.
+9. THE Desktop App SHALL be packaged for Linux as a `.deb` and an AppImage. The packages SHALL include the Bun the Daemon runs on: an official release, pinned by version and checksum, shipped with its license. Foundry and the Harness CLIs remain separate installs.
 
 ### Requirement 22: Portfolio page
 

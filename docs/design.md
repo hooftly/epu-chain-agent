@@ -989,18 +989,26 @@ The Desktop App is a Tauri 2 shell written in Rust (Req 21). It adds no features
 - `chains/`: the shipped Chain Profiles;
 - `instructions.md`: the agent instructions.
 
-When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from there instead of the source tree. Nothing else changes. The data folder, keystore folder and port are the same as for `epu-chain daemon`, so the CLI and the Desktop App share one wallet.
+The folder also holds `licenses/bun.md`, the license of the Bun the app ships. When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from there instead of the source tree. Nothing else changes. The data folder, keystore folder and port are the same as for `epu-chain daemon`, so the CLI and the Desktop App share one wallet.
+
+**Bundled Bun.** The packages carry the Bun the Daemon runs on, so the app needs no Bun on the user's computer. `scripts/desktop-bun.ts`, run by the asset bundle, places it:
+
+- It downloads Bun 1.4.4's official release for the build's target: the x64 baseline build, which also runs on CPUs without AVX2, or the arm64 build.
+- It checks the archive's SHA-256 against the value pinned from the release's `SHASUMS256.txt`. An archive that does not match is neither kept nor unpacked. The verified archive is cached in `apps/desktop/src-tauri/binaries/.cache` and checked again on every run.
+- It unpacks `bun`, checks that it reports 1.4.4, and writes it as Tauri's sidecar `binaries/epu-chain-bun-<target triple>` (not committed).
+- Tauri installs the sidecar next to the shell's binary: `/usr/bin/epu-chain-bun` from the `.deb`, `usr/bin` inside the AppImage. A name of its own keeps it from standing in for a `bun` the user installed. Building the AppImage gives the binary a library search path into the image. Bun needs only glibc's libraries, which the image does not carry, so it still loads the system's.
+- A test keeps the version equal to the repository's `packageManager` and to CI's Bun.
 
 **Startup.**
 1. **One instance.** A second launch focuses the existing window (`tauri-plugin-single-instance`).
 2. **Loading page.** The window first shows a bundled static page while the steps below run.
-3. **`PATH`.** Programs started from a desktop menu do not get the `PATH` a terminal sets up, where Bun, Foundry, `claude`, `codex` and `omp` usually live. The shell runs the user's `$SHELL` as a login, interactive shell with a 5-second timeout and reads its `PATH` between two marker strings. If that fails, it uses its own `PATH` plus `~/.bun/bin`, `~/.local/bin` and `~/.foundry/bin`.
-4. **Bun.** Find `bun` on that `PATH` and require version 1.4.4 or later.
+3. **`PATH`.** Programs started from a desktop menu do not get the `PATH` a terminal sets up, where Foundry, `claude`, `codex` and `omp` usually live. The shell runs the user's `$SHELL` as a login, interactive shell with a 5-second timeout and reads its `PATH` between two marker strings. If that fails, it uses its own `PATH` plus `~/.bun/bin`, `~/.local/bin` and `~/.foundry/bin`.
+4. **Bun.** Use the bundled `epu-chain-bun` next to the shell's own binary, and check that it runs (`--version`). A missing file, or one that cannot run, such as a build for another CPU, is reported on the loading page.
 5. **Port.** Read `/proc/net/tcp` for a listener on `127.0.0.1:<port>` (`EPU_CHAIN_PORT`, default 4870).
    - A listener owned by another OS user is refused. Another local user could otherwise stand up a look-alike page and collect the wallet password.
    - A listener owned by this user must answer `GET /api/status` with the Daemon's status shape. The shell then uses it and leaves it running on quit.
    - With no listener, the shell starts the Daemon.
-6. **Start.** Run `bun <assets>/daemon.js` with the login `PATH` and `EPU_CHAIN_ASSETS_DIR`, and the rest of the environment inherited.
+6. **Start.** Run `epu-chain-bun <assets>/daemon.js` with the login `PATH` and `EPU_CHAIN_ASSETS_DIR`, and the rest of the environment inherited. The Daemon starts the MCP shim with the Bun it runs on, so Harnesses reach it through the bundled Bun too.
    - Output goes to `$XDG_STATE_HOME/epu-chain-agent/desktop-daemon.log`, replaced at each start. The Daemon's log carries no Secrets (Property 1).
    - The child gets `PR_SET_PDEATHSIG(SIGTERM)`, so it stops even if the shell is killed.
    - The shell polls `/api/status` every 200 ms for up to 30 seconds. If the Daemon exits or times out, the loading page shows the reason, the log path and the log's last lines.
@@ -1013,7 +1021,7 @@ When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from 
 - Navigation is allowed only to the loading page and to `http://127.0.0.1:<port>`.
 - Other `http` and `https` links, including block explorer links and `target="_blank"`, open in the system browser through `tauri-plugin-opener`. Every other scheme is dropped.
 
-**Packaging.** `bun run desktop:build` runs the asset bundle and then `tauri build` for a `.deb` and an AppImage. The packages carry the shell and the assets. They do not carry Bun, Foundry or any Harness.
+**Packaging.** `bun run desktop:build` runs the asset bundle, which also places Bun, and then `tauri build` for a `.deb` and an AppImage. The packages carry the shell, the assets and Bun. They do not carry Foundry or any Harness.
 
 **Limits.**
 - The port check runs at startup. If the Daemon dies later and another user binds the port, the window would load that user's page. Restart the Desktop App after a Daemon crash.
