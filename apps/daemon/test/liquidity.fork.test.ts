@@ -295,6 +295,20 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
   }, 180_000);
 
   test("opens a v4 ETH/USDC position, saves its ID, adds to it and closes it", async () => {
+    // check_pool reads the v4 pool's last day from the PoolManager's events, and values a
+    // deposit of native ETH, so its fees a day and yearly rate are estimated.
+    const checked = await checkPool(h.app, {
+      tokenA: "ETH",
+      tokenB: "USDC",
+      version: "v4",
+      feePct: 0.05,
+      range: { percent: 3 },
+      amountA: "0.5",
+    });
+    expect(checked.last24h?.swaps).toBeGreaterThan(0);
+    expect(checked.last24h?.lpFeesUsd).toBeLessThanOrEqual(checked.last24h?.feesUsd ?? 0);
+    expect(checked.deposit.valueUsd).toBeGreaterThan(0);
+    expect(checked.deposit.fees?.feesPerDayUsd).toBeGreaterThan(0);
     const ethBefore = await (await client()).getBalance({ address: account });
     const opened = await autopilot(
       await prepareOpen(
@@ -514,6 +528,12 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
     expect(atMarket.offMarketPct).toBeLessThanOrEqual(atMarket.tolerancePct);
     expect(atMarket.reserves?.map((r) => Number(r.amount) > 0)).toEqual([true, true]);
     expect(atMarket.deposit.poolSharePct).toBeGreaterThan(0);
+    // The deep pool traded over the last day, so the deposit's share of its fees is estimated.
+    expect(atMarket.last24h?.swaps).toBeGreaterThan(0);
+    expect(atMarket.last24h?.lpFeesUsd).toBeGreaterThan(0);
+    expect(atMarket.deposit.valueUsd).toBeGreaterThan(0);
+    expect(atMarket.deposit.fees?.feesPerDayUsd).toBeGreaterThan(0);
+    expect(atMarket.deposit.fees?.aprPct).toBeGreaterThan(0);
     for (let i = 0; i < 10; i++) {
       if (Math.abs((await spot(thin.address)) / (await spot(deep.address)) - 1) > 0.05) break;
       await sellWeth(10_000, parseEther("100"));
