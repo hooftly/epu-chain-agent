@@ -1,4 +1,5 @@
 export * from "./abis.ts";
+export * from "./activity.ts";
 export * from "./decode.ts";
 export * from "./direct.ts";
 export * from "./liquidity.ts";

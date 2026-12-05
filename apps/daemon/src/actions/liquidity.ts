@@ -35,6 +35,7 @@ import {
   TICK_SPACINGS,
   tickAtSqrtRatio,
   tickBounds,
+  usdPrice,
   v3Approvals,
   v3IncreaseData,
   v3MintData,
@@ -48,6 +49,7 @@ import {
 import { formatUnits, type Hex, type PublicClient, parseAbi, zeroAddress } from "viem";
 import type { App } from "../app.ts";
 import { quoteIsToken0, rangePrices, token } from "../mcp/positions.ts";
+import { feeEstimate, poolsActivity } from "./activity.ts";
 import {
   accountOnActiveChain,
   finishAction,
@@ -782,6 +784,30 @@ export async function checkPool(app: App, req: OpenRequest) {
         )
       : null;
   const expected = [size.expected.amount0, size.expected.amount1];
+  const poolSharePct = poolShare(pool, tickLower, tickUpper, size.liquidity);
+  const [[last24h], prices] = await Promise.all([
+    pool.id
+      ? poolsActivity(client, profile, [
+          {
+            version: pool.version,
+            id: pool.id,
+            fee: pool.key.fee,
+            token0: pool.key.currency0,
+            token1: pool.key.currency1,
+            decimals0: pool.decimals0,
+            decimals1: pool.decimals1,
+          },
+        ])
+      : [null],
+    Promise.all(tokens.map((t) => usdPrice(client, profile, t.address).catch(() => null))),
+  ]);
+  const depositUsd = prices.every((p) => p)
+    ? tokens.reduce(
+        (sum, t, i) =>
+          sum + Number(formatUnits(expected[i] as bigint, t.decimals)) * (prices[i]?.price ?? 0),
+        0,
+      )
+    : null;
   return {
     pool: {
       pair: `${r.base}/${r.quote}`,
@@ -812,8 +838,14 @@ export async function checkPool(app: App, req: OpenRequest) {
         symbol: t.symbol,
         amount: formatUnits(expected[i] as bigint, t.decimals),
       })),
-      poolSharePct: poolShare(pool, tickLower, tickUpper, size.liquidity),
+      poolSharePct,
+      valueUsd: depositUsd === null ? null : Math.round(depositUsd * 100) / 100,
+      // What the deposit might earn: its share of what the pool's LPs kept over the last day.
+      fees: feeEstimate(last24h ?? null, poolSharePct, depositUsd),
     },
+    last24h: last24h ?? null,
+    feesNote:
+      "deposit.fees is the deposit's share of last24h.lpFeesUsd, what the pool's liquidity providers kept after any protocol fee. It assumes the price stays in the range and the pool trades and holds liquidity as it did over last24h. It is an estimate, not a promise.",
     note: m.ok
       ? "The pool's price is within the market band, so a deposit of this size may be prepared now."
       : "The pool's price is outside the market band, so prepare_open_position and prepare_add_liquidity would be refused for this pool now. Another fee tier may be closer to the market.",
