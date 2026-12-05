@@ -157,7 +157,7 @@ export function toInput(s: Scenario): PolicyInput {
       foreignApprovals: s.foreignApprovals,
       nftTransfers: [],
     },
-    outflowUsdTwap: s.outflowCents === null ? null : s.outflowCents / 100,
+    outflowUsd: s.outflowCents === null ? null : s.outflowCents / 100,
     spentLast24hUsd: s.spentCents / 100,
   };
 }
