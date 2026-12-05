@@ -228,10 +228,10 @@ The line ranges below are for this commit.
 
 **Onchain reads** ([`packages/uniswap/src/onchain.ts`](packages/uniswap/src/onchain.ts))
 
-- [L77–L123](packages/uniswap/src/onchain.ts#L77-L123): V3 pool discovery across fee tiers through the factory.
-- [L157–L218](packages/uniswap/src/onchain.ts#L157-L218): spot price from `slot0`, and a 30-minute TWAP from `observe`.
-- [L235–L266](packages/uniswap/src/onchain.ts#L235-L266): USD price, taking the reference stablecoin as one dollar. It uses the deepest direct pool, or else a route through WETH. Caps and the portfolio use it.
-- [L274–L326](packages/uniswap/src/onchain.ts#L274-L326): price history for charts. It takes 48 `slot0` samples across the window, read at past blocks in one JSON-RPC batch.
+- [L80–L126](packages/uniswap/src/onchain.ts#L80-L126): V3 pool discovery across fee tiers through the factory. [L128–L160](packages/uniswap/src/onchain.ts#L128-L160): the pool holding the most of both tokens, for a new position.
+- [L194–L255](packages/uniswap/src/onchain.ts#L194-L255): spot price from `slot0`, and a 30-minute TWAP from `observe`.
+- [L272–L303](packages/uniswap/src/onchain.ts#L272-L303): USD price, taking the reference stablecoin as one dollar. It uses the deepest direct pool, or else a route through WETH. Caps and the portfolio use it.
+- [L311–L363](packages/uniswap/src/onchain.ts#L311-L363): price history for charts. It takes 48 `slot0` samples across the window, read at past blocks in one JSON-RPC batch.
 
 **Liquidity positions** ([`packages/uniswap/src/liquidity.ts`](packages/uniswap/src/liquidity.ts), [`positions.ts`](packages/uniswap/src/positions.ts))
 
@@ -245,26 +245,26 @@ The line ranges below are for this commit.
 
 - [`lp.ts` L35–L106](packages/uniswap/src/lp.ts#L35-L106) and [L157–L288](packages/uniswap/src/lp.ts#L157-L288): calls to the v3 position manager and the v4 PositionManager. Each pays only the account; on v4, unused ETH is swept back to it.
 - [`decode.ts` L167–L348](packages/uniswap/src/decode.ts#L167-L348): the decoder accepts only those shapes, with empty hook data. Anything else is an unknown call.
-- [`packages/policy/src/evaluate.ts` L310–L376](packages/policy/src/evaluate.ts#L310-L376): the Policy for liquidity. It checks the manager, approvals to the expected spender only, recipients and the position's owner, allowed tokens, and outflows up to the maximums.
-- [`liquidity.ts` L174–L209](apps/daemon/src/actions/liquidity.ts#L174-L209): the range in ticks. [L215–L239](apps/daemon/src/actions/liquidity.ts#L215-L239): the TWAP check. [L273–L340](apps/daemon/src/actions/liquidity.ts#L273-L340): sizing the deposit, with maximums and minimums from the slippage limit. [L560–L593](apps/daemon/src/actions/liquidity.ts#L560-L593): the positions an action may change.
-- [`apps/daemon/src/actions/execute.ts` L23–L39](apps/daemon/src/actions/execute.ts#L23-L39): the ID of a minted v4 position, read from the receipt and saved.
+- [`packages/policy/src/evaluate.ts` L311–L399](packages/policy/src/evaluate.ts#L311-L399): the Policy for liquidity. It checks the manager, approvals to the expected spender only and for no more than the deposit, recipients and the position's owner, allowed tokens, and outflows up to the maximums. The Autopilot deposit limit is checked with the caps.
+- [`liquidity.ts` L190–L235](apps/daemon/src/actions/liquidity.ts#L190-L235): the range in ticks. [L253–L342](apps/daemon/src/actions/liquidity.ts#L253-L342): the market check, quoting the pair both ways for the deposit's value. [L385–L459](apps/daemon/src/actions/liquidity.ts#L385-L459): sizing the deposit, with maximums and minimums from the slippage limit. [L697–L769](apps/daemon/src/actions/liquidity.ts#L697-L769): `check_pool`. [L771–L808](apps/daemon/src/actions/liquidity.ts#L771-L808): the positions an action may change.
+- [`apps/daemon/src/actions/execute.ts` L19–L39](apps/daemon/src/actions/execute.ts#L19-L39): the ID of a minted v4 position, read from the receipt and saved.
 
 **Pinned contracts:** [`chains/mainnet.json` L12–L26](chains/mainnet.json#L12-L26). These are the Universal Router 2.1.2, Permit2, and the V3 and V4 factory, quoter, state-view and position-manager addresses.
 
 **Swap pipeline** (`apps/daemon/src/actions`)
 
-- [`prepare.ts` L301–L346](apps/daemon/src/actions/prepare.ts#L301-L346): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP, or that cannot be valued on both sides, is refused ([L239–L299](apps/daemon/src/actions/prepare.ts#L239-L299)).
-- [`prepare.ts` L348–L447](apps/daemon/src/actions/prepare.ts#L348-L447): builds the steps in order: allowance reset, approval, permit, swap ([L360–L389](apps/daemon/src/actions/prepare.ts#L360-L389) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and decodes each step. `finishAction` ([L196–L223](apps/daemon/src/actions/prepare.ts#L196-L223)) checks that every step comes from this account, simulates the bundle and evaluates the policy. Both routes, and every other kind of action, go through the same checks.
-- [`prepare.ts` L82–L154](apps/daemon/src/actions/prepare.ts#L82-L154): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, the decoded steps and the action's intent.
+- [`prepare.ts` L416–L463](apps/daemon/src/actions/prepare.ts#L416-L463): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP, or that cannot be valued on both sides, is refused ([L318–L378](apps/daemon/src/actions/prepare.ts#L318-L378)).
+- [`prepare.ts` L465–L564](apps/daemon/src/actions/prepare.ts#L465-L564): builds the steps in order: allowance reset, approval, permit, swap ([L478–L506](apps/daemon/src/actions/prepare.ts#L478-L506) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and decodes each step. `finishAction` ([L281–L302](apps/daemon/src/actions/prepare.ts#L281-L302)) checks that every step comes from this account, simulates the bundle and evaluates the policy. Both routes, and every other kind of action, go through the same checks.
+- [`prepare.ts` L110–L236](apps/daemon/src/actions/prepare.ts#L110-L236): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, a deposit's value quoted into the reference stablecoin and the last 24 hours' deposits, the decoded steps and the action's intent.
 - [`simulate.ts` L69–L211](apps/daemon/src/actions/simulate.ts#L69-L211): simulates every step together with `eth_simulateV1` and reads the balance changes from Transfer, Deposit and Withdrawal logs, ERC-721 and ERC-1155 transfers, and any approval the steps grant.
-- [`execute.ts` L30–L168](apps/daemon/src/actions/execute.ts#L30-L168): re-decodes ([L17–L33](apps/daemon/src/actions/execute.ts#L17-L33)), re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
+- [`execute.ts` L60–L207](apps/daemon/src/actions/execute.ts#L60-L207): re-decodes ([L41–L58](apps/daemon/src/actions/execute.ts#L41-L58)), re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
 
 **Agent tools** ([`apps/daemon/src/mcp/tools.ts`](apps/daemon/src/mcp/tools.ts))
 
-- [`find_pools` L141–L195](apps/daemon/src/mcp/tools.ts#L141-L195)
-- [`get_quote` L197–L212](apps/daemon/src/mcp/tools.ts#L197-L212)
-- [`get_price_history` L214–L242](apps/daemon/src/mcp/tools.ts#L214-L242)
-- [`prepare_swap` L337–L361](apps/daemon/src/mcp/tools.ts#L337-L361)
+- [`find_pools` L143–L197](apps/daemon/src/mcp/tools.ts#L143-L197)
+- [`get_quote` L199–L214](apps/daemon/src/mcp/tools.ts#L199-L214)
+- [`get_price_history` L216–L244](apps/daemon/src/mcp/tools.ts#L216-L244)
+- [`prepare_swap` L339–L363](apps/daemon/src/mcp/tools.ts#L339-L363)
 - [`get_positions`, `check_pool` and the liquidity prepare tools](apps/daemon/src/mcp/lp-tools.ts)
 - The wallet tools: [`apps/daemon/src/mcp/wallet-tools.ts`](apps/daemon/src/mcp/wallet-tools.ts), built by [`apps/daemon/src/actions/wallet.ts`](apps/daemon/src/actions/wallet.ts)
 

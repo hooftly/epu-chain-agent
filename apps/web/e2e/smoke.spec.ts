@@ -172,6 +172,7 @@ test("sign in, chat, see a quote and a chart, approve a swap on the fork, see it
     .getByRole("button", { name: /Settings/ })
     .click();
   await page.getByRole("tab", { name: "Policy" }).click();
+  await expect(page.getByLabel("Autopilot liquidity deposits a day (USD)")).toHaveValue("1000");
   await shot("8-settings-policy");
 });
 
@@ -466,9 +467,16 @@ test("a liquidity position opened from the chat is approved on its card and list
   const card = page.locator("main section.approval").first();
   await expect(card.getByText("Awaiting your approval")).toBeVisible({ timeout: 60_000 });
   await expect(card.locator(".approval-title")).toContainText("OpenWETH/USDC 0.05%v3 position");
-  await expect(card.getByText("Within your policy")).toBeVisible();
+  // 0.5 WETH and the USDC to match is over the $1,000 Autopilot deposit limit: shown, but the
+  // owner may approve it.
+  await expect(
+    card.getByText(/^Above what Autopilot may deposit into liquidity in a day/),
+  ).toBeVisible();
+  await expect(card.getByText(/^[\d,.]+ USDC per WETH\. The pool's /)).toBeVisible();
   await expect(card.getByText("this account only, which receives the position NFT")).toBeVisible();
-  await expect(card.getByText("Not counted: the liquidity stays yours.")).toBeVisible();
+  await expect(
+    card.getByText(/^Not counted: the liquidity stays yours\. The deposit counts/),
+  ).toBeVisible();
   await expect(card.getByRole("img", { name: /^Range .* USDC per WETH; now / })).toBeVisible();
   await expect(
     card.getByText(/^Open a v3 position through the Uniswap v3 position manager \(0x/),
