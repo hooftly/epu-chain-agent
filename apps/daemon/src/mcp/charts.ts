@@ -72,10 +72,8 @@ export async function quoteBreakdownChart(app: App, req: SwapRequest): Promise<C
   const { client, profile, tokenIn, tokenOut, quote } = q;
   const at = await client.getBlockNumber();
   const [pIn, pOut] = await Promise.all([
-    usdPrice(client, profile, tokenIn.address, { mode: "spot", blockNumber: at }).catch(() => null),
-    usdPrice(client, profile, tokenOut.address, { mode: "spot", blockNumber: at }).catch(
-      () => null,
-    ),
+    usdPrice(client, profile, tokenIn.address, { blockNumber: at }).catch(() => null),
+    usdPrice(client, profile, tokenOut.address, { blockNumber: at }).catch(() => null),
   ]);
   if (!pIn || !pOut) {
     const missing = pIn ? tokenOut.symbol : tokenIn.symbol;

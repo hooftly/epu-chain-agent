@@ -2,7 +2,6 @@ import { type Address, type ChainProfile, NATIVE_TOKEN } from "@epu-chain/shared
 import { getAddress, type PublicClient, parseAbi, zeroAddress } from "viem";
 
 export const FEE_TIERS = [100, 500, 3_000, 10_000] as const;
-export const TWAP_SECONDS = 1_800;
 export const HISTORY_SAMPLES = 48;
 /** Seconds per history window; samples are spaced evenly in blocks across it. */
 export const HISTORY_WINDOWS = {
@@ -19,7 +18,6 @@ const POOL_ABI = parseAbi([
   "function liquidity() view returns (uint128)",
   "function token0() view returns (address)",
   "function token1() view returns (address)",
-  "function observe(uint32[] secondsAgos) view returns (int56[] tickCumulatives, uint160[] secondsPerLiquidityCumulativeX128s)",
 ]);
 const ERC20_ABI = parseAbi([
   "function balanceOf(address) view returns (uint256)",
@@ -213,60 +211,16 @@ export async function spotPrice(
   return { base, quote, price, source: `uniswap-v3:${pool.address}:slot0`, blockNumber: at };
 }
 
-/** Time-weighted price over `seconds` from the pool's oracle; null if the pool can't answer. */
-export async function twapPrice(
-  client: PublicClient,
-  pool: V3Pool,
-  base: Address,
-  seconds: number = TWAP_SECONDS,
-  blockNumber?: bigint,
-): Promise<Price | null> {
-  const at = blockNumber ?? (await client.getBlockNumber());
-  let cumulatives: readonly bigint[];
-  try {
-    [cumulatives] = await client.readContract({
-      address: pool.address,
-      abi: POOL_ABI,
-      functionName: "observe",
-      args: [[seconds, 0]],
-      blockNumber: at,
-    });
-  } catch {
-    return null;
-  }
-  const [c0, c1] = cumulatives as [bigint, bigint];
-  const delta = c1 - c0;
-  const span = BigInt(seconds);
-  // Round toward negative infinity, as the Uniswap oracle library does.
-  let tick = delta / span;
-  if (delta < 0n && delta % span !== 0n) tick -= 1n;
-  const { quote, price } = orient(
-    pool,
-    base,
-    priceFromTick(Number(tick), pool.decimals0, pool.decimals1),
-  );
-  return {
-    base,
-    quote,
-    price,
-    source: `uniswap-v3:${pool.address}:twap${seconds}s`,
-    blockNumber: at,
-  };
-}
-
 async function pairPrice(
   client: PublicClient,
   profile: ChainProfile,
   base: Address,
   quote: Address,
-  mode: "spot" | "twap",
   blockNumber: bigint,
 ): Promise<Price | null> {
   const pool = deepest(await findV3Pools(client, profile, base, quote, blockNumber));
   if (!pool || pool.liquidity === 0n) return null;
-  return mode === "spot"
-    ? spotPrice(client, pool, poolToken(profile, base), blockNumber)
-    : twapPrice(client, pool, poolToken(profile, base), TWAP_SECONDS, blockNumber);
+  return spotPrice(client, pool, poolToken(profile, base), blockNumber);
 }
 
 /**
@@ -277,7 +231,7 @@ export async function usdPrice(
   client: PublicClient,
   profile: ChainProfile,
   token: Address,
-  opts: { mode: "spot" | "twap"; blockNumber?: bigint },
+  opts: { blockNumber?: bigint } = {},
 ): Promise<Price | null> {
   const at = opts.blockNumber ?? (await client.getBlockNumber());
   const stable = profile.referenceStable;
@@ -285,12 +239,12 @@ export async function usdPrice(
   if (eq(t, stable)) {
     return { base: token, quote: stable, price: 1, source: "reference-stable", blockNumber: at };
   }
-  const direct = await pairPrice(client, profile, t, stable, opts.mode, at);
+  const direct = await pairPrice(client, profile, t, stable, at);
   if (direct) return { ...direct, base: token };
   if (eq(t, profile.wrappedNative)) return null;
   const [leg1, leg2] = await Promise.all([
-    pairPrice(client, profile, t, profile.wrappedNative, opts.mode, at),
-    pairPrice(client, profile, profile.wrappedNative, stable, opts.mode, at),
+    pairPrice(client, profile, t, profile.wrappedNative, at),
+    pairPrice(client, profile, profile.wrappedNative, stable, at),
   ]);
   if (!leg1 || !leg2) return null;
   return {

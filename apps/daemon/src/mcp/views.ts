@@ -61,9 +61,7 @@ export async function portfolio(app: App, chain?: string) {
   );
   const held = bals.filter((b) => b.amount > 0n);
   const prices = await Promise.all(
-    held.map((b) =>
-      usdPrice(client, profile, b.token, { mode: "spot", blockNumber }).catch(() => null),
-    ),
+    held.map((b) => usdPrice(client, profile, b.token, { blockNumber }).catch(() => null)),
   );
   const holdings: Holding[] = held.map((b, i) => {
     const token = tokens.find((t) => t.address === b.token) as TokenInfo;
