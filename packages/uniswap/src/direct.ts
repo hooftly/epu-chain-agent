@@ -21,7 +21,13 @@ import {
   TimeoutError,
   toHex,
 } from "viem";
-import { ERC20_APPROVE_ABI, PERMIT2_APPROVE_ABI, ROUTER_EXECUTE_ABI } from "./decode.ts";
+import {
+  ERC20_ALLOWANCE_ABI,
+  ERC20_APPROVE_ABI,
+  PERMIT2_ALLOWANCE_ABI,
+  PERMIT2_APPROVE_ABI,
+} from "./abis.ts";
+import { ROUTER_EXECUTE_ABI } from "./decode.ts";
 import { findV3Pools, poolToken, type V3Pool } from "./onchain.ts";
 import type { QuoteInput } from "./trading-api.ts";
 
@@ -40,13 +46,6 @@ export const QUOTER_ABI = parseAbi([
 
 /** The deepest pools of each leg tried for a route through the wrapped native token. */
 export const LEG_POOLS = 2;
-
-const ALLOWANCE_ABI = parseAbi([
-  "function allowance(address owner, address spender) view returns (uint256)",
-]);
-const PERMIT2_ALLOWANCE_ABI = parseAbi([
-  "function allowance(address user, address token, address spender) view returns (uint160 amount, uint48 expiration, uint48 nonce)",
-]);
 
 /** Universal Router command types this route uses. */
 export const COMMAND = {
@@ -409,7 +408,7 @@ export async function directApprovals(
   const [toPermit2, [permitted, expiration]] = await Promise.all([
     client.readContract({
       address: i.token,
-      abi: ALLOWANCE_ABI,
+      abi: ERC20_ALLOWANCE_ABI,
       functionName: "allowance",
       args: [i.account, permit2],
     }),

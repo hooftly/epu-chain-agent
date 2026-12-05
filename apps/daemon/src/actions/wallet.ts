@@ -11,9 +11,11 @@ import {
   decodeContractCall,
   decodeStep,
   displayArgs,
+  ERC20_ALLOWANCE_ABI,
   ERC20_APPROVE_ABI,
   ERC20_TRANSFER_ABI,
   functionText,
+  PERMIT2_ALLOWANCE_ABI,
   PERMIT2_APPROVE_ABI,
   parseSignature,
   WETH_ABI,
@@ -25,20 +27,12 @@ import {
   isAddress,
   isHex,
   type PublicClient,
-  parseAbi,
 } from "viem";
 import { mainnet } from "viem/chains";
 import { normalize } from "viem/ens";
 import type { App } from "../app.ts";
 import { ACTION_TTL_MS, finishAction, newActionId, parseAmount } from "./prepare.ts";
 import { resolveToken } from "./tokens.ts";
-
-const ALLOWANCE_ABI = parseAbi([
-  "function allowance(address owner, address spender) view returns (uint256)",
-]);
-const PERMIT2_ALLOWANCE_ABI = parseAbi([
-  "function allowance(address user, address token, address spender) view returns (uint160 amount, uint48 expiration, uint48 nonce)",
-]);
 
 /** An address, or an ENS name and the address it resolves to. */
 export interface Resolved {
@@ -288,7 +282,7 @@ export async function readAllowance(
   if (via === "erc20") {
     const amount = await client.readContract({
       address: token,
-      abi: ALLOWANCE_ABI,
+      abi: ERC20_ALLOWANCE_ABI,
       functionName: "allowance",
       args: [owner, spender],
     });
