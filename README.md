@@ -229,10 +229,10 @@ The line ranges below are for this commit.
 
 **Onchain reads** ([`packages/uniswap/src/onchain.ts`](packages/uniswap/src/onchain.ts))
 
-- [L80–L126](packages/uniswap/src/onchain.ts#L80-L126): V3 pool discovery across fee tiers through the factory. [L128–L160](packages/uniswap/src/onchain.ts#L128-L160): the pool holding the most of both tokens, for a new position.
-- [L194–L255](packages/uniswap/src/onchain.ts#L194-L255): spot price from `slot0`, and a 30-minute TWAP from `observe`.
-- [L272–L303](packages/uniswap/src/onchain.ts#L272-L303): USD price, taking the reference stablecoin as one dollar. It uses the deepest direct pool, or else a route through WETH. Caps and the portfolio use it.
-- [L311–L363](packages/uniswap/src/onchain.ts#L311-L363): price history for charts. It takes 48 `slot0` samples across the window, read at past blocks in one JSON-RPC batch.
+- [L78–L124](packages/uniswap/src/onchain.ts#L78-L124): V3 pool discovery across fee tiers through the factory. [L126–L158](packages/uniswap/src/onchain.ts#L126-L158): the pool holding the most of both tokens, for a new position.
+- [L192–L212](packages/uniswap/src/onchain.ts#L192-L212): spot price from `slot0`.
+- [L226–L257](packages/uniswap/src/onchain.ts#L226-L257): USD price, taking the reference stablecoin as one dollar. It uses the deepest direct pool, or else a route through WETH. It is for display only: the portfolio, positions and charts use it, and the caps are valued by quote.
+- [L265–L317](packages/uniswap/src/onchain.ts#L265-L317): price history for charts. It takes 48 `slot0` samples across the window, read at past blocks in one JSON-RPC batch.
 
 **Liquidity positions** ([`packages/uniswap/src/liquidity.ts`](packages/uniswap/src/liquidity.ts), [`positions.ts`](packages/uniswap/src/positions.ts))
 
