@@ -3,7 +3,9 @@ import {
   type Address,
   AppError,
   type ChainProfile,
+  type Holding,
   type PendingAction,
+  type PortfolioView,
   type TokenInfo,
 } from "@epu-chain/shared";
 import {
@@ -39,17 +41,8 @@ export function referenceStable(profile: ChainProfile): TokenInfo {
   return t;
 }
 
-export interface Holding {
-  symbol: string;
-  address: Address;
-  amount: string;
-  priceUsd: number | null;
-  valueUsd: number | null;
-  priceSource: string | null;
-}
-
 /** Balances of the native asset and the profile's tokens, valued at Uniswap v3 spot prices. */
-export async function portfolio(app: App, chain?: string) {
+export async function portfolio(app: App, chain?: string): Promise<PortfolioView> {
   const { client, profile } = await app.readChain(chain);
   const account = requireAccount(app);
   const tokens = [nativeToken(profile), ...profile.tokens];

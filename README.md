@@ -240,7 +240,7 @@ The line ranges below are for this commit.
 - [`positions.ts` L88–L132](packages/uniswap/src/positions.ts#L88-L132): `findV4Pools`, the v4 pools without hooks for a pair, read through StateView.
 - [`positions.ts` L206–L330](packages/uniswap/src/positions.ts#L206-L330): `v3Positions`. It lists the position manager's IDs for the owner and reads each position's pool, its amounts at the pool's price, and its uncollected fees from a `collect` simulated as the owner.
 - [`positions.ts` L341–L445](packages/uniswap/src/positions.ts#L341-L445): `v4Positions`, by ID through the PositionManager and StateView, with fees from the fee growth inside the range.
-- [`apps/daemon/src/mcp/positions.ts` L194–L239](apps/daemon/src/mcp/positions.ts#L194-L239): the view that `get_positions`, the portfolio total and the Portfolio page share, valued at spot like holdings.
+- [`apps/daemon/src/mcp/positions.ts` L164–L213](apps/daemon/src/mcp/positions.ts#L164-L213): the view that `get_positions`, the portfolio total and the Portfolio page share, valued at spot like holdings.
 
 **Liquidity actions** ([`packages/uniswap/src/lp.ts`](packages/uniswap/src/lp.ts), [`apps/daemon/src/actions/liquidity.ts`](apps/daemon/src/actions/liquidity.ts))
 

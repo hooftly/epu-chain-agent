@@ -6,3 +6,4 @@ export * from "./harness.ts";
 export * from "./policy.ts";
 export * from "./primitives.ts";
 export * from "./records.ts";
+export * from "./views.ts";
