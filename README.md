@@ -223,9 +223,9 @@ The line ranges below are for this commit.
 
 **Calldata decoder** ([`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts))
 
-- [L37–L65](packages/uniswap/src/decode.ts#L37-L65): strict decoding. Calldata must be the canonical ABI encoding, optionally followed by the Trading API's 22-byte quote tag.
-- [L66–L143](packages/uniswap/src/decode.ts#L66-L143): `decodeStep`, the allowlist of calls the app will sign. It covers the pinned router's `execute`, `Permit2.approve`, ERC-20 `approve` and `transfer`, WETH wrap and unwrap, and plain ETH payments.
-- [L144–L177](packages/uniswap/src/decode.ts#L144-L177): `decodeContractCall`, for a contract call the owner approves. The calldata must be the canonical encoding of the signature stored with the action.
+- [L36–L64](packages/uniswap/src/decode.ts#L36-L64): strict decoding. Calldata must be the canonical ABI encoding, optionally followed by the Trading API's 22-byte quote tag.
+- [L65–L142](packages/uniswap/src/decode.ts#L65-L142): `decodeStep`, the allowlist of calls the app will sign. It covers the pinned router's `execute`, `Permit2.approve`, ERC-20 `approve` and `transfer`, WETH wrap and unwrap, and plain ETH payments.
+- [L143–L176](packages/uniswap/src/decode.ts#L143-L176): `decodeContractCall`, for a contract call the owner approves. The calldata must be the canonical encoding of the signature stored with the action.
 
 **Onchain reads** ([`packages/uniswap/src/onchain.ts`](packages/uniswap/src/onchain.ts))
 
@@ -245,7 +245,7 @@ The line ranges below are for this commit.
 **Liquidity actions** ([`packages/uniswap/src/lp.ts`](packages/uniswap/src/lp.ts), [`apps/daemon/src/actions/liquidity.ts`](apps/daemon/src/actions/liquidity.ts))
 
 - [`lp.ts` L35–L106](packages/uniswap/src/lp.ts#L35-L106) and [L157–L288](packages/uniswap/src/lp.ts#L157-L288): calls to the v3 position manager and the v4 PositionManager. Each pays only the account; on v4, unused ETH is swept back to it.
-- [`decode.ts` L167–L348](packages/uniswap/src/decode.ts#L167-L348): the decoder accepts only those shapes, with empty hook data. Anything else is an unknown call.
+- [`decode.ts` L167–L348](packages/uniswap/src/decode.ts#L166-L347): the decoder accepts only those shapes, with empty hook data. Anything else is an unknown call.
 - [`packages/policy/src/evaluate.ts` L323–L411](packages/policy/src/evaluate.ts#L323-L411): the Policy for liquidity. It checks the manager, approvals to the expected spender only and for no more than the deposit, recipients and the position's owner, allowed tokens, and outflows up to the maximums. The Autopilot deposit limit is checked with the caps. [L413–L537](packages/policy/src/evaluate.ts#L413-L537): a rebalance. The removal comes first and the new position last, with at most one swap between through the pinned router. The swap is measured on its own simulated step: it must pay the account at least its minimum and take no more than its input.
 - [`liquidity.ts` L195–L240](apps/daemon/src/actions/liquidity.ts#L195-L240): the range in ticks. [L258–L347](apps/daemon/src/actions/liquidity.ts#L258-L347): the market check, quoting the pair both ways for the deposit's value. [L390–L464](apps/daemon/src/actions/liquidity.ts#L390-L464): sizing the deposit, with maximums and minimums from the slippage limit. [L704–L776](apps/daemon/src/actions/liquidity.ts#L704-L776): `check_pool`. [L778–L815](apps/daemon/src/actions/liquidity.ts#L778-L815): the positions an action may change. [L1039–L1264](apps/daemon/src/actions/liquidity.ts#L1039-L1264): `prepareRebalance`. It empties the position, swaps toward the new range's ratio through the direct route, and sizes the new position at the price the quoter says the swap leaves the pool, where the market check also runs.
 - [`apps/daemon/src/actions/execute.ts` L19–L39](apps/daemon/src/actions/execute.ts#L19-L39): the ID of a minted v4 position, read from the receipt and saved.

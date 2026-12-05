@@ -1,5 +1,4 @@
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { AppError } from "@epu-chain/shared";
 import type { HarnessEvent } from "./types.ts";
 
@@ -172,6 +171,3 @@ export function versionAtLeast(version: string, minimum: string): boolean {
   }
   return true;
 }
-
-export const sessionPaths = (runtimeDir: string, sessionId: string) =>
-  join(runtimeDir, "sessions", sessionId);
