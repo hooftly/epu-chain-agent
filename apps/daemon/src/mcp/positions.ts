@@ -3,6 +3,8 @@ import {
   AppError,
   type ChainProfile,
   NATIVE_TOKEN,
+  type PositionsView,
+  type PositionView,
   sameAddress,
 } from "@epu-chain/shared";
 import {
@@ -61,38 +63,6 @@ export function quoteIsToken0(
     return 3;
   };
   return rank(t0) < rank(t1);
-}
-
-export interface PositionView {
-  version: "v3" | "v4";
-  id: string;
-  pair: string;
-  pool: string;
-  feePct: number;
-  tickSpacing: number;
-  /** A v4 pool's hooks contract. Positions in pools with hooks are listed but not changed. */
-  hooks: string | null;
-  token0: { address: Address; symbol: string };
-  token1: { address: Address; symbol: string };
-  /** Prices of `base` in `quote`: the range's bounds and the pool's current price. */
-  base: string;
-  quote: string;
-  baseAddress: Address;
-  quoteAddress: Address;
-  priceLower: number;
-  priceUpper: number;
-  price: number;
-  inRange: boolean;
-  amount0: string;
-  amount1: string;
-  fees0: string;
-  fees1: string;
-  valueUsd: number | null;
-  feesUsd: number | null;
-  liquidity: string;
-  tickLower: number;
-  tickUpper: number;
-  tick: number;
 }
 
 /**
@@ -196,7 +166,11 @@ async function describe(
  * the position manager, and the v4 positions listed for the account plus any IDs given. Values
  * are at Uniswap v3 spot prices against the reference stablecoin, at one block.
  */
-export async function positionsView(app: App, chain?: string, v4Ids: bigint[] = []) {
+export async function positionsView(
+  app: App,
+  chain?: string,
+  v4Ids: bigint[] = [],
+): Promise<PositionsView> {
   const { client, profile } = await app.readChain(chain);
   const account = requireAccount(app);
   const blockNumber = await client.getBlockNumber();
