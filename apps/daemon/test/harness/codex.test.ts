@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { AppEvent } from "../../src/app.ts";
 import { codexAdapter, codexLaunch, codexModels, parseCodexLine } from "../../src/harness/codex.ts";
 import { checkCodexLockdown, judge } from "../../src/harness/codex-check.ts";
+import type { StartOptions } from "../../src/harness/types.ts";
 import { type Harness, PASSWORD, startDaemon } from "../helpers.ts";
 import { type ModelStub, type StubTurn, startModelStub } from "./model-stub.ts";
 
@@ -75,6 +76,58 @@ describe("Codex launch and parsing", () => {
     expect(codexModels('{"models":{}}')).toEqual([]);
   });
 
+  test("listed models are checked in the background; one that fails is dropped and refused", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "epu-codex-fake-"));
+    try {
+      const fake = join(dir, "codex");
+      const catalog = JSON.stringify({
+        models: [
+          { slug: "gpt-good", visibility: "list", priority: 1 },
+          { slug: "gpt-bad", visibility: "list", priority: 2 },
+        ],
+      });
+      await writeFile(
+        fake,
+        `#!/bin/sh\ncase "$1" in\n  --version) echo "codex-cli 0.173.0" ;;\n  debug) echo '${catalog}' ;;\n  *) exit 0 ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      const checked: (string | undefined)[] = [];
+      const adapter = codexAdapter({
+        command: fake,
+        codexHome: join(dir, "ch"),
+        userHome: join(dir, "uh"),
+        check: async (_version, model) => {
+          checked.push(model);
+          await Bun.sleep(20);
+          return model === "gpt-bad"
+            ? { ok: false, why: "/root was offered apply_patch" }
+            : { ok: true };
+        },
+      });
+      // Listed at once, while the checks run.
+      expect(await adapter.models?.()).toEqual(["gpt-good", "gpt-bad"]);
+      for (let i = 0; i < 100 && checked.length < 2; i++) await Bun.sleep(10);
+      await Bun.sleep(50);
+      expect(checked).toEqual(["gpt-good", "gpt-bad"]);
+      expect(await adapter.models?.()).toEqual(["gpt-good"]);
+      const o = {
+        sessionDir: join(dir, "s"),
+        stateDir: join(dir, "st"),
+        source: { kind: "subscription", vendor: "openai", model: "gpt-bad" },
+        instructions: "rules",
+        mcp: { command: "/bun", args: [], env: {} },
+        secrets: [],
+      } as StartOptions;
+      await expect(adapter.start(o)).rejects.toThrow(
+        "Codex is disabled with gpt-bad: its subagents or tools are not restricted (/root was offered apply_patch)",
+      );
+      // Each model is checked once per version.
+      expect(checked.filter((m) => m === "gpt-bad").length).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("JSONL events map to text, tool calls, turn ends and errors", () => {
     const st = { spoke: false, ended: false } as Parameters<typeof parseCodexLine>[1];
     const feed = (o: unknown) => parseCodexLine(JSON.stringify(o), st);
@@ -104,11 +157,23 @@ describe("Codex launch and parsing", () => {
     expect(parseCodexLine("not json", st)).toEqual([]);
   });
 
-  test("the lockdown judge requires a restricted subagent", () => {
-    const ok = { agent: "/root", sandbox: "read-only", tools: ["functions/exec"] };
+  test("the lockdown judge requires a restricted subagent wherever one can be started", () => {
+    const ok = {
+      agent: "/root",
+      sandbox: "read-only",
+      tools: ["functions/exec", "collaboration/spawn_agent"],
+    };
     const sub = { agent: "/root/x", sandbox: "read-only", tools: ["functions/exec"] };
     expect(judge([ok, sub])).toEqual({ ok: true });
-    expect(judge([ok]).ok).toBe(false);
+    expect(judge([ok])).toEqual({ ok: false, why: "the subagent made no request" });
+    expect(judge([])).toEqual({ ok: false, why: "no request from the main agent" });
+    // A model offered no way to start a subagent has none to check.
+    expect(judge([{ ...ok, tools: ["functions/exec", "functions/wait"] }])).toEqual({ ok: true });
+    // A tool outside the allowed set is named, before a missing subagent.
+    expect(judge([{ ...ok, tools: ["request_user_input", "apply_patch"] }])).toEqual({
+      ok: false,
+      why: "/root was offered request_user_input, apply_patch",
+    });
     expect(judge([ok, { ...sub, tools: ["functions/exec_command"] }])).toEqual({
       ok: false,
       why: "/root/x was offered functions/exec_command",
@@ -123,6 +188,8 @@ describe.skipIf(!codex)("the installed Codex", () => {
     const dir = await mkdtemp(join(tmpdir(), "epu-codex-check-"));
     try {
       expect(await checkCodexLockdown({}, dir)).toEqual({ ok: true });
+      // A model the owner picks is checked by its own name.
+      expect(await checkCodexLockdown({}, dir, undefined, "gpt-6.2-sol")).toEqual({ ok: true });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

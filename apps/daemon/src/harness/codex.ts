@@ -236,7 +236,11 @@ export function codexModels(catalog: string): string[] {
     .filter((s, i, all) => all.indexOf(s) === i);
 }
 
-export type LockdownCheck = (version: string) => Promise<{ ok: true } | { ok: false; why: string }>;
+/** Check a Codex version, with a model the owner picked or else Codex's default. */
+export type LockdownCheck = (
+  version: string,
+  model?: string,
+) => Promise<{ ok: true } | { ok: false; why: string }>;
 
 export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): HarnessAdapter {
   const command = opts.command ?? "codex";
@@ -247,14 +251,35 @@ export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): Ha
     ...(opts.extraEnv ?? {}),
   });
   const checks = new Map<string, ReturnType<LockdownCheck>>();
-  const lockdown = (version: string) => {
+  /** Settled checks: whether each version and model held. */
+  const held = new Map<string, boolean>();
+  const checkKey = (version: string, model?: string) => `${version} ${model ?? ""}`;
+  // Once per version and model: a model's catalog entry decides which tools Codex offers it.
+  const lockdown = (version: string, model?: string) => {
     if (opts.skipCheck || !opts.check) return Promise.resolve({ ok: true as const });
-    let c = checks.get(version);
+    const key = checkKey(version, model);
+    let c = checks.get(key);
     if (!c) {
-      c = opts.check(version);
-      checks.set(version, c);
+      c = opts.check(version, model).catch((e: unknown) => ({
+        ok: false as const,
+        why: e instanceof Error ? e.message : String(e),
+      }));
+      checks.set(key, c);
+      void c.then((r) => held.set(key, r.ok));
     }
     return c;
+  };
+  // Listed models are checked one at a time in the background, each once per version, so the list
+  // can leave out those that fail without the owner waiting for every check.
+  let sweeping = false;
+  const sweep = (version: string, models: string[]) => {
+    if (opts.skipCheck || !opts.check || sweeping) return;
+    sweeping = true;
+    void (async () => {
+      for (const m of models) await lockdown(version, m);
+    })().finally(() => {
+      sweeping = false;
+    });
   };
   const version = async () => {
     await privateDir(opts.codexHome);
@@ -286,21 +311,28 @@ export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): Ha
       };
     },
     async models(): Promise<string[]> {
-      if (catalog && Date.now() - catalog.at < 600_000) return catalog.models;
-      const out = (await version()) ? await run([command, "debug", "models"], env()) : null;
-      const models = out?.code === 0 ? codexModels(out.stdout) : [];
-      if (models.length) catalog = { at: Date.now(), models };
-      return models;
+      const v = await version();
+      if (!v) return [];
+      if (!catalog || Date.now() - catalog.at >= 600_000) {
+        const out = await run([command, "debug", "models"], env());
+        const models = out?.code === 0 ? codexModels(out.stdout) : [];
+        catalog = models.length ? { at: Date.now(), models } : null;
+      }
+      const models = catalog?.models ?? [];
+      sweep(v, models);
+      // A model whose check failed is not offered; one still being checked is, and its start waits.
+      return models.filter((m) => held.get(checkKey(v, m)) !== false);
     },
     async start(o: StartOptions): Promise<HarnessRun> {
       const v = await version();
       if (!v || !versionAtLeast(v, CODEX_MIN_VERSION))
         throw new AppError("BadRequest", `Codex ${CODEX_MIN_VERSION} or later is required`);
-      const check = await lockdown(v);
+      const model = o.source.kind === "subscription" ? o.source.model : undefined;
+      const check = await lockdown(v, model);
       if (!check.ok)
         throw new AppError(
           "BadRequest",
-          `Codex is disabled: its subagents or tools are not restricted (${check.why})`,
+          `Codex is disabled${model ? ` with ${model}` : ""}: its subagents or tools are not restricted (${check.why})`,
         );
       const events = new EventQueue();
       const st: CodexParseState = { threadId: o.resumeId, spoke: false, ended: false };

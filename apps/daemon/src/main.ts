@@ -27,7 +27,8 @@ const conversations = new Conversations(app, {
       codexHome: join(config.dataDir, "codex-home"),
       userHome: join(config.dataDir, "codex-user-home"),
       tools: TOOLS.map((t) => t.name),
-      check: () => checkCodexLockdown({}, join(config.runtimeDir, "codex-check")),
+      check: (_version, model) =>
+        checkCodexLockdown({}, join(config.runtimeDir, "codex-check"), undefined, model),
     }),
     ompAdapter({ tools: TOOLS.map((t) => t.name) }),
   ],
