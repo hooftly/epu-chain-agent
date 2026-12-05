@@ -141,6 +141,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 7. THE App SHALL let the user choose the Model Connection for each conversation.
 8. IF a Model Connection is unavailable, THEN THE UI SHALL state the reason: Harness not installed, Harness version below the tested minimum, not signed in, endpoint unreachable, or key rejected.
 9. THE App SHALL look for OpenAI-compatible model servers at their usual ports on 127.0.0.1 and offer each one that lists models as a connection to add in one step. While looking, it SHALL contact no other address and save nothing. IF none answers, THEN THE UI SHALL name the servers and ports it checked and accept another address. THE UI SHALL offer this wherever a conversation is started, and SHALL say when OMP is missing or too old.
+10. WHEN the user starts a conversation on a Claude or ChatGPT Subscription, THE UI SHALL offer the models its CLI can run, and the CLI's own default. THE App SHALL start the CLI with the chosen model on every turn, and SHALL accept only a model name that cannot be read as a CLI option.
 
 ### Requirement 7: Harness terms compliance
 

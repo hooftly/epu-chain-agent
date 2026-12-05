@@ -808,7 +808,7 @@ export interface ChartSpec {
 ```ts
 export type HarnessId = "claude-code" | "codex" | "omp";
 export type InferenceSource =
-  | { kind: "subscription"; vendor: "anthropic" | "openai" }
+  | { kind: "subscription"; vendor: "anthropic" | "openai"; model?: string }  // no model: the CLI's default
   | { kind: "anthropic-api"; model: string }
   | { kind: "openai-compatible"; sourceId: string; baseUrl: string; model: string; hasKey: boolean };
 export interface HarnessStatus {
@@ -819,6 +819,7 @@ export interface HarnessAdapter {
   id: HarnessId;
   supports(src: InferenceSource): boolean;
   status(): Promise<HarnessStatus>;
+  models?(): Promise<string[]>;        // what a subscription conversation may pick
   start(o: {
     sessionDir: string; env: Record<string, string>; source: InferenceSource;
     instructions: string; mcp: { command: string; args: string[]; env: Record<string, string> };
@@ -891,6 +892,11 @@ export interface HarnessRun {
 - Each line is the action's ID, kind and status in words, such as `- pa_… (liquidity): confirmed onchain`. Nothing else goes in: titles and summaries can carry token names, which a token's creator chooses.
 - The note opens by saying it comes from the app, not the owner, and that `get_pending_action` has the details. The agent instructions say never to report a proposal's status from memory.
 - The first message of a conversation gets no note. The owner's message is stored and shown as written; only the Harness gets the note.
+
+**Subscription models (Req 6.10).** A subscription conversation runs the CLI's own default model unless the owner picks one in **New conversation**. The conversation keeps the pick, and it is passed on every turn:
+- **Claude Code** offers the aliases `fable`, `opus`, `sonnet` and `haiku`, which it resolves to the latest model of each family. The plan decides which of them it may use, and Claude Code reports a refusal in the chat. The pick is passed as `--model`.
+- **Codex** offers what `codex debug models` lists as visible, best first. That is its model catalog, which it refreshes for the signed-in account, and the list is kept for ten minutes. The pick is passed as `-m` on the first turn and on every `exec resume`, since a resumed turn otherwise takes the default. If the catalog cannot be read, only the default is offered.
+- A model name must start with a letter or digit and hold only letters, digits and `._:/[]-`, so it can never be read as an option of the CLI. The chat header shows the model next to the Harness.
 
 **Connection status (Req 6.8).** A connection is listed as unavailable when:
 - the Harness is not installed;

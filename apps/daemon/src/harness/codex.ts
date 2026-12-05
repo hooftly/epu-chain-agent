@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { AppError, type HarnessStatus, type InferenceSource } from "@epu-chain/shared";
+import { AppError, CliModel, type HarnessStatus, type InferenceSource } from "@epu-chain/shared";
 import {
   assertNoSecrets,
   baseEnv,
@@ -85,19 +85,28 @@ export function codexCommonArgs(mcp?: StartOptions["mcp"]): string[] {
   return args;
 }
 
-/** One turn: `exec` for the first, `exec resume <thread>` after that. The prompt comes on stdin. */
+/**
+ * One turn: `exec` for the first, `exec resume <thread>` after that. The prompt comes on stdin.
+ * A chosen model is named on every turn, since a resumed turn otherwise takes the default.
+ */
 export function codexLaunch(
-  o: { sessionDir: string; instructions: string; mcp?: StartOptions["mcp"] },
+  o: {
+    sessionDir: string;
+    instructions: string;
+    mcp?: StartOptions["mcp"];
+    source?: InferenceSource;
+  },
   opts: CodexOptions,
   threadId?: string,
 ): LaunchSpec {
   const head = threadId
     ? ["exec", "resume", ...codexCommonArgs(o.mcp)]
     : ["exec", "--sandbox", "read-only", "-C", o.sessionDir, ...codexCommonArgs(o.mcp)];
+  const model = o.source?.kind === "subscription" ? o.source.model : undefined;
   const tailArgs = threadId ? [threadId, "-"] : ["-"];
   return {
     command: opts.command ?? "codex",
-    args: [...head, ...(opts.extraArgs ?? []), ...tailArgs],
+    args: [...head, ...(model ? ["-m", model] : []), ...(opts.extraArgs ?? []), ...tailArgs],
     env: {
       ...baseEnv(),
       CODEX_HOME: opts.codexHome,
@@ -187,7 +196,7 @@ async function run(
   command: string[],
   env: Record<string, string>,
   timeoutMs = 15_000,
-): Promise<{ code: number; out: string } | null> {
+): Promise<{ code: number; out: string; stdout: string } | null> {
   try {
     const proc = Bun.spawn(command, { env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
     const timer = setTimeout(() => proc.kill(), timeoutMs);
@@ -196,10 +205,35 @@ async function run(
       new Response(proc.stderr).text(),
     ]);
     clearTimeout(timer);
-    return { code: await proc.exited, out: `${out}\n${err}` };
+    return { code: await proc.exited, out: `${out}\n${err}`, stdout: out };
   } catch {
     return null;
   }
+}
+
+/**
+ * The models Codex lists for picking, best first, from `codex debug models`: its catalog, which it
+ * refreshes for the signed-in account. Hidden entries are left out, and so is anything that is not
+ * a plain model name.
+ */
+export function codexModels(catalog: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(catalog);
+  } catch {
+    return [];
+  }
+  const list = (parsed as { models?: unknown })?.models;
+  if (!Array.isArray(list)) return [];
+  return list
+    .flatMap((m: { slug?: unknown; visibility?: unknown; priority?: unknown }) =>
+      typeof m?.slug === "string" && m.visibility === "list" && CliModel.safeParse(m.slug).success
+        ? [{ slug: m.slug, priority: typeof m.priority === "number" ? m.priority : 1e9 }]
+        : [],
+    )
+    .sort((a, b) => a.priority - b.priority)
+    .map((m) => m.slug)
+    .filter((s, i, all) => all.indexOf(s) === i);
 }
 
 export type LockdownCheck = (version: string) => Promise<{ ok: true } | { ok: false; why: string }>;
@@ -228,6 +262,8 @@ export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): Ha
     const v = await run([command, "--version"], env());
     return v && v.code === 0 ? /(\d+\.\d+\.\d+)/.exec(v.out)?.[1] : undefined;
   };
+  // The catalog changes rarely; ask Codex at most every ten minutes.
+  let catalog: { at: number; models: string[] } | null = null;
 
   return {
     id: "codex",
@@ -248,6 +284,13 @@ export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): Ha
         signedIn,
         lockdown: check.ok ? "verified" : "failed",
       };
+    },
+    async models(): Promise<string[]> {
+      if (catalog && Date.now() - catalog.at < 600_000) return catalog.models;
+      const out = (await version()) ? await run([command, "debug", "models"], env()) : null;
+      const models = out?.code === 0 ? codexModels(out.stdout) : [];
+      if (models.length) catalog = { at: Date.now(), models };
+      return models;
     },
     async start(o: StartOptions): Promise<HarnessRun> {
       const v = await version();

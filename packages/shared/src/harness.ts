@@ -3,9 +3,20 @@ import { z } from "zod";
 export const HarnessId = z.enum(["claude-code", "codex", "omp"]);
 export type HarnessId = z.output<typeof HarnessId>;
 
+/**
+ * A model a CLI is started with, passed as one argument: letters and digits first, so it can never
+ * read as one of the CLI's options.
+ */
+export const CliModel = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/);
+
 /** Where a Harness gets its model. */
 export const InferenceSource = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("subscription"), vendor: z.enum(["anthropic", "openai"]) }),
+  z.object({
+    kind: z.literal("subscription"),
+    vendor: z.enum(["anthropic", "openai"]),
+    /** The model the CLI runs; without one, the CLI's own default. */
+    model: CliModel.optional(),
+  }),
   z.object({ kind: z.literal("anthropic-api"), model: z.string().min(1) }),
   z.object({
     kind: z.literal("openai-compatible"),

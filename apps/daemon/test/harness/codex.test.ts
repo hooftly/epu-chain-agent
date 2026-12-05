@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppEvent } from "../../src/app.ts";
-import { codexAdapter, codexLaunch, parseCodexLine } from "../../src/harness/codex.ts";
+import { codexAdapter, codexLaunch, codexModels, parseCodexLine } from "../../src/harness/codex.ts";
 import { checkCodexLockdown, judge } from "../../src/harness/codex-check.ts";
 import { type Harness, PASSWORD, startDaemon } from "../helpers.ts";
 import { type ModelStub, type StubTurn, startModelStub } from "./model-stub.ts";
@@ -40,6 +40,39 @@ describe("Codex launch and parsing", () => {
     expect(first.args.slice(0, 5)).toEqual(["exec", "--sandbox", "read-only", "-C", "/s"]);
     expect(again.args.slice(0, 2)).toEqual(["exec", "resume"]);
     expect(again.args.at(-2)).toBe("thread-1");
+  });
+
+  test("a chosen model is named on the first turn and every resumed turn", () => {
+    const o = {
+      sessionDir: "/s",
+      instructions: "rules",
+      source: { kind: "subscription" as const, vendor: "openai" as const, model: "gpt-6.2-sol" },
+    };
+    const home = { codexHome: "/ch", userHome: "/uh" };
+    for (const spec of [codexLaunch(o, home), codexLaunch(o, home, "thread-1")]) {
+      expect(spec.args[spec.args.indexOf("-m") + 1]).toBe("gpt-6.2-sol");
+      expect(spec.args.at(-1)).toBe("-");
+    }
+    const plain = { ...o, source: { kind: "subscription" as const, vendor: "openai" as const } };
+    expect(codexLaunch(plain, home).args).not.toContain("-m");
+    expect(codexLaunch(plain, home, "thread-1").args).not.toContain("-m");
+  });
+
+  test("the model catalog lists visible models best first, and nothing that is not a name", () => {
+    const catalog = JSON.stringify({
+      models: [
+        { slug: "gpt-b", visibility: "list", priority: 2 },
+        { slug: "gpt-hidden", visibility: "hide", priority: 0 },
+        { slug: "gpt-a", visibility: "list", priority: 1 },
+        { slug: "--yolo", visibility: "list", priority: 0 },
+        { slug: "gpt-a", visibility: "list", priority: 3 },
+        { visibility: "list", priority: 0 },
+        { slug: "gpt-c", visibility: "list" },
+      ],
+    });
+    expect(codexModels(catalog)).toEqual(["gpt-a", "gpt-b", "gpt-c"]);
+    expect(codexModels("not json")).toEqual([]);
+    expect(codexModels('{"models":{}}')).toEqual([]);
   });
 
   test("JSONL events map to text, tool calls, turn ends and errors", () => {
@@ -153,9 +186,6 @@ describe.skipIf(!codex)("a conversation through Codex", () => {
             "model_providers.stub.request_max_retries=0",
             "-c",
             "model_providers.stub.stream_max_retries=0",
-            // Bundled model metadata, so Codex offers the same tools as for a subscription.
-            "-m",
-            "gpt-6.2-sol",
           ],
         }),
       ],
@@ -183,7 +213,12 @@ describe.skipIf(!codex)("a conversation through Codex", () => {
   };
 
   test("a tool call runs through the daemon, and the next turn resumes the thread", async () => {
-    const c = h.conversations.create({ kind: "subscription", vendor: "openai" });
+    // A model from the bundled catalog, so Codex offers the same tools as for a subscription.
+    const c = h.conversations.create({
+      kind: "subscription",
+      vendor: "openai",
+      model: "gpt-6.2-sol",
+    });
     expect(c.harness).toBe("codex");
     await h.conversations.send(c.id, "Please use get_status now.");
     await waitTurns(c.id, 1);
@@ -201,6 +236,8 @@ describe.skipIf(!codex)("a conversation through Codex", () => {
     // The resumed request carries the earlier turn.
     const last = stub.turns.at(-1);
     expect(JSON.stringify(last?.body)).toContain("Please use get_status now.");
+    // Every request, the resumed turn's included, asks for the conversation's model.
+    expect(new Set(stub.turns.map((s) => s.body.model))).toEqual(new Set(["gpt-6.2-sol"]));
   }, 180_000);
 
   test("Codex gets the App's instructions and the daemon's tools, and none of the user's files", () => {
