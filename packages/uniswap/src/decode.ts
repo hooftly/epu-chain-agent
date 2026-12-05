@@ -8,7 +8,6 @@ import {
   getAddress,
   type Hex,
   parseAbi,
-  zeroAddress,
 } from "viem";
 import { V3_NPM_WRITE_ABI, V4_PARAMS, V4_POSM_WRITE_ABI, V4_UNLOCK } from "./lp.ts";
 import { displayArgs, functionText, parseSignature } from "./signature.ts";
@@ -346,9 +345,6 @@ function decodeV4Position(tx: TxRequest): Liquidity {
   }
   throw unknown(tx, `v4 actions ${shape || "(none)"} are not a shape the App builds`);
 }
-
-/** The zero address, for comparing a v4 pool's hooks. */
-export const NO_HOOKS = zeroAddress;
 
 /**
  * Decode a contract-call action's one transaction. With a signature, the calldata must be that
