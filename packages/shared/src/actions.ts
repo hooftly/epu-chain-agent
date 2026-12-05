@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MAX_DECIMALS } from "./chain.ts";
-import { Violation } from "./policy.ts";
+import { PolicyAdditions, Violation } from "./policy.ts";
 import { Address, BigIntish, Hex, TimestampMs, TxHash, UintIsh } from "./primitives.ts";
 
 /** An unsigned transaction request as built by the Trading API or the Daemon. */
@@ -290,7 +290,12 @@ const ActionBase = z.object({
   /** requestId is the Trading API's; a direct route has none. Swaps only. */
   quote: z.object({ requestId: z.string().nullable(), amountOut: UintIsh }).nullable(),
   sim: SimResult,
-  policy: z.object({ ok: z.boolean(), violations: z.array(Violation) }),
+  policy: z.object({
+    ok: z.boolean(),
+    violations: z.array(Violation),
+    /** Missing on actions stored before it existed. */
+    additions: PolicyAdditions.optional(),
+  }),
   status: PendingActionStatus,
   createdAt: TimestampMs,
   expiresAt: TimestampMs,

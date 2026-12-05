@@ -17,6 +17,11 @@ const USDC = mainnet.tokens.find((t) => t.symbol === "USDC")?.address as Address
 const WETH = mainnet.wrappedNative;
 const FRIEND = "0x00000000000000000000000000000000000000f1" as Address;
 const NATIVE = NATIVE_TOKEN as Address;
+const PASS = {
+  ok: true,
+  violations: [],
+  additions: { chains: [], contracts: [], tokens: [], recipients: [] },
+};
 
 const policy: Policy = {
   ...defaultPolicy([mainnet]),
@@ -70,7 +75,7 @@ describe("send", () => {
   const ok = input(intent, [step], sim({ [USDC]: -amount }));
 
   test("a token send to a saved recipient within the caps passes", () => {
-    expect(evaluate(ok)).toEqual({ ok: true, violations: [] });
+    expect(evaluate(ok)).toEqual(PASS);
     expect(autopilotMayApprove(policy, evaluate(ok))).toBe(true);
   });
 
@@ -93,6 +98,7 @@ describe("send", () => {
         );
         const r = evaluate(i);
         expect(r.violations).toEqual(["recipientNotSaved"]);
+        expect(r.additions.recipients).toEqual([stranger]);
         expect(ownerMayApprove(r)).toBe(true);
         expect(autopilotMayApprove(policy, r)).toBe(false);
       }),
@@ -140,13 +146,13 @@ describe("send", () => {
   test("the transfer must be on the token sent, in one step", () => {
     const elsewhere = { ...step, to: WETH };
     expect(violations(input(intent, [elsewhere], sim({ [USDC]: -amount })))).toEqual([
-      "contractNotAllowed",
+      "unexpectedCall",
     ]);
     expect(violations(input(intent, [step, step], sim({ [USDC]: -amount })))).toEqual([
-      "contractNotAllowed",
+      "unexpectedCall",
     ]);
     const asNative = input({ ...intent, token: NATIVE }, [step], sim({}));
-    expect(violations(asNative)).toEqual(["contractNotAllowed"]);
+    expect(violations(asNative)).toEqual(["unexpectedCall"]);
   });
 
   test("the token must be allowed and the value within the caps", () => {
@@ -235,9 +241,9 @@ describe("call", () => {
 
   test("the step must be the call shown, with its value", () => {
     const moreValue = { ...step, decoded: { ...step.decoded, value: 1n } } as PolicyStep;
-    expect(violations(input(intent, [moreValue], sim({})))).toContain("contractNotAllowed");
+    expect(violations(input(intent, [moreValue], sim({})))).toContain("unexpectedCall");
     const elsewhere = { ...step, to: USDC };
-    expect(violations(input(intent, [elsewhere], sim({})))).toContain("contractNotAllowed");
+    expect(violations(input(intent, [elsewhere], sim({})))).toContain("unexpectedCall");
   });
 });
 
@@ -251,7 +257,7 @@ describe("revoke", () => {
 
   test("an approval of zero passes and counts nothing toward the caps", () => {
     const i = input(intent, [step], sim({}), { outflowUsd: null, spentLast24hUsd: 1e9 });
-    expect(evaluate(i)).toEqual({ ok: true, violations: [] });
+    expect(evaluate(i)).toEqual(PASS);
   });
 
   test("a Permit2 revoke passes", () => {
@@ -261,7 +267,7 @@ describe("revoke", () => {
       decoded: { kind: "permit2Approve", token: USDC, spender, amount: 0n, expiration: 0 },
     };
     expect(violations(input(p2, [s], sim({})))).toEqual([]);
-    expect(violations(input(p2, [{ ...s, to: USDC }], sim({})))).toEqual(["contractNotAllowed"]);
+    expect(violations(input(p2, [{ ...s, to: USDC }], sim({})))).toEqual(["unexpectedCall"]);
   });
 
   test("anything but zero, to the spender named, is refused", () => {
@@ -306,9 +312,9 @@ describe("wrap and unwrap", () => {
     expect(violations(input(unwrap, [unwrapStep], sim({ [WETH]: -100n, [NATIVE]: 100n })))).toEqual(
       [],
     );
-    expect(violations(input(wrap, [unwrapStep], sim({})))).toEqual(["contractNotAllowed"]);
+    expect(violations(input(wrap, [unwrapStep], sim({})))).toEqual(["unexpectedCall"]);
     expect(violations(input(wrap, [{ ...wrapStep, to: USDC }], sim({})))).toEqual([
-      "contractNotAllowed",
+      "unexpectedCall",
     ]);
     expect(violations(input(unwrap, [unwrapStep], sim({ [WETH]: -101n })))).toEqual([
       "unexpectedOutflow",
@@ -371,7 +377,7 @@ describe("liquidity", () => {
   const ok = input(open, [approve(USDC, V3), call()], spends, { outflowUsd: 0 });
 
   test("opening a v3 position with approvals to the position manager passes on Autopilot", () => {
-    expect(evaluate(ok)).toEqual({ ok: true, violations: [] });
+    expect(evaluate(ok)).toEqual(PASS);
     expect(autopilotMayApprove(policy, evaluate(ok))).toBe(true);
   });
 
@@ -468,7 +474,7 @@ describe("liquidity", () => {
           positionOwner: ACCOUNT,
         }),
       ),
-    ).toContain("contractNotAllowed");
+    ).toContain("unexpectedCall");
   });
 
   test("v4 takes tokens through Permit2, and never touches a pool with hooks", () => {
@@ -489,7 +495,7 @@ describe("liquidity", () => {
     // An ERC-20 approval of the PositionManager itself is not how v4 is paid.
     expect(violations(input(v4, [approve(USDC, V4), step], s))).toContain("unexpectedSpender");
     const hooked = call({ ...step.decoded, hooks: STRANGER } as Partial<Step>);
-    expect(violations(input(v4, [hooked], s))).toContain("contractNotAllowed");
+    expect(violations(input(v4, [hooked], s))).toContain("unexpectedCall");
   });
 
   test("approvals and the ETH a call sends are bounded by the deposit's maximums", () => {
@@ -500,7 +506,7 @@ describe("liquidity", () => {
     // v3: the position manager may be approved for the deposit, after a reset to zero.
     expect(violations(input(open, [erc20(0n), erc20(3_000_000n), call()], spends))).toEqual([]);
     expect(violations(input(open, [erc20(3_000_001n), call()], spends))).toContain(
-      "contractNotAllowed",
+      "unexpectedCall",
     );
     // v4: the Permit2 allowance and the ETH sent are bounded by each side's maximum.
     const v4: Intent = {
@@ -520,41 +526,43 @@ describe("liquidity", () => {
       call({ manager: V4, version: "v4", token0: NATIVE, token1: USDC, value });
     const s = sim({ [NATIVE]: -1n, [USDC]: -1n });
     expect(violations(input(v4, [permit(3_000_000n), mint(10n ** 18n)], s))).toEqual([]);
-    expect(violations(input(v4, [permit(3_000_001n), mint(0n)], s))).toContain(
-      "contractNotAllowed",
-    );
+    expect(violations(input(v4, [permit(3_000_001n), mint(0n)], s))).toContain("unexpectedCall");
     expect(violations(input(v4, [permit(1n), mint(10n ** 18n + 1n)], s))).toContain(
-      "contractNotAllowed",
+      "unexpectedCall",
     );
     // A withdrawal sends no ETH.
     const remove: Intent = { ...open, op: "remove", tokenId: 7n, amount0Max: 0n, amount1Max: 0n };
     const paying = call({ op: "remove", tokenId: 7n, liquidity: 5n, value: 1n });
     expect(violations(input(remove, [paying], sim({}), { positionOwner: ACCOUNT }))).toContain(
-      "contractNotAllowed",
+      "unexpectedCall",
     );
   });
 
   test("only the profile's position manager, allowed, in one call", () => {
     const other: Intent = { ...open, manager: STRANGER };
     expect(violations(input(other, [call({ manager: STRANGER })], spends))).toContain(
-      "contractNotAllowed",
+      "unexpectedCall",
     );
-    expect(violations(input(open, [call(), call()], spends))).toContain("contractNotAllowed");
-    expect(violations(input(open, [approve(USDC, V3)], spends))).toContain("contractNotAllowed");
+    expect(violations(input(open, [call(), call()], spends))).toContain("unexpectedCall");
+    expect(violations(input(open, [approve(USDC, V3)], spends))).toContain("unexpectedCall");
     const send: PolicyStep = {
       to: USDC,
       decoded: { kind: "erc20Transfer", token: USDC, to: ACCOUNT, amount: 1n },
     };
-    expect(violations(input(open, [send, call()], spends))).toContain("contractNotAllowed");
+    expect(violations(input(open, [send, call()], spends))).toContain("unexpectedCall");
     const removed: Policy = {
       ...policy,
       allowedContracts: {
         mainnet: (policy.allowedContracts.mainnet ?? []).filter((c) => c !== V3),
       },
     };
-    expect(violations(input(open, [call()], spends, { policy: removed }))).toContain(
+    expect(violations(input(open, [call()], spends, { policy: removed }))).toEqual([
       "contractNotAllowed",
-    );
+    ]);
+    // The owner's own setting: the owner may approve it once, or allow the manager.
+    const r = evaluate(input(open, [call()], spends, { policy: removed }));
+    expect(r.additions.contracts).toEqual([V3]);
+    expect(ownerMayApprove(r)).toBe(true);
   });
 
   test("both tokens must be allowed, or the owner decides", () => {
@@ -659,7 +667,7 @@ describe("rebalance", () => {
   };
 
   test("remove, swap and open in the same pool, paying only the account, pass on Autopilot", () => {
-    expect(evaluate(run())).toEqual({ ok: true, violations: [] });
+    expect(evaluate(run())).toEqual(PASS);
     expect(autopilotMayApprove(policy, evaluate(run()))).toBe(true);
     // Without a swap, too, when the withdrawal is already in the new range's ratio.
     const plain = { ...intent, swap: null };
@@ -718,14 +726,14 @@ describe("rebalance", () => {
         call(),
       ],
     ];
-    for (const st of shapes) expect(violations(run({ steps: st }))).toContain("contractNotAllowed");
+    for (const st of shapes) expect(violations(run({ steps: st }))).toContain("unexpectedCall");
     // A swap the intent does not declare, or one outside the pair.
-    expect(violations(run({ intent: { ...intent, swap: null } }))).toContain("contractNotAllowed");
+    expect(violations(run({ intent: { ...intent, swap: null } }))).toContain("unexpectedCall");
     const outside = { ...intent, swap: { ...swap, tokenOut: DAI } };
-    expect(violations(run({ intent: outside }))).toContain("contractNotAllowed");
+    expect(violations(run({ intent: outside }))).toContain("unexpectedCall");
     // ETH sent with a swap whose input is not ETH.
     const paying = [...steps.slice(0, 3), execute(1n), ...steps.slice(4)];
-    expect(violations(run({ steps: paying }))).toContain("contractNotAllowed");
+    expect(violations(run({ steps: paying }))).toContain("unexpectedCall");
   });
 
   test("everything is paid to the account, from a position it owns", () => {
@@ -745,7 +753,7 @@ describe("rebalance", () => {
     ];
     expect(
       violations(run({ steps: swapped(permit(WETH, ROUTER, swap.amountIn + 1n), 2) })),
-    ).toEqual(["contractNotAllowed"]);
+    ).toEqual(["unexpectedCall"]);
     expect(violations(run({ steps: swapped(permit(USDC, ROUTER, 1n), 2) }))).toContain(
       "unexpectedSpender",
     );
@@ -756,14 +764,12 @@ describe("rebalance", () => {
       "unexpectedSpender",
     );
     expect(violations(run({ steps: swapped(erc20(USDC, V3, intent.amount0Max + 1n), 4) }))).toEqual(
-      ["contractNotAllowed"],
+      ["unexpectedCall"],
     );
     // USDC is not the swap's input, so it has no business with Permit2 on a v3 rebalance.
     expect(violations(run({ steps: swapped(erc20(USDC, PERMIT2, 1n), 4) }))).toContain(
       "unexpectedSpender",
     );
-    expect(violations(run({ steps: swapped(erc20(DAI, V3, 1n), 4) }))).toContain(
-      "contractNotAllowed",
-    );
+    expect(violations(run({ steps: swapped(erc20(DAI, V3, 1n), 4) }))).toContain("unexpectedCall");
   });
 });
