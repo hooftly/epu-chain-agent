@@ -71,3 +71,35 @@ describe("sizeDeposit on v3", () => {
     expect(around.min.amount1).toBeGreaterThan(0n);
   });
 });
+
+describe("sizeDeposit on v4", () => {
+  const at = (version: "v3" | "v4", tick: number) =>
+    ({
+      ...pool(tick, 60),
+      version,
+      sqrtPriceX96: sqrtRatioAtTick(tick),
+    }) as unknown as PoolState;
+  const usdc = 1_000n * 10n ** 18n;
+  // A narrow range around the price, where a small move changes the ratio a lot.
+  const [lo, hi] = [-480, 540];
+
+  test("takes the amounts given at the current price, as v3 does", () => {
+    const v4 = sizeDeposit(at("v4", 0), lo, hi, null, usdc, 50, ["ETH", "USDC"]);
+    const v3 = sizeDeposit(at("v3", 0), lo, hi, null, usdc, 50, ["ETH", "USDC"]);
+    expect(v4.liquidity).toBe(v3.liquidity);
+    // All of the amount given, to rounding, rather than what fits the band's worst edge.
+    expect(usdc - v4.expected.amount1).toBeLessThanOrEqual(1n);
+    // The maximums allow for the slippage band, so they are above what it takes now.
+    expect(v4.max.amount1).toBeGreaterThan(usdc);
+    expect(v4.max.amount0).toBeGreaterThan(v4.expected.amount0);
+  });
+
+  test("within keeps the maximums within the amounts given, and so takes less now", () => {
+    const eth = 2n * 10n ** 18n;
+    const s = sizeDeposit(at("v4", 0), lo, hi, eth, usdc, 50, ["ETH", "USDC"], true);
+    expect(s.max.amount0).toBeLessThanOrEqual(eth);
+    expect(s.max.amount1).toBeLessThanOrEqual(usdc);
+    const free = sizeDeposit(at("v4", 0), lo, hi, eth, usdc, 50, ["ETH", "USDC"]);
+    expect(s.liquidity).toBeLessThan(free.liquidity);
+  });
+});
