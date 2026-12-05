@@ -34,7 +34,7 @@ import {
 } from "../actions/wallet.ts";
 import { amountArg, chainArg } from "./args.ts";
 import { defineTool, summary } from "./registry.ts";
-import { actionView } from "./views.ts";
+import { actionView, requireAccount } from "./views.ts";
 
 const whoArg = (what: string) =>
   z.string().min(1).max(256).describe(`${what}: an address, or an ENS name such as "vitalik.eth"`);
@@ -239,8 +239,7 @@ const getAllowances = defineTool({
   input: z.object({ spender: whoArg("Spender to check").optional(), chain: chainArg }),
   handler: async ({ app }, { spender, chain }) => {
     const { client, profile } = await app.readChain(chain);
-    const account = app.wallet.account();
-    if (!account) throw new AppError("BadRequest", "no wallet is set up");
+    const account = requireAccount(app);
     const spenders = spender
       ? [
           {
