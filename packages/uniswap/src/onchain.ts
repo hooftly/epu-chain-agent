@@ -1,4 +1,4 @@
-import { type Address, type ChainProfile, NATIVE_TOKEN } from "@epu-chain/shared";
+import { type Address, type ChainProfile, NATIVE_TOKEN, sameAddress } from "@epu-chain/shared";
 import { getAddress, type PublicClient, parseAbi, zeroAddress } from "viem";
 
 export const FEE_TIERS = [100, 500, 3_000, 10_000] as const;
@@ -44,11 +44,9 @@ export interface Price {
   blockNumber: bigint;
 }
 
-const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
 /** The Trading API's native-asset address maps to the wrapped token for pool lookups. */
 export function poolToken(profile: ChainProfile, token: Address): Address {
-  return eq(token, NATIVE_TOKEN) ? profile.wrappedNative : token;
+  return sameAddress(token, NATIVE_TOKEN) ? profile.wrappedNative : token;
 }
 
 /** Decimals of each token: the profile's, else read onchain. The native asset has 18. */
@@ -58,7 +56,9 @@ export async function decimalsOf(
   tokens: Address[],
 ): Promise<number[]> {
   const known = tokens.map((t) =>
-    eq(t, NATIVE_TOKEN) ? 18 : profile.tokens.find((k) => eq(k.address, t))?.decimals,
+    sameAddress(t, NATIVE_TOKEN)
+      ? 18
+      : profile.tokens.find((k) => sameAddress(k.address, t))?.decimals,
   );
   const missing = tokens.filter((_, i) => known[i] === undefined);
   const fetched = missing.length
@@ -84,7 +84,7 @@ export async function findV3Pools(
   blockNumber?: bigint,
 ): Promise<V3Pool[]> {
   const [x, y] = [poolToken(profile, a), poolToken(profile, b)];
-  if (eq(x, y)) return [];
+  if (sameAddress(x, y)) return [];
   const [token0, token1] = x.toLowerCase() < y.toLowerCase() ? [x, y] : [y, x];
   const addresses = await client.multicall({
     contracts: FEE_TIERS.map((fee) => ({
@@ -182,7 +182,7 @@ export function priceFromTick(tick: number, decimals0: number, decimals1: number
 }
 
 function orient(pool: V3Pool, base: Address, oneInZero: number): { quote: Address; price: number } {
-  const b = eq(base, pool.token0) ? "0" : eq(base, pool.token1) ? "1" : null;
+  const b = sameAddress(base, pool.token0) ? "0" : sameAddress(base, pool.token1) ? "1" : null;
   if (b === null) throw new Error(`token ${base} is not in pool ${pool.address}`);
   return b === "0"
     ? { quote: pool.token1, price: oneInZero }
@@ -236,12 +236,12 @@ export async function usdPrice(
   const at = opts.blockNumber ?? (await client.getBlockNumber());
   const stable = profile.referenceStable;
   const t = poolToken(profile, token);
-  if (eq(t, stable)) {
+  if (sameAddress(t, stable)) {
     return { base: token, quote: stable, price: 1, source: "reference-stable", blockNumber: at };
   }
   const direct = await pairPrice(client, profile, t, stable, at);
   if (direct) return { ...direct, base: token };
-  if (eq(t, profile.wrappedNative)) return null;
+  if (sameAddress(t, profile.wrappedNative)) return null;
   const [leg1, leg2] = await Promise.all([
     pairPrice(client, profile, t, profile.wrappedNative, at),
     pairPrice(client, profile, profile.wrappedNative, stable, at),
@@ -332,7 +332,7 @@ export async function balances(
   const at = blockNumber ?? (await client.getBlockNumber());
   const results = await client.multicall({
     contracts: tokens.map((token) =>
-      eq(token, NATIVE_TOKEN)
+      sameAddress(token, NATIVE_TOKEN)
         ? {
             address: profile.multicall3,
             abi: MULTICALL3_ABI,

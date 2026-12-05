@@ -1,4 +1,10 @@
-import { type Address, AppError, type ChainProfile, NATIVE_TOKEN } from "@epu-chain/shared";
+import {
+  type Address,
+  AppError,
+  type ChainProfile,
+  NATIVE_TOKEN,
+  sameAddress,
+} from "@epu-chain/shared";
 import {
   type Position,
   type Price,
@@ -12,8 +18,6 @@ import { formatUnits, type PublicClient } from "viem";
 import { nativeToken, resolveToken } from "../actions/tokens.ts";
 import type { App } from "../app.ts";
 import { referenceStable, requireAccount, round } from "./views.ts";
-
-const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** The settings key under which the v4 position IDs listed for an account are kept (Req 24.1). */
 const savedKey = (profileId: string, account: Address) =>
@@ -50,9 +54,10 @@ export function quoteIsToken0(
   t1: { address: Address; symbol: string },
 ): boolean {
   const rank = (t: { address: Address; symbol: string }) => {
-    if (eq(t.address, profile.referenceStable)) return 0;
+    if (sameAddress(t.address, profile.referenceStable)) return 0;
     if (STABLES.includes(t.symbol.toUpperCase())) return 1;
-    if (eq(t.address, NATIVE_TOKEN) || eq(t.address, profile.wrappedNative)) return 2;
+    if (sameAddress(t.address, NATIVE_TOKEN) || sameAddress(t.address, profile.wrappedNative))
+      return 2;
     return 3;
   };
   return rank(t0) < rank(t1);
@@ -123,7 +128,7 @@ export function rangePrices(
 
 /** A token's symbol and decimals for display; an unreadable token gets its short address. */
 export async function token(client: PublicClient, profile: ChainProfile, address: Address) {
-  if (eq(address, NATIVE_TOKEN)) return nativeToken(profile);
+  if (sameAddress(address, NATIVE_TOKEN)) return nativeToken(profile);
   return resolveToken(client, profile, address).catch(() => ({
     address,
     symbol: `${address.slice(0, 6)}…${address.slice(-4)}`,

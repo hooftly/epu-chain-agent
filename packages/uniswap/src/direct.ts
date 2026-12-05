@@ -3,6 +3,7 @@ import {
   AppError,
   type ChainProfile,
   NATIVE_TOKEN,
+  sameAddress,
   TxRequest,
 } from "@epu-chain/shared";
 import {
@@ -101,8 +102,6 @@ export interface DirectQuote {
   blockNumber: bigint;
 }
 
-const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
 /** A v3 path in swap order: token, fee, token, and so on. */
 export function encodePath(hops: readonly Hop[]): Hex {
   const first = hops[0];
@@ -124,7 +123,7 @@ export function encodeReversedPath(hops: readonly Hop[]): Hex {
 }
 
 function hop(pool: V3Pool, tokenIn: Address): Hop {
-  const tokenOut = eq(tokenIn, pool.token0) ? pool.token1 : pool.token0;
+  const tokenOut = sameAddress(tokenIn, pool.token0) ? pool.token1 : pool.token0;
   return { pool: pool.address, fee: pool.fee, tokenIn: getAddress(tokenIn), tokenOut };
 }
 
@@ -261,11 +260,11 @@ export async function quoteDirect(
   if (i.amount <= 0n) throw new AppError("BadRequest", "the amount must be positive");
   const a = poolToken(profile, i.tokenIn);
   const b = poolToken(profile, i.tokenOut);
-  if (eq(a, b)) {
+  if (sameAddress(a, b)) {
     throw new AppError("BadRequest", "wrapping or unwrapping the native token is not a swap");
   }
   const wrapped = profile.wrappedNative;
-  const viaWrapped = !eq(a, wrapped) && !eq(b, wrapped);
+  const viaWrapped = !sameAddress(a, wrapped) && !sameAddress(b, wrapped);
   const blockNumber = await client.getBlockNumber();
   const [direct, legIn, legOut] = await Promise.all([
     findV3Pools(client, profile, a, b, blockNumber),
@@ -373,7 +372,7 @@ export async function quoteDirect(
 
 /** True when `token` is the chain's native asset as the Trading API writes it. */
 export function isNative(token: Address): boolean {
-  return eq(token, NATIVE_TOKEN);
+  return sameAddress(token, NATIVE_TOKEN);
 }
 
 function tx(profile: ChainProfile, from: Address, to: Address, data: Hex, value = 0n): TxRequest {

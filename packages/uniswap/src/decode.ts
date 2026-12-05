@@ -1,4 +1,10 @@
-import { AppError, type ChainProfile, type DecodedStep, type TxRequest } from "@epu-chain/shared";
+import {
+  AppError,
+  type ChainProfile,
+  type DecodedStep,
+  sameAddress,
+  type TxRequest,
+} from "@epu-chain/shared";
 import {
   type Address,
   decodeAbiParameters,
@@ -25,8 +31,6 @@ const SELECTOR = {
   withdraw: "0x2e1a7d4d",
   erc20Transfer: "0xa9059cbb",
 } as const;
-
-const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 function unknown(tx: TxRequest, why: string): AppError {
   return new AppError("UnknownCall", `refusing a call to ${tx.to}: ${why}`, {
@@ -56,7 +60,7 @@ function strictDecode<const A extends readonly unknown[]>(abi: A, tx: TxRequest,
     abi: abi as never,
     ...(decoded as object),
   } as never) as Hex;
-  const canonical = eq(reencoded, tx.data);
+  const canonical = sameAddress(reencoded, tx.data);
   const tagged =
     suffix !== undefined &&
     tx.data.toLowerCase().startsWith(reencoded.toLowerCase()) &&
@@ -83,10 +87,10 @@ export function decodeStep(profile: ChainProfile, tx: TxRequest): DecodedStep {
   const weth = profile.wrappedNative;
 
   const { v3PositionManager, v4PositionManager } = profile.uniswap;
-  if (eq(tx.to, v3PositionManager)) return decodeV3Position(tx);
-  if (v4PositionManager && eq(tx.to, v4PositionManager)) return decodeV4Position(tx);
+  if (sameAddress(tx.to, v3PositionManager)) return decodeV3Position(tx);
+  if (v4PositionManager && sameAddress(tx.to, v4PositionManager)) return decodeV4Position(tx);
 
-  if (eq(tx.to, router)) {
+  if (sameAddress(tx.to, router)) {
     if (selector !== SELECTOR.routerExecute)
       throw unknown(tx, "only execute(bytes,bytes[],uint256) is allowed on the router");
     const { args } = strictDecode(ROUTER_EXECUTE_ABI, tx, TRADING_API_SUFFIX);
@@ -100,7 +104,7 @@ export function decodeStep(profile: ChainProfile, tx: TxRequest): DecodedStep {
     };
   }
 
-  if (eq(tx.to, permit2)) {
+  if (sameAddress(tx.to, permit2)) {
     if (selector !== SELECTOR.permit2Approve)
       throw unknown(tx, "only approve is allowed on Permit2");
     if (tx.value !== 0n) throw unknown(tx, "Permit2.approve carries no value");
@@ -115,11 +119,11 @@ export function decodeStep(profile: ChainProfile, tx: TxRequest): DecodedStep {
     };
   }
 
-  if (eq(tx.to, weth) && selector === SELECTOR.deposit) {
+  if (sameAddress(tx.to, weth) && selector === SELECTOR.deposit) {
     if (tx.data.length !== 10) throw unknown(tx, "deposit() takes no arguments");
     return { kind: "wrap", amount: tx.value };
   }
-  if (eq(tx.to, weth) && selector === SELECTOR.withdraw) {
+  if (sameAddress(tx.to, weth) && selector === SELECTOR.withdraw) {
     if (tx.value !== 0n) throw unknown(tx, "withdraw carries no value");
     const { args } = strictDecode(WETH_ABI, tx);
     return { kind: "unwrap", amount: args[0] as bigint };
@@ -229,7 +233,7 @@ function decodeV4Position(tx: TxRequest): Liquidity {
   } catch {
     throw unknown(tx, "the unlock data does not decode");
   }
-  if (!eq(encodeAbiParameters(V4_UNLOCK, [actions, params]), unlock))
+  if (!sameAddress(encodeAbiParameters(V4_UNLOCK, [actions, params]), unlock))
     throw unknown(tx, "the unlock data is not canonically encoded");
   const codes = actions.length > 2 ? [...Buffer.from(actions.slice(2), "hex")] : [];
   if (codes.length !== params.length) throw unknown(tx, "actions and parameters differ in count");
@@ -243,7 +247,7 @@ function decodeV4Position(tx: TxRequest): Liquidity {
     } catch {
       throw unknown(tx, `v4 action 0x${code.toString(16)} does not decode`);
     }
-    if (!eq(encodeAbiParameters(types, values as never), raw))
+    if (!sameAddress(encodeAbiParameters(types, values as never), raw))
       throw unknown(tx, `v4 action 0x${code.toString(16)} is not canonically encoded`);
     return { code, values };
   });
@@ -281,7 +285,7 @@ function decodeV4Position(tx: TxRequest): Liquidity {
     ];
     noHookData(hookData);
     const [s0, s1] = at(1) as [Hex, Hex];
-    if (!eq(s0, key.currency0) || !eq(s1, key.currency1))
+    if (!sameAddress(s0, key.currency0) || !sameAddress(s1, key.currency1))
       throw unknown(tx, "the settled currencies are not the pool's");
     const refunds = sweep(native(key.currency0), 2);
     return {
