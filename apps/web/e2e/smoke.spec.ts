@@ -586,6 +586,65 @@ test("removing an allowed contract saves at once; allowing it again asks for the
   await expect(v4).toBeChecked();
 });
 
+test("a position whose manager is not allowed waits, and Always allow adds it and signs", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const policyTab = async () => {
+    await page
+      .getByRole("navigation")
+      .getByRole("button", { name: /Settings/ })
+      .click();
+    await page.getByRole("tab", { name: "Policy" }).click();
+    return page
+      .getByRole("group", { name: /Ethereum \(local fork\)/ })
+      .getByRole("checkbox", { name: /Uniswap v3 position manager/ });
+  };
+  const v3 = await policyTab();
+  await v3.uncheck();
+  await page.getByRole("button", { name: "Save policy" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "New conversation" }).click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Claude subscription" })
+    .getByRole("button", { name: "Start" })
+    .click();
+  const composer = page.getByPlaceholder("Message the agent");
+  await composer.fill("Provide 0.5 WETH and USDC liquidity");
+  await composer.press("Enter");
+
+  // Not refused: the manager is only missing from the owner's own list.
+  const card = page.locator("main section.approval").first();
+  await expect(card.getByText("Awaiting your approval")).toBeVisible({ timeout: 60_000 });
+  await expect(
+    card.getByText(
+      "A step calls a contract that is not in your allowed contracts. Approve it once, or always allow it.",
+    ),
+  ).toBeVisible();
+  const missing = card.locator(".not-in-policy");
+  await expect(missing).toContainText("Not in your policy for Ethereum (local fork):");
+  await expect(missing.getByRole("listitem")).toHaveCount(1);
+  await expect(missing.getByRole("listitem")).toContainText(
+    /^Uniswap v3 position manager \(0x.*\) · allowed contracts$/,
+  );
+  await expect(card.getByRole("button", { name: "Approve once" })).toBeEnabled();
+  await card.getByRole("button", { name: "Always allow" }).click();
+  await expect(
+    card.getByText(/^Adds it to your policy, then approves this action\./),
+  ).toBeVisible();
+  if (shots) await page.screenshot({ path: `${shots}/19-always-allow.png`, fullPage: true });
+  await card.getByLabel("Wallet password").fill(PASSWORD);
+  await card.getByRole("button", { name: "Allow and approve" }).click();
+  await expect(card.getByText("Confirmed", { exact: true })).toBeVisible({ timeout: 90_000 });
+
+  await expect(await policyTab()).toBeChecked();
+});
+
 test("a model server on this computer is found, added in one click and runs a conversation", async ({
   page,
 }) => {

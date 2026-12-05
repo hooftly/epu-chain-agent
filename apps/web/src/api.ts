@@ -172,12 +172,16 @@ export class Api {
     return this.request<PendingAction[]>("GET", `/api/owner/actions?${q}`);
   };
   action = (id: string) => this.request<PendingAction>("GET", `/api/owner/actions/${id}`);
-  approve = (id: string, password?: string) =>
-    this.request<PendingAction>(
-      "POST",
-      `/api/owner/actions/${id}/approve`,
-      password ? { password } : {},
-    );
+  /** With `remember`, the daemon first adds to the Policy what the action needs (password required). */
+  approve = (
+    id: string,
+    password?: string,
+    opts: { remember?: boolean; recipientLabel?: string } = {},
+  ) =>
+    this.request<PendingAction>("POST", `/api/owner/actions/${id}/approve`, {
+      ...(password ? { password } : {}),
+      ...opts,
+    });
   reject = (id: string) => this.request<PendingAction>("POST", `/api/actions/${id}/reject`);
   connections = () => this.request<ModelConnection[]>("GET", "/api/owner/connections");
   endpoints = () => this.request<OpenAICompatibleEndpoint[]>("GET", "/api/owner/endpoints");
