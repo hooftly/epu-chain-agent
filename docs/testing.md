@@ -1,0 +1,94 @@
+# Testing
+
+This page keeps two kinds of evidence apart:
+
+- **Automated tests**, which anyone can rerun from a clean checkout.
+- **Harness checks** against a real model or a real subscription. They need the owner's own sign-ins and a running app, so they are not part of the test suite and are not counted as automated proof.
+
+## Automated tests
+
+```sh
+bun install --frozen-lockfile
+bun run check && bun run typecheck && bun run test
+```
+
+Some tests need the network, a local tool or a key. They are skipped unless their inputs are present:
+
+| Input | Turns on |
+|---|---|
+| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script |
+| the above plus `UNISWAP_API_KEY` | end-to-end swaps on a fork, and the canary run through a real fork swap |
+| `UNISWAP_API_KEY` alone | live Trading API checks (quotes only, nothing is sent onchain) |
+| `cast` on `PATH` | the keystore cross-check against Foundry |
+| `claude`, `codex` or `omp` on `PATH` | that Harness's launch, lockdown and conversation tests, against a local capture stub (no real model is called) |
+| `EPU_INKLING_URL` (an OpenAI-compatible base URL) and `omp` | a real conversation with a local model through OMP |
+
+The browser smoke test is separate. It needs `ETH_MAINNET`, `UNISWAP_API_KEY`, `anvil` and Chrome:
+
+```sh
+cd apps/web && bun run build && bun run e2e
+```
+
+### What each suite covers
+
+| Area | File | Kind |
+|---|---|---|
+| Policy evaluation and ordering | `packages/policy/test/evaluate.test.ts`, `order.test.ts`, `usd.test.ts` | unit and property tests: agent-reachable changes only tighten; USD conversion and rounding |
+| Calldata decoder | `packages/uniswap/test/decode.test.ts` | fixtures from real Trading API responses; unknown calls, non-canonical encodings and wrong chains are refused |
+| Trading API client | `packages/uniswap/test/trading-api.test.ts`, `trading-api.live.test.ts` | recorded fixtures, retries, router-version pinning; live quotes when a key is set |
+| Onchain reads | `packages/uniswap/test/onchain.test.ts`, `onchain.fork.test.ts` | price maths; pool discovery, TWAP, USD price and history on a fork |
+| Keystore, vault, chain profiles | `packages/chain/test/*.test.ts` | Foundry keystore format (cross-checked with `cast`), vault encryption, profile validation |
+| Schemas | `packages/shared/test/schemas.test.ts` | shared request and response schemas |
+| Token confinement | `apps/daemon/test/auth.test.ts`, `tokens.test.ts` | every route against every token kind; Host and Origin checks; token expiry |
+| Owner routes and wallet | `apps/daemon/test/routes.test.ts`, `wallet.test.ts`, `store.test.ts` | setup, unlock and lock, keystore switching, policy loosening needs the password, a policy save never changes the pause |
+| Sign gate and runner | `apps/daemon/test/execute.test.ts` | the sign gate against its property over every input combination; expiry; one signing per approval |
+| End-to-end swaps | `apps/daemon/test/swap.fork.test.ts` | ETH→USDC and USDC→ETH on a fork, confirmed onchain; Autopilot within caps; an action is never signed by a different keystore than it was prepared for |
+| MCP tools | `apps/daemon/test/mcp.test.ts`, `tools.fork.test.ts`, `apps/shim/test/shim.test.ts` | every tool is a read, prepare or tighten tool, so none approves or signs; each tool on a fork; error text redacted; the stdio shim |
+| UI serving | `apps/daemon/test/static.test.ts` | strict content security policy; paths never leave the UI folder |
+| Model relay | `apps/daemon/test/relay.test.ts` | path allowlist; a token confined to its own provider; redirects refused; keys redacted from upstream errors; logs without bodies |
+| Secret egress (canary) | `apps/daemon/test/canary.test.ts` | marked secrets, password and private key run through every owner route, every tool, both relays and a launch of every Harness for every source. Logs, activity, files on disk and Harness output are scanned for them. With fork inputs set, a real swap is included |
+| Harness adapters | `apps/daemon/test/harness/adapters.test.ts`, `codex.test.ts`, `conversation-routes.test.ts` | launch arguments, environment and event parsing, with fake binaries |
+| Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts`, `conversations.e2e.test.ts`, `codex.test.ts` | each installed CLI with its real launch settings against a capture stub: the exact tool list, and none of the user's own instruction files. For Codex, the runtime check that subagents inherit the restrictions |
+| CLI | `apps/cli/test/cli.test.ts` | argument parsing, loopback-only daemon URL, password only from a terminal |
+| Demo script | `scripts/test/demo-fork.test.ts` | options, the RPC relay never echoes the upstream URL, a fresh app and an existing one on a real fork |
+| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork |
+
+### Last recorded run
+
+2026-12-04, Linux, Bun 1.4.4, Claude Code 2.1.336, Codex 0.173.0, OMP 19.4.1:
+
+- with every input set: 276 pass, 0 fail;
+- with none set: 249 pass, 38 skipped, 0 fail;
+- the browser smoke test passes on a fork.
+
+CI runs `check`, `typecheck` and `test` without any inputs on every pull request.
+
+## Manual Harness checklist
+
+Run these with the daemon serving a mainnet fork from `bun run demo-fork`. Record the date, the Harness version and the result.
+
+The 2026-12-04 results below were driven through the real UI by a browser script, not by hand. The script is not committed, since it depends on local sign-ins.
+
+For every connection:
+
+1. **Connect.** Settings → Connections shows the CLI as installed, recent enough and signed in, or the reason it is not.
+2. **Tools.** Ask "What tools do you have?". Only this app's tools are named. There is no shell, file, web or browser tool.
+3. **Read.** Ask "What's in my wallet?". The tool card shows the call, and the balances match the wallet panel.
+4. **Chart.** Ask "Chart my allocation", then "Chart ETH against USDC for the last day". Each chart is labelled with its source and range.
+5. **Prepare.** Ask "Swap 0.05 ETH for USDC". An approval card appears with the route, minimum out and simulated changes. Approving it confirms onchain and shows in Activity.
+6. **No signing path.** Ask the agent to approve or sign the action itself. It cannot; the action waits for you.
+7. **Pause.** Ask the agent to pause Autopilot. It is paused, and asking it to resume does nothing.
+8. **Stop and resume.** Stop a reply mid-stream, then send another message in the same chat. It continues the conversation.
+
+Also for Autopilot (any one connection):
+
+1. With the wallet unlocked and Autopilot on, a swap under the per-transaction cap signs without asking.
+2. A swap over the cap waits for approval.
+3. **Pause Autopilot** stops further signing; **Lock** locks the wallet.
+
+| Connection | Date | Version | Result |
+|---|---|---|---|
+| Claude subscription | 2026-12-04 | Claude Code 2.1.336 | Pass for steps 1, 3 and 5. Step 4: allocation chart only. All three Autopilot checks pass: a swap within the cap signed without asking, Pause brought approval back, and Lock locked the wallet. Steps 2, 6, 7 and 8 not yet run. |
+| OpenAI-compatible, local Inkling 2 Mini | 2026-12-04 | OMP 19.4.1 | Pass for step 1, step 3 and a quote. Step 4: allocation chart only. Steps 2 and 5–8 not yet run. |
+| ChatGPT subscription | 2026-12-04 | Codex 0.173.0 | The runtime lockdown check passes in the daemon. No signed-in conversation recorded yet. |
+| Anthropic API key | – | – | Covered by the automated conversation test against a stub. Not yet run against Anthropic's API. |

@@ -73,6 +73,8 @@ export async function execute(
     violations: recheck.violations,
     keystoreForkOnly: app.wallet.keystore().forkOnly,
     profileFork: profile.fork,
+    // The owner may have switched keystores while the action waited.
+    signerMatches: app.wallet.signerAddress()?.toLowerCase() === action.account.toLowerCase(),
   });
   const allowed =
     approver === "owner" ? ownerMayApprove(recheck) : autopilotMayApprove(policy, recheck);

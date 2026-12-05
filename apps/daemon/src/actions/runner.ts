@@ -44,6 +44,10 @@ export function submitPrepared(
   return app.saveAction({ ...action, status: "awaiting_approval" });
 }
 
+/** Actions with an approval under way. Checking the password takes time, and a second approval
+ * of the same action in that window must not start a second signing. */
+const approving = new Set<string>();
+
 /**
  * The owner approves an action. Safety violations block it. If the wallet is locked, the password
  * unlocks it for this one signature and it locks again afterwards.
@@ -64,19 +68,36 @@ export async function approve(
   }
   if (!ownerMayApprove(action.policy))
     throw new AppError("PolicyRefused", "a safety check failed; this action cannot be approved");
+  if (app.wallet.state !== "unlocked" && !password)
+    throw new AppError("Locked", "the wallet is locked: approve with the password to sign once");
+  if (approving.has(id)) throw new AppError("BadRequest", `action ${id} is already being approved`);
+  approving.add(id);
   let oneTime = false;
-  if (app.wallet.state !== "unlocked") {
-    if (!password)
-      throw new AppError("Locked", "the wallet is locked: approve with the password to sign once");
-    await app.wallet.unlock(password, null);
-    oneTime = true;
-  }
-  const approved = app.saveAction({ ...action, status: "approved" });
-  app.log("action.approved", source, { oneTimeUnlock: oneTime }, { actionId: id });
-  const done = runExecute(app, id, "owner").finally(() => {
+  try {
+    if (app.wallet.state !== "unlocked") {
+      await app.wallet.unlock(password as string, null);
+      oneTime = true;
+    }
+    // It may have been rejected or expired while the password was checked.
+    const current = app.store.getAction(id);
+    if (current?.status !== "awaiting_approval")
+      throw new AppError("BadRequest", `action ${id} is ${current?.status ?? "gone"}`);
+    if (Date.now() >= current.expiresAt) {
+      expire(app, current);
+      throw new AppError("Expired", `action ${id} has expired`);
+    }
+    const approved = app.saveAction({ ...current, status: "approved" });
+    app.log("action.approved", source, { oneTimeUnlock: oneTime }, { actionId: id });
+    const done = runExecute(app, id, "owner").finally(() => {
+      approving.delete(id);
+      if (oneTime) app.wallet.lock();
+    });
+    return { action: approved, done };
+  } catch (e) {
+    approving.delete(id);
     if (oneTime) app.wallet.lock();
-  });
-  return { action: approved, done };
+    throw e;
+  }
 }
 
 /**

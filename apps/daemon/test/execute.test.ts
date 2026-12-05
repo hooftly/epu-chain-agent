@@ -16,7 +16,8 @@ describe("Property 4: sign gate truth table", () => {
       i.now < i.expiresAt &&
       i.simOk &&
       !i.violations.some((v) => SAFETY_VIOLATIONS.has(v)) &&
-      i.keystoreForkOnly === i.profileFork
+      i.keystoreForkOnly === i.profileFork &&
+      i.signerMatches
     );
   }
 
@@ -37,26 +38,28 @@ describe("Property 4: sign gate truth table", () => {
               for (const simOk of [true, false])
                 for (const violations of violationSets)
                   for (const keystoreForkOnly of [false, true])
-                    for (const profileFork of [false, true]) {
-                      const input: GateInput = {
-                        approver,
-                        approvalMode,
-                        paused,
-                        wallet,
-                        now: expired ? 2_000 : 1_000,
-                        expiresAt: 2_000,
-                        simOk,
-                        violations,
-                        keystoreForkOnly,
-                        profileFork,
-                      };
-                      const got = signGate(input).ok;
-                      if (got !== spec(input))
-                        throw new Error(`mismatch for ${JSON.stringify(input)}`);
-                      checked++;
-                      if (got) allowed++;
-                    }
-    expect(checked).toBe(2 * 2 * 2 * 3 * 2 * 2 * 4 * 2 * 2);
+                    for (const profileFork of [false, true])
+                      for (const signerMatches of [true, false]) {
+                        const input: GateInput = {
+                          approver,
+                          approvalMode,
+                          paused,
+                          wallet,
+                          now: expired ? 2_000 : 1_000,
+                          expiresAt: 2_000,
+                          simOk,
+                          violations,
+                          keystoreForkOnly,
+                          profileFork,
+                          signerMatches,
+                        };
+                        const got = signGate(input).ok;
+                        if (got !== spec(input))
+                          throw new Error(`mismatch for ${JSON.stringify(input)}`);
+                        checked++;
+                        if (got) allowed++;
+                      }
+    expect(checked).toBe(2 * 2 * 2 * 3 * 2 * 2 * 4 * 2 * 2 * 2);
     // Owner: 2 modes × 2 pause states × 2 sets without safety violations × 2 fork pairings.
     // Autopilot: autopilot mode, unpaused, no violations, × 2 fork pairings.
     expect(allowed).toBe(16 + 2);
@@ -74,8 +77,13 @@ describe("Property 4: sign gate truth table", () => {
       violations: [],
       keystoreForkOnly: true,
       profileFork: true,
+      signerMatches: true,
     };
     expect(signGate(base)).toEqual({ ok: true });
+    expect(signGate({ ...base, signerMatches: false })).toEqual({
+      ok: false,
+      reason: "the active keystore is not the account this action is for",
+    });
     expect(signGate({ ...base, wallet: "locked" })).toEqual({
       ok: false,
       reason: "the wallet is locked",
@@ -161,6 +169,35 @@ describe("runner decisions", () => {
     expect(submitPrepared(h.app, action()).status).toBe("awaiting_approval");
     h.app.wallet.lock();
     h.app.store.setPolicy(p);
+  });
+
+  test("two approvals racing on a locked wallet start one signing", async () => {
+    const waiting = submitPrepared(h.app, action());
+    expect(h.app.wallet.state).toBe("locked");
+    const before = h.app.store.listActivity({ types: ["action.approved"] }).length;
+    const results = await Promise.allSettled([
+      approve(h.app, waiting.id, PASSWORD, "ui"),
+      approve(h.app, waiting.id, PASSWORD, "cli"),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const refused = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(String(refused.reason)).toContain("already being approved");
+    const won = results.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<{
+      done: Promise<PendingAction>;
+    }>;
+    await won.value.done;
+    expect(h.app.store.listActivity({ types: ["action.approved"] }).length).toBe(before + 1);
+    // The one-time unlock ends with the signing.
+    expect(h.app.wallet.state).toBe("locked");
+  });
+
+  test("an action rejected while the password is checked is not approved", async () => {
+    const waiting = submitPrepared(h.app, action());
+    const pending = approve(h.app, waiting.id, PASSWORD, "ui");
+    reject(h.app, waiting.id, "cli");
+    await expect(pending).rejects.toThrow("is rejected");
+    expect(h.app.store.getAction(waiting.id)?.status).toBe("rejected");
+    expect(h.app.wallet.state).toBe("locked");
   });
 
   test("approving needs a waiting, unexpired action without safety violations", async () => {
