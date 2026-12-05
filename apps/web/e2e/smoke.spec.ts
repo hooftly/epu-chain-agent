@@ -641,6 +641,17 @@ test("a position whose manager is not allowed waits, and Always allow adds it an
   await card.getByLabel("Wallet password").fill(PASSWORD);
   await card.getByRole("button", { name: "Allow and approve" }).click();
   await expect(card.getByText("Confirmed", { exact: true })).toBeVisible({ timeout: 90_000 });
+  // The manager is allowed now, so only the deposit limit is left. The card still says why it
+  // waited, but no longer offers to approve what is done.
+  await expect(
+    card.getByText(
+      "Above what Autopilot may deposit into liquidity in a day, so it waits for you.",
+      {
+        exact: true,
+      },
+    ),
+  ).toBeVisible();
+  await expect(card.getByText(/approve it by hand|Approve it once/)).toHaveCount(0);
 
   await expect(await policyTab()).toBeChecked();
 });
