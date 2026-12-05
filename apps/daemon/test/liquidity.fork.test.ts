@@ -317,6 +317,8 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
       "liquidity",
     ]);
     const spent = ethBefore - (await (await client()).getBalance({ address: account }));
+    // All of the 0.5 ETH given goes in at the current price, as on v3, plus gas.
+    expect(spent).toBeGreaterThan(parseEther("0.499"));
     expect(spent).toBeLessThan(parseEther("0.51"));
     const saved = savedV4Ids(h.app, "mainnet-fork", account);
     expect(saved.length).toBe(1);
