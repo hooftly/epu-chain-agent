@@ -250,8 +250,9 @@ The line ranges below are for this commit.
 - [`lp.ts` L36–L107](packages/uniswap/src/lp.ts#L36-L107) and [L158–L289](packages/uniswap/src/lp.ts#L158-L289): calls to the v3 position manager and the v4 PositionManager. Each pays only the account; on v4, unused ETH is swept back to it.
 - [`decode.ts` L156–L342](packages/uniswap/src/decode.ts#L156-L342): the decoder accepts only those shapes, with empty hook data. Anything else is an unknown call.
 - [`packages/policy/src/evaluate.ts` L363–L448](packages/policy/src/evaluate.ts#L363-L448): the Policy for liquidity. It checks the manager, approvals to the expected spender only and for no more than the deposit, recipients and the position's owner, allowed tokens, and outflows up to the maximums. The Autopilot deposit limit is checked with the caps. [L450–L577](packages/policy/src/evaluate.ts#L450-L577): a rebalance. The removal comes first and the new position last, with at most one swap between through the pinned router. The swap is measured on its own simulated step: it must pay the account at least its minimum and take no more than its input.
-- [`liquidity.ts` L183–L228](apps/daemon/src/actions/liquidity.ts#L183-L228): the range in ticks. [L246–L335](apps/daemon/src/actions/liquidity.ts#L246-L335): the market check, quoting the pair both ways for the deposit's value. [L450–L553](apps/daemon/src/actions/liquidity.ts#L450-L553): sizing the deposit, with maximums and minimums from the slippage limit. [L749–L821](apps/daemon/src/actions/liquidity.ts#L749-L821): `check_pool`. [L823–L860](apps/daemon/src/actions/liquidity.ts#L823-L860): the positions an action may change. [L1077–L1270](apps/daemon/src/actions/liquidity.ts#L1077-L1270): `prepareRebalance`. It empties the position, swaps toward the new range's ratio through the direct route, and sizes the new position at the price the quoter says the swap leaves the pool, where the market check also runs.
+- [`liquidity.ts` L185–L230](apps/daemon/src/actions/liquidity.ts#L185-L230): the range in ticks. [L248–L337](apps/daemon/src/actions/liquidity.ts#L248-L337): the market check, quoting the pair both ways for the deposit's value. [L452–L555](apps/daemon/src/actions/liquidity.ts#L452-L555): sizing the deposit, with maximums and minimums from the slippage limit. [L751–L853](apps/daemon/src/actions/liquidity.ts#L751-L853): `check_pool`. [L855–L892](apps/daemon/src/actions/liquidity.ts#L855-L892): the positions an action may change. [L1109–L1302](apps/daemon/src/actions/liquidity.ts#L1109-L1302): `prepareRebalance`. It empties the position, swaps toward the new range's ratio through the direct route, and sizes the new position at the price the quoter says the swap leaves the pool, where the market check also runs.
 - [`apps/daemon/src/actions/execute.ts` L18–L38](apps/daemon/src/actions/execute.ts#L18-L38): the ID of a minted v4 position, read from the receipt and saved.
+- [`packages/uniswap/src/activity.ts` L145–L219](packages/uniswap/src/activity.ts#L145-L219): a pool's swaps over the last day, from the v3 pool's `Swap` events or the v4 PoolManager's for the pool's ID, with the fees traders paid and the part liquidity providers kept. [`apps/daemon/src/actions/activity.ts` L83–L139](apps/daemon/src/actions/activity.ts#L83-L139): their USD values for `find_pools` and `check_pool`, and a deposit's estimated fees a day.
 
 **Pinned contracts:** [`chains/mainnet.json` L12–L26](chains/mainnet.json#L12-L26). These are the Universal Router 2.1.2, Permit2, and the V3 and V4 factory, quoter, state-view and position-manager addresses.
 
@@ -265,10 +266,10 @@ The line ranges below are for this commit.
 
 **Agent tools** ([`apps/daemon/src/mcp/tools.ts`](apps/daemon/src/mcp/tools.ts))
 
-- [`find_pools` L136–L190](apps/daemon/src/mcp/tools.ts#L136-L190)
-- [`get_quote` L192–L207](apps/daemon/src/mcp/tools.ts#L192-L207)
-- [`get_price_history` L209–L237](apps/daemon/src/mcp/tools.ts#L209-L237)
-- [`prepare_swap` L332–L356](apps/daemon/src/mcp/tools.ts#L332-L356)
+- [`find_pools` L137–L218](apps/daemon/src/mcp/tools.ts#L137-L218)
+- [`get_quote` L220–L235](apps/daemon/src/mcp/tools.ts#L220-L235)
+- [`get_price_history` L237–L265](apps/daemon/src/mcp/tools.ts#L237-L265)
+- [`prepare_swap` L360–L384](apps/daemon/src/mcp/tools.ts#L360-L384)
 - [`get_positions`, `check_pool` and the liquidity prepare tools](apps/daemon/src/mcp/lp-tools.ts)
 - The wallet tools: [`apps/daemon/src/mcp/wallet-tools.ts`](apps/daemon/src/mcp/wallet-tools.ts), built by [`apps/daemon/src/actions/wallet.ts`](apps/daemon/src/actions/wallet.ts)
 
