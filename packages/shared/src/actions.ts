@@ -61,6 +61,8 @@ export const SwapSummary = z.object({
   priceImpactPct: z.number().nullable(),
   gasFeeUsd: z.string().nullable(),
   route: z.string().nullable(),
+  /** Who routed the swap: the Uniswap Trading API, or the Daemon from an onchain quote. */
+  source: z.enum(["tradingApi", "direct"]).default("tradingApi"),
 });
 export type SwapSummary = z.output<typeof SwapSummary>;
 
@@ -88,7 +90,8 @@ export const PendingAction = z.object({
   summary: SwapSummary,
   steps: z.array(TxRequest).min(1),
   decoded: z.array(DecodedStep),
-  quote: z.object({ requestId: z.string(), amountOut: UintIsh }).nullable(),
+  /** requestId is the Trading API's; a direct route has none. */
+  quote: z.object({ requestId: z.string().nullable(), amountOut: UintIsh }).nullable(),
   sim: SimResult,
   policy: z.object({ ok: z.boolean(), violations: z.array(Violation) }),
   status: PendingActionStatus,

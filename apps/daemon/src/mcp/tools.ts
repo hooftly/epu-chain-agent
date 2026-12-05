@@ -168,7 +168,7 @@ const getQuote = defineTool({
   name: "get_quote",
   tier: "read",
   description:
-    "A swap quote from the Uniswap Trading API for the owner's account on the active chain. Prepares nothing; use prepare_swap to propose the swap.",
+    "A swap quote for the owner's account on the active chain: from the Uniswap Trading API when the owner has set a key, otherwise from Uniswap v3 pools quoted onchain (the result's quotedBy says which). Prepares nothing; use prepare_swap to propose the swap.",
   input: z.object({
     tokenIn: tokenArg("Token to pay"),
     tokenOut: tokenArg("Token to receive"),

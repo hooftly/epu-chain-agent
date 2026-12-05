@@ -145,7 +145,7 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
     - Details: `v3Positions` through NonfungiblePositionManager enumeration, with in-range status and amounts at spot.
     - _Requirements: 10.7_
   - [ ] 6.7 *(Should)* Add an onchain quote fallback
-    - Details: `quoteOnchainV3` through QuoterV2 when the Trading API key is missing or the chain is unsupported.
+    - Details: done as part of group 22, which also builds the swap.
     - _Requirements: 10.4_
 
 - [ ] 7. Checkpoint: run all package tests, plus the fork tests locally with the RPC loaded, and ask the user about any open question.
@@ -462,12 +462,34 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
       - With a Daemon already running, it attaches and leaves that Daemon running.
       - Ask the user to try it on their desktop.
 
-- [ ] 22. Stretch *(only after every Must is done)*
-  - [ ] 22.1 Remote unlock
+- [ ] 22. Swaps without a Trading API key *(Should)*
+  - [ ] 22.1 Quote through Uniswap v3 pools onchain
+    - Details: `quoteDirect` in `packages/uniswap/src/direct.ts`; the candidate paths and the QuoterV2 calls in one multicall; unit tests for path encoding and choosing the best path.
+    - _Requirements: 10.4_
+  - [ ] 22.2 Build the swap
+    - Details: `directApprovals` and `buildDirectSwap` for the six swap shapes in the design; unit tests that the decoder accepts each and that the router inputs decode back to the quote.
+    - _Requirements: 11.7_
+  - [ ] 22.3 Use it in the Daemon
+    - Details:
+      - `quoteSwap` and `prepareSwap` choose the Trading API when a key is set and the chain supports it, and the direct route otherwise.
+      - The 30-minute TWAP check.
+      - `source` on the swap summary; the tool descriptions and quote views say where a quote came from.
+    - _Requirements: 10.4, 11.7–11.9_
+  - [ ] 22.4 Show the source in the UI
+    - Details: the approval card and the quote card name the route's source.
+    - _Requirements: 11.9_
+  - [ ] 22.5 Fork tests and docs
+    - Details:
+      - `apps/daemon/test/direct.fork.test.ts`, gated only on the RPC and Anvil: all six swap shapes confirmed onchain, each with only the approvals it needs, and the unused ETH of an exact-output swap refunded; an off-price quote is refused.
+      - The README, testing page and attribution cover the direct route.
+    - _Requirements: 10.4, 11.7–11.9_
+
+- [ ] 23. Stretch *(only after every Must is done)*
+  - [ ] 23.1 Remote unlock
     - Details: pair a phone through a one-time code. It gets an Owner Channel over HTTPS through a tunnel, protected by app-level authentication, with revocation.
     - _Requirements: 18.1–18.3_
-  - [ ] 22.2 Second chain
+  - [ ] 23.2 Second chain
     - Details: add a Base profile (Trading API-supported), verified onchain, to show that adding a chain is configuration only.
     - _Requirements: 2.2_
 
-- [ ] 23. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.
+- [ ] 24. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.

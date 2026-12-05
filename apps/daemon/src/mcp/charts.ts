@@ -4,7 +4,7 @@ import { formatUnits } from "viem";
 import { quoteSwap, type SwapRequest } from "../actions/prepare.ts";
 import { resolveToken } from "../actions/tokens.ts";
 import type { App } from "../app.ts";
-import { pairHistory, portfolio, referenceStable, round } from "./views.ts";
+import { pairHistory, portfolio, quoteSource, referenceStable, round } from "./views.ts";
 
 const dollars = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
 
@@ -100,7 +100,7 @@ export async function quoteBreakdownChart(app: App, req: SwapRequest): Promise<C
   return ChartSpec.parse({
     kind: "quote_breakdown",
     title: `${tokenIn.symbol} → ${tokenOut.symbol} quote in USD`,
-    source: `Uniswap Trading API quote ${quote.requestId}; USD at Uniswap v3 spot prices against ${referenceStable(profile).symbol}, block ${at}`,
+    source: `${quoteSource(quote)}; USD at Uniswap v3 spot prices against ${referenceStable(profile).symbol}, block ${at}`,
     range: { toBlock: at },
     series: [{ name: "USD", points }],
   });
