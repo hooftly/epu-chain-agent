@@ -1,5 +1,4 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { Switch } from "@base-ui/react/switch";
 import { X } from "lucide-react";
 import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useState } from "react";
 import { ApiError } from "../api.ts";
@@ -63,33 +62,6 @@ export function ErrorText({ error }: { error: unknown }) {
     <div className="error-text" role="alert">
       {message}
     </div>
-  );
-}
-
-export function Toggle({
-  checked,
-  onChange,
-  label,
-  disabled,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: Base UI's Switch renders the control inside.
-    <label className="toggle">
-      <Switch.Root
-        className="switch"
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={(v) => onChange(v)}
-      >
-        <Switch.Thumb className="switch-thumb" />
-      </Switch.Root>
-      <span>{label}</span>
-    </label>
   );
 }
 

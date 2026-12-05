@@ -205,9 +205,7 @@ export async function positionsView(app: App, chain?: string, v4Ids: bigint[] = 
   const all = [...v3.positions, ...v4.positions];
   const tokens = [...new Set(all.flatMap((p) => [p.token0, p.token1]).map((t) => t.toLowerCase()))];
   const priced = await Promise.all(
-    tokens.map((t) =>
-      usdPrice(client, profile, t as Address, { mode: "spot", blockNumber }).catch(() => null),
-    ),
+    tokens.map((t) => usdPrice(client, profile, t as Address, { blockNumber }).catch(() => null)),
   );
   const prices = new Map(tokens.map((t, i) => [t, priced[i] ?? null]));
   const positions = await Promise.all(all.map((p) => describe(client, profile, p, prices)));

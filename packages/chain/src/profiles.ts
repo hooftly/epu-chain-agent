@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Address, AppError, ChainProfile, type UniswapDeployment } from "@epu-chain/shared";
+import { AppError, ChainProfile } from "@epu-chain/shared";
 import { type Chain, createPublicClient, defineChain, http, type PublicClient } from "viem";
 
 /** Chain profiles shipped with the repository. */
@@ -47,18 +47,6 @@ export async function loadProfiles(dirs: string[]): Promise<Map<string, ChainPro
     }
   }
   return profiles;
-}
-
-/** Return a Uniswap deployment address the profile must have, or fail with UnavailableOnChain. */
-export function requireAddress(profile: ChainProfile, key: keyof UniswapDeployment): Address {
-  const value = profile.uniswap[key];
-  if (typeof value === "string") return value;
-  if (value && typeof value === "object" && "address" in value) return value.address;
-  throw new AppError(
-    "UnavailableOnChain",
-    `${key} is not configured for ${profile.name} (${profile.id})`,
-    { profileId: profile.id, feature: key },
-  );
 }
 
 export interface ActiveChain {

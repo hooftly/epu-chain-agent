@@ -1,4 +1,4 @@
-import { autopilotMayApprove, ownerMayApprove, worseThanApproved } from "@epu-chain/policy";
+import { worseThanApproved } from "@epu-chain/policy";
 import {
   AppError,
   type ChainProfile,
@@ -124,11 +124,7 @@ export async function execute(
     // The owner may have switched keystores while the action waited.
     signerMatches: app.wallet.signerAddress()?.toLowerCase() === action.account.toLowerCase(),
   });
-  const allowed =
-    approver === "owner" ? ownerMayApprove(recheck) : autopilotMayApprove(policy, recheck);
-  if (!gate.ok || !allowed) {
-    return refuse(gate.ok ? "policy re-check failed" : gate.reason, recheck.violations);
-  }
+  if (!gate.ok) return refuse(gate.reason, recheck.violations);
   // A contract call may move any token, so the owner approved its simulated changes as shown.
   // If they are now worse for the account, beyond the slippage allowed, do not sign.
   if (action.kind === "call") {

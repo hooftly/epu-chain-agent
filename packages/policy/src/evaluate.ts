@@ -627,12 +627,3 @@ export function ownerMayApprove(result: PolicyResult): boolean {
 export function autopilotMayApprove(policy: Policy, result: PolicyResult): boolean {
   return policy.approvalMode === "autopilot" && !policy.paused && result.ok;
 }
-
-/** The re-check made just before signing, given who approved the action. */
-export function mayExecute(
-  approver: "owner" | "autopilot",
-  policy: Policy,
-  recheck: PolicyResult,
-): boolean {
-  return approver === "owner" ? ownerMayApprove(recheck) : autopilotMayApprove(policy, recheck);
-}

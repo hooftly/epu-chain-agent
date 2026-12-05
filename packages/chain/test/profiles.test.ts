@@ -4,13 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ChainProfile, isAppError } from "@epu-chain/shared";
 import { getAddress } from "viem";
-import {
-  activateProfile,
-  loadProfiles,
-  REPO_CHAINS_DIR,
-  requireAddress,
-  userChainsDir,
-} from "../src/profiles.ts";
+import { activateProfile, loadProfiles, REPO_CHAINS_DIR, userChainsDir } from "../src/profiles.ts";
 
 const ADDRESS_RE = /0x[0-9a-fA-F]{40}/g;
 
@@ -70,23 +64,6 @@ describe("loadProfiles", () => {
       "/cfg/epu-chain-agent/chains",
     );
     expect(userChainsDir({ HOME: "/h" })).toBe("/h/.config/epu-chain-agent/chains");
-  });
-});
-
-describe("requireAddress", () => {
-  test("fails with UnavailableOnChain when a deployment is missing", async () => {
-    const mainnet = (await loadProfiles([REPO_CHAINS_DIR])).get("mainnet") as ChainProfile;
-    expect(requireAddress(mainnet, "permit2")).toBe("0x000000000022D473030F116dDEE9F6B43aC78BA3");
-    const noV4: ChainProfile = {
-      ...mainnet,
-      uniswap: { ...mainnet.uniswap, v4StateView: undefined },
-    };
-    try {
-      requireAddress(noV4, "v4StateView");
-      throw new Error("expected failure");
-    } catch (e) {
-      expect(isAppError(e, "UnavailableOnChain")).toBe(true);
-    }
   });
 });
 
