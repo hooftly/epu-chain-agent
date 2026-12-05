@@ -22,7 +22,6 @@ export function units(v: unknown, decimals: number, maxFraction = 6): string {
   return `${neg ? "-" : ""}${w}${frac ? `.${frac}` : ""}`;
 }
 
-export const MAX_UINT = (1n << 256n) - 1n;
 export const MAX_UINT160 = (1n << 160n) - 1n;
 
 export function usd(n: number | null | undefined, digits = 2): string {
@@ -67,14 +66,6 @@ export function pctText(pct: number): string {
 
 export const short = (a: string | null | undefined) =>
   a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "–";
-
-export function clock(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
 
 export function countdown(ms: number): string {
   if (ms <= 0) return "expired";
