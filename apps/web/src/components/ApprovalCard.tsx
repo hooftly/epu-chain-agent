@@ -640,6 +640,14 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
   const missing = notInPolicy(a, chain, chains);
   const canAllow = waiting && !blocked && missing.length > 0;
   const needsName = (a.policy.additions?.recipients.length ?? 0) > 0;
+  // What the owner can still do about a violation. Once the action is decided, nothing.
+  const violationNote = (v: string) => {
+    if (SAFETY.has(v)) return " This cannot be approved.";
+    if (!waiting) return "";
+    return canAllow && LISTED.has(v)
+      ? " Approve it once, or always allow it."
+      : " You can still approve it by hand.";
+  };
 
   const approve = async (password?: string, remember = false) => {
     setBusy("approve");
@@ -769,11 +777,7 @@ export function ApprovalCard({ action, compact }: { action: PendingAction; compa
               {SAFETY.has(v) ? <ShieldAlert size={14} /> : <AlertTriangle size={14} />}
               <span>
                 {VIOLATIONS[v] ?? v}
-                {SAFETY.has(v)
-                  ? " This cannot be approved."
-                  : canAllow && LISTED.has(v)
-                    ? " Approve it once, or always allow it."
-                    : " You can still approve it by hand."}
+                {violationNote(v)}
               </span>
             </li>
           ))}
