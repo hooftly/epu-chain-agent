@@ -281,6 +281,7 @@ describe("Property 1: no Secret egress", () => {
       get_pending_action: { id: "pa_missing" },
       list_activity: {},
       prepare_swap: { tokenIn: "ETH", tokenOut: "USDC", amount: "0.1" },
+      check_pool: { tokenA: "ETH", tokenB: "USDC", version: "v3", amountA: "0.1" },
       prepare_open_position: {
         tokenA: "ETH",
         tokenB: "USDC",

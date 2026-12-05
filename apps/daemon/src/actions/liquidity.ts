@@ -77,6 +77,8 @@ export interface PoolState {
   tick: number;
   /** The pool's liquidity at the current price. */
   liquidity: bigint;
+  /** The v3 pool's address, or the v4 pool's ID; absent for a pool read from a position. */
+  id?: Hex;
 }
 
 /** A range: prices of tokenA in tokenB, a percentage either side of the current price, or full. */
@@ -149,6 +151,7 @@ async function openPool(
       sqrtPriceX96,
       tick,
       liquidity: pool.liquidity,
+      id: pool.address,
     };
   }
   const manager = profile.uniswap.v4PositionManager;
@@ -176,6 +179,7 @@ async function openPool(
     sqrtPriceX96: pool.sqrtPriceX96,
     tick: pool.tick,
     liquidity: pool.liquidity,
+    id: pool.id,
   };
 }
 
@@ -240,6 +244,10 @@ export interface MarketCheck {
   /** The pool's price. */
   price: number;
   source: "tradingApi" | "direct";
+  /** The pool's fee plus the slippage limit, as a fraction. */
+  tolerance: number;
+  /** Whether the pool's price is within the band. */
+  ok: boolean;
 }
 
 /**
@@ -257,7 +265,7 @@ export interface MarketCheck {
  * limit bounds what that can cost. Quoting the whole value means a push must be at least that
  * large to carry the quote.
  */
-export async function checkMarket(
+export async function quoteMarket(
   app: App,
   client: PublicClient,
   profile: ChainProfile,
@@ -294,34 +302,43 @@ export async function checkMarket(
   const ask = Number(sell1) / 10 ** d1 / (Number(q10.amountOut) / 10 ** d0);
   const tolerance = pool.key.fee / 1_000_000 + app.policy().maxSlippageBps / 10_000;
   const mid = Math.sqrt(bid * ask);
-  const check: MarketCheck = {
-    mid,
-    low: mid * (1 - tolerance),
-    high: mid * (1 + tolerance),
-    price,
-    source: q01.source,
-  };
+  const [low, high] = [mid * (1 - tolerance), mid * (1 + tolerance)];
   const ok =
     q01.amountOut > 0n &&
     q10.amountOut > 0n &&
-    Number.isFinite(check.low) &&
-    Number.isFinite(check.high) &&
-    check.low <= price &&
-    price <= check.high;
-  if (!ok) {
-    const flip = quoteIsToken0(profile, names.t0, names.t1);
-    const [base, quote] = flip
-      ? [names.t1.symbol, names.t0.symbol]
-      : [names.t0.symbol, names.t1.symbol];
-    const shown = orient(check, flip);
-    const by = check.source === "tradingApi" ? "the Trading API" : "the direct route";
-    const off = Math.abs(shown.price / shown.mid - 1) * 100;
-    throw new AppError(
-      "BadRequest",
-      `this pool's price, ${sig(shown.price)} ${quote} per ${base}, is ${Number.isFinite(off) ? off.toFixed(2) : "?"}% from the market's ${sig(shown.mid)} (quoted by ${by}), more than the ${(tolerance * 100).toFixed(2)}% its fee and the slippage limit allow. The pool is stale or pushed off price, so the app will not add liquidity to it now`,
-    );
-  }
-  return check;
+    Number.isFinite(low) &&
+    Number.isFinite(high) &&
+    low <= price &&
+    price <= high;
+  return { mid, low, high, price, source: q01.source, tolerance, ok };
+}
+
+/** How far a pool's price is from the market's, in percent. */
+const offPct = (m: MarketCheck) => Math.abs(m.price / m.mid - 1) * 100;
+
+/** `quoteMarket`, refusing a pool outside the band. */
+export async function checkMarket(
+  app: App,
+  client: PublicClient,
+  profile: ChainProfile,
+  account: Address,
+  pool: PoolState,
+  expected: { amount0: bigint; amount1: bigint },
+  names: Labels,
+): Promise<MarketCheck> {
+  const check = await quoteMarket(app, client, profile, account, pool, expected, names);
+  if (check.ok) return check;
+  const flip = quoteIsToken0(profile, names.t0, names.t1);
+  const [base, quote] = flip
+    ? [names.t1.symbol, names.t0.symbol]
+    : [names.t0.symbol, names.t1.symbol];
+  const shown = orient(check, flip);
+  const by = check.source === "tradingApi" ? "the Trading API" : "the direct route";
+  const off = offPct(shown);
+  throw new AppError(
+    "BadRequest",
+    `this pool's price, ${sig(shown.price)} ${quote} per ${base}, is ${Number.isFinite(off) ? off.toFixed(2) : "?"}% from the market's ${sig(shown.mid)} (quoted by ${by}), more than the ${(check.tolerance * 100).toFixed(2)}% its fee and the slippage limit allow. The pool is stale or pushed off price, so the app will not add liquidity to it now`,
+  );
 }
 
 /** A market check in the display orientation: quote per base. */
@@ -558,12 +575,8 @@ async function draftOf(
   });
 }
 
-/** Open a position (Req 24.5): resolve the pool, size the deposit, check the TWAP, then build it. */
-export async function prepareOpen(
-  app: App,
-  req: OpenRequest,
-  sessionId: string | null,
-): Promise<ActionOf<"liquidity">> {
+/** A new position as asked: its pool, range and deposit, before any check or transaction. */
+async function planOpen(app: App, req: OpenRequest) {
   const { account, client, profile } = await context(app);
   if (req.amountA === undefined && req.amountB === undefined)
     throw new AppError("BadRequest", "give an amount of at least one of the two tokens");
@@ -587,6 +600,22 @@ export async function prepareOpen(
     aIs0 ? amountB : amountA,
     bps,
     symbols,
+  );
+  return { account, client, profile, pool, names, tickLower, tickUpper, size };
+}
+
+/**
+ * Open a position (Req 24.5): resolve the pool, size the deposit, check the pool against the
+ * market, then build it.
+ */
+export async function prepareOpen(
+  app: App,
+  req: OpenRequest,
+  sessionId: string | null,
+): Promise<ActionOf<"liquidity">> {
+  const { account, client, profile, pool, names, tickLower, tickUpper, size } = await planOpen(
+    app,
+    req,
   );
   const market = await checkMarket(app, client, profile, account, pool, size.expected, names);
   await requireBalance(
@@ -663,6 +692,80 @@ export async function prepareOpen(
     market,
   );
   return draftOf(app, sessionId, account, profile, summary, steps);
+}
+
+/**
+ * A pool checked as opening a position in it would be, without preparing anything: its price
+ * against the market for a deposit of the size asked, the band it must be in, its reserves (v3;
+ * v4 pools share one contract) and liquidity at the current price, and the deposit's range,
+ * amounts and share of the pool. Prices are quote per base, as on the approval card.
+ */
+export async function checkPool(app: App, req: OpenRequest) {
+  const { account, client, profile, pool, names, tickLower, tickUpper, size } = await planOpen(
+    app,
+    req,
+  );
+  const m = await quoteMarket(app, client, profile, account, pool, size.expected, names);
+  const r = rangePrices(profile, names.t0, names.t1, { tickLower, tickUpper, ...pool });
+  const shown = orient(m, r.flip);
+  const tokens = [
+    { symbol: names.t0.symbol, address: pool.key.currency0, decimals: pool.decimals0 },
+    { symbol: names.t1.symbol, address: pool.key.currency1, decimals: pool.decimals1 },
+  ];
+  const reserves =
+    pool.version === "v3" && pool.id
+      ? await Promise.all(
+          tokens.map(async (t) => ({
+            symbol: t.symbol,
+            amount: formatUnits(
+              await client.readContract({
+                address: t.address,
+                abi: BALANCE_ABI,
+                functionName: "balanceOf",
+                args: [pool.id as Address],
+              }),
+              t.decimals,
+            ),
+          })),
+        )
+      : null;
+  const expected = [size.expected.amount0, size.expected.amount1];
+  return {
+    pool: {
+      pair: `${r.base}/${r.quote}`,
+      version: pool.version,
+      feePct: pool.key.fee / 10_000,
+      tickSpacing: pool.key.tickSpacing,
+      id: pool.id ?? null,
+    },
+    base: r.base,
+    quote: r.quote,
+    price: sig(shown.price),
+    market: {
+      price: sig(shown.mid),
+      low: sig(shown.low),
+      high: sig(shown.high),
+      source: m.source,
+    },
+    withinMarket: m.ok,
+    offMarketPct: Number(offPct(shown).toFixed(3)),
+    tolerancePct: Number((m.tolerance * 100).toFixed(3)),
+    reserves,
+    liquidity: pool.liquidity.toString(),
+    deposit: {
+      priceLower: r.priceLower,
+      priceUpper: r.priceUpper,
+      inRange: tickLower <= pool.tick && pool.tick < tickUpper,
+      amounts: tokens.map((t, i) => ({
+        symbol: t.symbol,
+        amount: formatUnits(expected[i] as bigint, t.decimals),
+      })),
+      poolSharePct: poolShare(pool, tickLower, tickUpper, size.liquidity),
+    },
+    note: m.ok
+      ? "The pool's price is within the market band, so a deposit of this size may be prepared now."
+      : "The pool's price is outside the market band, so prepare_open_position and prepare_add_liquidity would be refused for this pool now. Another fee tier may be closer to the market.",
+  };
 }
 
 /**

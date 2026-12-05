@@ -12,7 +12,7 @@ import {
   parseUnits,
   toHex,
 } from "viem";
-import { prepareAdd, prepareOpen, prepareRemove } from "../src/actions/liquidity.ts";
+import { checkPool, prepareAdd, prepareOpen, prepareRemove } from "../src/actions/liquidity.ts";
 import { approve, submitPrepared } from "../src/actions/runner.ts";
 import { positionsView, savedV4Ids } from "../src/mcp/positions.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
@@ -397,6 +397,20 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
       const [sqrt] = await c.readContract({ address, abi: SLOT0, functionName: "slot0" });
       return (Number(sqrt) / 2 ** 96) ** 2;
     };
+    // Before the push, check_pool finds the deep pool at the market, with its reserves.
+    const ask = { tokenA: "WETH", tokenB: "USDC", version: "v3" as const, amountA: "0.1" };
+    const atMarket = await checkPool(h.app, { ...ask, feePct: 0.05, range: { percent: 5 } });
+    expect(atMarket).toMatchObject({
+      pool: { pair: "WETH/USDC", version: "v3", feePct: 0.05, id: deep.address },
+      base: "WETH",
+      quote: "USDC",
+      withinMarket: true,
+      market: { source: "direct" },
+      deposit: { inRange: true },
+    });
+    expect(atMarket.offMarketPct).toBeLessThanOrEqual(atMarket.tolerancePct);
+    expect(atMarket.reserves?.map((r) => Number(r.amount) > 0)).toEqual([true, true]);
+    expect(atMarket.deposit.poolSharePct).toBeGreaterThan(0);
     for (let i = 0; i < 10; i++) {
       if (Math.abs((await spot(thin.address)) / (await spot(deep.address)) - 1) > 0.05) break;
       await sellWeth(10_000, parseEther("100"));
@@ -404,6 +418,10 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
     expect(Math.abs((await spot(thin.address)) / (await spot(deep.address)) - 1)).toBeGreaterThan(
       0.05,
     );
+    // After it, the thin pool is off the market by more than its fee and the slippage limit allow.
+    const off = await checkPool(h.app, { ...ask, feePct: 1, range: { percent: 10 } });
+    expect(off.withinMarket).toBe(false);
+    expect(off.offMarketPct).toBeGreaterThan(off.tolerancePct);
     await expect(
       prepareOpen(
         h.app,

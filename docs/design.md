@@ -529,6 +529,9 @@ export function prepareRemove(app, { version, positionId, percent: number | null
 - The pool's price must be within the pool's fee plus the Policy's maximum slippage of it. A pool sits off the market by about its fee before arbitrage pays, and a deposit may be off by no more than a swap may slip.
 - Otherwise, or when the pair cannot be quoted, the request is refused with both prices. The card shows the market price, the band and who quoted it.
 - **Why the middle.** Requiring the pool between the two quotes fails whenever a thin pool lags the market: it offers a better price one way for a small amount, and the quotes cross. A pushed pool pulls one quote with it, so the middle moves half as far as the pool, and a push of up to twice the tolerance can pass. The Autopilot deposit limit bounds what that can cost. Quoting the whole value means a push must hold at least that much to carry the quote.
+- **A pool pushed far enough** to fill one quote for the deposit's whole value at its own price drags the middle with it, so every pool for the pair, the honest ones too, is refused until arbitrage closes the gap. This fails safe. On a fork nothing arbitrages, so the fork test checks the deep pool before pushing the thin one.
+- **One pool, no independent price.** When a pair trades in one pool only, both quotes come from that pool, so the check cannot tell whether it is on price; slippage and the deposit limit are then the only bounds.
+- `check_pool` runs the same check for a pool and a deposit size without preparing anything, so the agent can pick a fee tier or explain a refusal before proposing.
 - A price moved after preparing is bounded by the slippage band, as before.
 - The card also shows the deposit's share of the pool's liquidity at the current price.
 
@@ -718,6 +721,7 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key or on a fork | 10.3–10.4, 11.9 |
 | `get_price_history` | read | `{ base, quote?, window: "1h"\|"24h"\|"7d"\|"30d" }` | 48 samples `{ block, timestamp, price }`, pool, source | 10.6 |
 | `get_positions` | read | `{ chain?, v4Ids? }` | v3 and v4 positions: pair, fee, price range, in range or not, amounts, uncollected fees, USD value, block; closed positions counted | 10.7, 24.1–24.2 |
+| `check_pool` | read | as `prepare_open_position`, with `range` optional (5% either side) | the pool and its price, the market price and band for the deposit's value and who quoted it, whether the pool is within it, the v3 pool's reserves, its liquidity, and the deposit's range, amounts and share of the pool; nothing is prepared | 24.7 |
 | `show_chart` | read | `{ kind: "allocation"\|"price_history"\|"quote_breakdown"\|"position_range", params }` | ChartSpec computed by the Daemon | 15 |
 | `get_pending_action` | read | `{ id }` | status, summary, violations, tx hashes | 11, 12 |
 | `list_activity` | read | `{ limit? }` | recent entries | 16 |
