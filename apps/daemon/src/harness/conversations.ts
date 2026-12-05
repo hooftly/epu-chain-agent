@@ -16,6 +16,7 @@ import {
 } from "@epu-chain/shared";
 import type { App } from "../app.ts";
 import { ANTHROPIC_API, type Upstream } from "../relay/relay.ts";
+import { actionNote } from "./action-note.ts";
 import { freshDir, privateDir } from "./launch.ts";
 import type { HarnessAdapter, HarnessEvent, HarnessRun } from "./types.ts";
 
@@ -158,13 +159,18 @@ export class Conversations {
     if (r.busy)
       throw new AppError("BadRequest", "the agent is still answering; wait or interrupt it");
     const now = Date.now();
-    if (this.#app.store.listMessages(c.id).length === 0) {
+    const earlier = this.#app.store.listMessages(c.id);
+    if (earlier.length === 0) {
       this.#app.store.updateConversation(c.id, { title: titleFrom(text) });
     }
+    // Proposals the owner decided since writing last: the agent hears of them only here.
+    const last = earlier.findLast((m) => m.role === "user");
+    const note = last ? actionNote(this.#app.store.actionUpdates(c.id, last.createdAt, now)) : null;
+    // The owner's words are stored and shown as written; only the Harness gets the note.
     this.#saveMessage(c.id, "user", text, now);
     r.busy = true;
     r.pending = { text: "", at: Date.now() };
-    await r.run.send(text);
+    await r.run.send(note ? `${note}\n\n${text}` : text);
   }
 
   async interrupt(conversationId: string): Promise<void> {
