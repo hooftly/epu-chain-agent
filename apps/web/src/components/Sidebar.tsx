@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Conversation, type InferenceSource, type ModelConnection } from "../api.ts";
 import { ago } from "../format.ts";
 import { portfolioFrom, useApp, useEvents } from "../state.tsx";
+import { LocalModelSetup } from "./LocalModels.tsx";
 import { Badge, Button, Empty, ErrorText, Modal } from "./ui.tsx";
 
 export const REASONS: Record<string, string> = {
@@ -37,16 +38,22 @@ function NewConversation({ open, onClose }: { open: boolean; onClose: () => void
   const [models, setModels] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [addLocal, setAddLocal] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
+  const load = useCallback(() => {
     setConnections(null);
     setError(null);
     api
       .connections()
       .then(setConnections)
       .catch((e) => setError(e));
-  }, [open]);
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    setAddLocal(false);
+    load();
+  }, [open, load]);
+  const hasLocal = connections?.some((c) => c.source.kind === "openai-compatible") ?? false;
 
   const start = async (c: ModelConnection) => {
     let source: InferenceSource = c.source;
@@ -124,6 +131,21 @@ function NewConversation({ open, onClose }: { open: boolean; onClose: () => void
           </li>
         ))}
       </ul>
+      {connections !== null && (!hasLocal || addLocal) ? (
+        <section className="add-local">
+          <h4>Add a local model</h4>
+          <p className="muted small">
+            Run a model on this computer with Ollama, LM Studio, llama.cpp or any server that speaks
+            the OpenAI API. The app looks for it at the usual ports.
+          </p>
+          <LocalModelSetup onAdded={load} />
+        </section>
+      ) : null}
+      {connections !== null && hasLocal && !addLocal ? (
+        <button type="button" className="link-btn add-local-link" onClick={() => setAddLocal(true)}>
+          Add a local model
+        </button>
+      ) : null}
       <ErrorText error={error} />
     </Modal>
   );

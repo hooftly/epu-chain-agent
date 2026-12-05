@@ -11,6 +11,7 @@ import {
 } from "../api.ts";
 import { short } from "../format.ts";
 import { useApp } from "../state.tsx";
+import { LocalModelSetup } from "./LocalModels.tsx";
 import { reasonText } from "./Sidebar.tsx";
 import { Badge, Button, Empty, ErrorText, Field, PasswordForm } from "./ui.tsx";
 
@@ -645,7 +646,12 @@ function Connections() {
       <h4>Anthropic API key</h4>
       <SecretsForm key={`a${version}`} only={(n) => n === "anthropic.apiKey"} />
 
-      <h4>OpenAI-compatible endpoints</h4>
+      <h4>Local and OpenAI-compatible models</h4>
+      <p className="muted small">
+        Model servers on this computer are found at their usual ports. For another address or a
+        hosted endpoint, use the form below. OMP runs these conversations.
+      </p>
+      <LocalModelSetup key={`l${version}`} onAdded={load} manual={false} hideAdded />
       <ul className="rows">
         {endpoints.map((e) => (
           <li key={e.sourceId}>
@@ -705,7 +711,7 @@ function Connections() {
         </div>
         <input
           aria-label="Base URL"
-          placeholder="Base URL ending in /v1"
+          placeholder="Base URL, e.g. http://127.0.0.1:11434/v1"
           value={form.baseUrl}
           onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
         />

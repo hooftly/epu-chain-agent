@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, test } from "@playwright/test";
 import {
   encodeAbiParameters,
@@ -582,4 +584,70 @@ test("removing an allowed contract saves at once; allowing it again asks for the
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   await expect(v4).toBeChecked();
+});
+
+test("a model server on this computer is found, added in one click and runs a conversation", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+
+  await page.getByRole("button", { name: "New conversation" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Add a local model" })).toBeVisible();
+  const found = dialog.getByRole("listitem").filter({ hasText: "Stub server" });
+  await expect(found).toContainText("stub-model");
+  if (shots) await page.screenshot({ path: `${shots}/18-local-model-found.png` });
+  await found.getByRole("button", { name: "Add" }).click();
+
+  const conn = dialog.getByRole("listitem").filter({ hasText: "Stub server · OMP" });
+  await expect(conn.getByRole("button", { name: "Start" })).toBeEnabled();
+  await expect(dialog.getByRole("heading", { name: "Add a local model" })).toBeHidden();
+  await expect(dialog.getByRole("button", { name: "Add a local model" })).toBeVisible();
+  await expect(conn.getByLabel("Model")).toHaveValue("stub-model");
+
+  // A server on a port the app does not look at is added by its address.
+  const other = createServer((_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ object: "list", data: [{ id: "other-model" }] }));
+  });
+  await new Promise<void>((done) => other.listen(0, "127.0.0.1", done));
+  const otherPort = (other.address() as AddressInfo).port;
+  try {
+    await dialog.getByRole("button", { name: "Add a local model" }).click();
+    await dialog.getByLabel("Model server address").fill(`127.0.0.1:${otherPort}`);
+    await dialog.getByRole("button", { name: "Add", exact: true }).last().click();
+    const added = dialog
+      .getByRole("listitem")
+      .filter({ hasText: `Model server at 127.0.0.1:${otherPort} · OMP` });
+    await expect(added.getByLabel("Model")).toHaveValue("other-model");
+  } finally {
+    other.close();
+  }
+
+  await conn.getByRole("button", { name: "Start" }).click();
+
+  const composer = page.getByPlaceholder("Message the agent");
+  await composer.fill("Quote 0.02 ETH to USDC");
+  await composer.press("Enter");
+  await expect(page.getByText("Got a quote")).toBeVisible({ timeout: 60_000 });
+
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: /Settings/ })
+    .click();
+  await page.getByRole("tab", { name: "Connections" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Local and OpenAI-compatible models" }),
+  ).toBeVisible();
+  // Each is listed once, as a saved endpoint, and not again as a server to add.
+  await expect(page.getByRole("button", { name: "Remove Stub server" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: `Remove Model server at 127.0.0.1:${otherPort}` }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add", exact: true })).toHaveCount(0);
+  if (shots)
+    await page.screenshot({ path: `${shots}/19-local-model-settings.png`, fullPage: true });
 });

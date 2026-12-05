@@ -140,6 +140,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 6. THE App SHALL be tested with Inkling 2 Mini served locally over an OpenAI-compatible endpoint.
 7. THE App SHALL let the user choose the Model Connection for each conversation.
 8. IF a Model Connection is unavailable, THEN THE UI SHALL state the reason: Harness not installed, Harness version below the tested minimum, not signed in, endpoint unreachable, or key rejected.
+9. THE App SHALL look for OpenAI-compatible model servers at their usual ports on 127.0.0.1 and offer each one that lists models as a connection to add in one step. While looking, it SHALL contact no other address and save nothing. IF none answers, THEN THE UI SHALL name the servers and ports it checked and accept another address. THE UI SHALL offer this wherever a conversation is started, and SHALL say when OMP is missing or too old.
 
 ### Requirement 7: Harness terms compliance
 
