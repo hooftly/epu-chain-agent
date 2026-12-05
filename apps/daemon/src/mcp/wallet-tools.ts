@@ -4,8 +4,10 @@ import {
   decodeStep,
   displayArgs,
   displayValue,
+  ERC20_BALANCE_ABI,
   functionText,
   parseSignature,
+  TRANSFER_TOPIC,
 } from "@epu-chain/uniswap";
 import {
   decodeFunctionResult,
@@ -14,7 +16,6 @@ import {
   formatUnits,
   type Hex,
   maxUint160,
-  parseAbi,
 } from "viem";
 import { z } from "zod";
 import { submitPrepared } from "../actions/runner.ts";
@@ -31,22 +32,12 @@ import {
   resolveAddress,
   spenderName,
 } from "../actions/wallet.ts";
+import { amountArg, chainArg } from "./args.ts";
 import { defineTool, summary } from "./registry.ts";
-import { actionView } from "./views.ts";
+import { actionView, requireAccount } from "./views.ts";
 
-const BALANCE_ABI = parseAbi(["function balanceOf(address) view returns (uint256)"]);
-const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-
-const chainArg = z
-  .string()
-  .optional()
-  .describe("Chain profile id from list_chains. Defaults to the active chain.");
 const whoArg = (what: string) =>
   z.string().min(1).max(256).describe(`${what}: an address, or an ENS name such as "vitalik.eth"`);
-const amountArg = z
-  .string()
-  .regex(/^\d+(\.\d+)?$/, { message: 'use a decimal string such as "0.5"' })
-  .describe('Amount in human units as a decimal string, e.g. "0.5"');
 
 /** An amount for display; allowances at or above Permit2's maximum read as unlimited. */
 function amountText(amount: bigint, decimals: number): string {
@@ -76,7 +67,7 @@ const getBalance = defineTool({
           ? await client.getBalance({ address: owner.address })
           : await client.readContract({
               address: t.address,
-              abi: BALANCE_ABI,
+              abi: ERC20_BALANCE_ABI,
               functionName: "balanceOf",
               args: [owner.address],
             });
@@ -248,8 +239,7 @@ const getAllowances = defineTool({
   input: z.object({ spender: whoArg("Spender to check").optional(), chain: chainArg }),
   handler: async ({ app }, { spender, chain }) => {
     const { client, profile } = await app.readChain(chain);
-    const account = app.wallet.account();
-    if (!account) throw new AppError("BadRequest", "no wallet is set up");
+    const account = requireAccount(app);
     const spenders = spender
       ? [
           {

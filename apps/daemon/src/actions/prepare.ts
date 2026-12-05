@@ -30,12 +30,37 @@ import {
   routerCommandNames,
   type TradingApi,
 } from "@epu-chain/uniswap";
-import { formatUnits, type PublicClient, parseAbi, parseUnits } from "viem";
+import { formatUnits, type Hex, type PublicClient, parseAbi, parseUnits } from "viem";
 import type { App } from "../app.ts";
+import { requireAccount } from "../mcp/views.ts";
 import { type ExpectedSpenders, simulateBundle } from "./simulate.ts";
 import { nativeToken, resolveToken } from "./tokens.ts";
 
 export const ACTION_TTL_MS = 10 * 60 * 1000;
+
+/** The wallet's account and the active chain, for preparing an action on it. */
+export async function accountOnActiveChain(app: App) {
+  const account = requireAccount(app);
+  const { client, profile } = await app.activeChain();
+  return { account, client, profile };
+}
+
+/** A new action's creation and expiry times; it has sent no transactions yet. */
+export function newActionTiming() {
+  const now = Date.now();
+  return { createdAt: now, expiresAt: now + ACTION_TTL_MS, txHashes: [] as Hex[] };
+}
+
+/** A transaction from `from` on the profile's chain. */
+export function txStep(
+  profile: ChainProfile,
+  from: Address,
+  to: Address,
+  data: Hex,
+  value = 0n,
+): TxRequest {
+  return { to, from, data, value, chainId: profile.chainId };
+}
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Router deadline for a direct swap, about as far ahead as the Trading API sets it. */
 const DIRECT_DEADLINE_S = 30n * 60n;
@@ -392,8 +417,7 @@ export async function marketQuote(
  * trades on it, so its routes can revert there.
  */
 export async function quoteSwap(app: App, req: SwapRequest) {
-  const account = app.wallet.account();
-  if (!account) throw new AppError("BadRequest", "no wallet is set up");
+  const account = requireAccount(app);
   const chain = await app.activeChain();
   const { client, profile } = chain;
   const [tokenIn, tokenOut] = await Promise.all([

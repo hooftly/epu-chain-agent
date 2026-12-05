@@ -5,8 +5,8 @@ import {
   type DecodedStep,
   type PendingAction,
 } from "@epu-chain/shared";
-import { decodeContractCall, decodeStep } from "@epu-chain/uniswap";
-import { type Hex, keccak256, type TransactionReceipt, toHex } from "viem";
+import { decodeContractCall, decodeStep, TRANSFER_TOPIC } from "@epu-chain/uniswap";
+import type { Hex, TransactionReceipt } from "viem";
 import type { App } from "../app.ts";
 import { saveV4Ids } from "../mcp/positions.ts";
 import { signGate } from "./gate.ts";
@@ -14,7 +14,6 @@ import { policyCheck, spendersFor } from "./prepare.ts";
 import { simulateBundle } from "./simulate.ts";
 
 export const RECEIPT_TIMEOUT_MS = 3 * 60 * 1000;
-const TRANSFER = keccak256(toHex("Transfer(address,address,uint256)"));
 
 /**
  * The ID of a v4 position the receipt shows the PositionManager minting to the account, if any.
@@ -31,7 +30,7 @@ function mintedV4Id(action: PendingAction, receipt: TransactionReceipt): bigint 
     (l) =>
       l.address.toLowerCase() === action.summary.manager.toLowerCase() &&
       l.topics.length === 4 &&
-      l.topics[0] === TRANSFER &&
+      l.topics[0] === TRANSFER_TOPIC &&
       BigInt(l.topics[1] as Hex) === 0n &&
       BigInt(l.topics[2] as Hex) === BigInt(action.account),
   );

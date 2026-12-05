@@ -13,6 +13,7 @@ import { z } from "zod";
 import { prepareSwap, quoteSwap } from "../actions/prepare.ts";
 import { submitPrepared } from "../actions/runner.ts";
 import { nativeToken, resolveToken } from "../actions/tokens.ts";
+import { amountArg, chainArg } from "./args.ts";
 import {
   allocationChart,
   positionRangeChart,
@@ -24,16 +25,8 @@ import { defineTool, summary, type Tool } from "./registry.ts";
 import { actionView, pairHistory, portfolio, quoteView, referenceStable, round } from "./views.ts";
 import { WALLET_TOOLS } from "./wallet-tools.ts";
 
-const chainArg = z
-  .string()
-  .optional()
-  .describe("Chain profile id from list_chains. Defaults to the active chain.");
 const tokenArg = (what: string) =>
   z.string().min(1).describe(`${what}: a symbol such as "ETH" or "USDC", or a token address`);
-const amountArg = z
-  .string()
-  .regex(/^\d+(\.\d+)?$/, { message: 'use a decimal string such as "0.5"' })
-  .describe('Amount in human units as a decimal string, e.g. "0.5"');
 const sideArg = z
   .enum(["exactIn", "exactOut"])
   .default("exactIn")

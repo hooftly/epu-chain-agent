@@ -4,10 +4,14 @@ import type {
   ChatMessage,
   Conversation,
   InferenceSource,
+  Json,
   ModelConnection,
   OpenAICompatibleEndpoint,
   PendingAction,
   Policy,
+  PortfolioView,
+  PositionsView,
+  PositionView as SharedPositionView,
   StatusResponse,
   ToolRecord,
 } from "@epu-chain/shared";
@@ -35,62 +39,10 @@ export class ApiError extends Error {
   }
 }
 
-export interface Portfolio {
-  chain: string;
-  chainName: string;
-  fork: boolean;
-  account: string;
-  blockNumber: string;
-  totalUsd: number;
-  holdings: {
-    symbol: string;
-    address: string;
-    amount: string;
-    priceUsd: number | null;
-    valueUsd: number | null;
-  }[];
-  priceSource: string;
-  /** Every asset counted, held or not: the native asset first, then the profile's tokens. */
-  tracked: string[];
-  walletUsd?: number;
-  positionsUsd?: number | null;
-  positionCount?: number | null;
-}
-
-export interface PositionView {
-  version: "v3" | "v4";
-  id: string;
-  pair: string;
-  pool: string;
-  feePct: number;
-  hooks: string | null;
-  token0: { address: string; symbol: string };
-  token1: { address: string; symbol: string };
-  base: string;
-  quote: string;
-  priceLower: number;
-  priceUpper: number;
-  price: number;
-  inRange: boolean;
-  amount0: string;
-  amount1: string;
-  fees0: string;
-  fees1: string;
-  valueUsd: number | null;
-  feesUsd: number | null;
-}
-
-export interface Positions {
-  chain: string;
-  blockNumber: string;
-  positions: PositionView[];
-  totalUsd: number;
-  closed: { v3: number; v4: number };
-  notOwned: string[];
-  savedV4: string[];
-  priceSource: string;
-  note: string;
-}
+/** The portfolio and positions reads, as they arrive over JSON. */
+export type Portfolio = Json<PortfolioView>;
+export type Positions = Json<PositionsView>;
+export type PositionView = Json<SharedPositionView>;
 
 export interface ChainView {
   id: string;
