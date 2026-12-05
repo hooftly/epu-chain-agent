@@ -5,6 +5,7 @@ import {
   autopilotMayApprove,
   evaluate,
   type Intent,
+  minimumOut,
   ownerMayApprove,
   type PolicyInput,
   type PolicyStep,
@@ -562,5 +563,207 @@ describe("liquidity", () => {
     expect(r.violations).toEqual(["tokenNotAllowed"]);
     expect(ownerMayApprove(r)).toBe(true);
     expect(autopilotMayApprove(policy, r)).toBe(false);
+  });
+});
+
+describe("rebalance", () => {
+  const V3 = mainnet.uniswap.v3PositionManager;
+  const ROUTER = mainnet.uniswap.universalRouter.address;
+  const STRANGER = "0x00000000000000000000000000000000000000e5" as Address;
+  const DAI = mainnet.tokens.find((t) => t.symbol === "DAI")?.address as Address;
+  type Step = Extract<PolicyStep["decoded"], { kind: "liquidity" }>;
+  const call = (over: Partial<Step> = {}): PolicyStep => {
+    const d: Step = {
+      kind: "liquidity",
+      manager: V3,
+      version: "v3",
+      op: "open",
+      tokenId: null,
+      token0: USDC,
+      token1: WETH,
+      hooks: null,
+      liquidity: null,
+      recipients: [ACCOUNT],
+      value: 0n,
+      ...over,
+    };
+    return { to: d.manager, decoded: d };
+  };
+  const swap = {
+    tokenIn: WETH,
+    tokenOut: USDC,
+    amountIn: 2n * 10n ** 17n,
+    quotedOut: 600_000_000n,
+  };
+  const intent: Intent = {
+    kind: "liquidity",
+    op: "rebalance",
+    version: "v3",
+    manager: V3,
+    tokenId: 7n,
+    token0: USDC,
+    token1: WETH,
+    amount0Max: 1_500_000_000n,
+    amount1Max: 5n * 10n ** 17n,
+    swap,
+  };
+  const erc20 = (token: Address, spender: Address, amount: bigint): PolicyStep => ({
+    to: token,
+    decoded: { kind: "erc20Approve", token, spender, amount },
+  });
+  const permit = (token: Address, spender: Address, amount: bigint): PolicyStep => ({
+    to: PERMIT2,
+    decoded: { kind: "permit2Approve", token, spender, amount, expiration: 0 },
+  });
+  const execute = (value = 0n, router = ROUTER): PolicyStep => ({
+    to: router,
+    decoded: { kind: "routerExecute", router, commands: "0x00", deadline: 1n, value },
+  });
+  const remove = call({ op: "remove", tokenId: 7n, liquidity: 5n });
+  const steps = [
+    remove,
+    erc20(WETH, PERMIT2, 2n ** 256n - 1n),
+    permit(WETH, ROUTER, swap.amountIn),
+    execute(),
+    erc20(USDC, V3, intent.amount0Max),
+    erc20(WETH, V3, intent.amount1Max),
+    call(),
+  ];
+  // Withdraw 900 USDC + 0.7 WETH, swap 0.2 WETH for 600 USDC, deposit 1,500 USDC + 0.5 WETH.
+  const perStep = (swapped: Record<string, bigint>) => [
+    { [USDC]: 900_000_000n, [WETH]: 7n * 10n ** 17n },
+    {},
+    {},
+    swapped,
+    {},
+    {},
+    { [USDC]: -1_500_000_000n, [WETH]: -5n * 10n ** 17n },
+  ];
+  const run = (
+    over: {
+      intent?: Intent;
+      steps?: PolicyStep[];
+      deltas?: Record<string, bigint>;
+      swapped?: Record<string, bigint>;
+    } & Partial<PolicyInput> = {},
+  ) => {
+    const { intent: it, steps: st, deltas, swapped, ...rest } = over;
+    return input(
+      it ?? intent,
+      st ?? steps,
+      sim(deltas ?? { [USDC]: 0n, [WETH]: 0n }, {
+        stepDeltas: perStep(swapped ?? { [WETH]: -swap.amountIn, [USDC]: swap.quotedOut }),
+      }),
+      { positionOwner: ACCOUNT, outflowUsd: 0, ...rest },
+    );
+  };
+
+  test("remove, swap and open in the same pool, paying only the account, pass on Autopilot", () => {
+    expect(evaluate(run())).toEqual({ ok: true, violations: [] });
+    expect(autopilotMayApprove(policy, evaluate(run()))).toBe(true);
+    // Without a swap, too, when the withdrawal is already in the new range's ratio.
+    const plain = { ...intent, swap: null };
+    expect(violations(run({ intent: plain, steps: [remove, call()], swapped: {} }))).toEqual([]);
+  });
+
+  test("counts nothing toward the caps; the new deposit counts toward the deposit limit", () => {
+    expect(violations(run({ outflowUsd: 1e9, spentLast24hUsd: 1e9 }))).toEqual([]);
+    const limit = policy.autopilotDepositDailyUsd;
+    expect(violations(run({ depositUsd: 1, depositedLast24hUsd: limit }))).toEqual([
+      "depositLimitExceeded",
+    ]);
+    expect(violations(run({ depositUsd: null }))).toEqual(["valuationUnavailable"]);
+  });
+
+  test("the swap must pay the account at least its minimum, from no more than its input", () => {
+    const floor = minimumOut(swap.quotedOut, policy.maxSlippageBps);
+    expect(violations(run({ swapped: { [WETH]: -swap.amountIn, [USDC]: floor } }))).toEqual([]);
+    expect(violations(run({ swapped: { [WETH]: -swap.amountIn, [USDC]: floor - 1n } }))).toEqual([
+      "outputBelowMinimum",
+    ]);
+    // Paid to someone else: the account's step shows only the input leaving.
+    expect(violations(run({ swapped: { [WETH]: -swap.amountIn } }))).toContain(
+      "outputBelowMinimum",
+    );
+    expect(
+      violations(run({ swapped: { [WETH]: -swap.amountIn - 1n, [USDC]: swap.quotedOut } })),
+    ).toEqual(["unexpectedOutflow"]);
+    expect(
+      violations(run({ swapped: { [WETH]: -swap.amountIn, [USDC]: swap.quotedOut, [DAI]: -1n } })),
+    ).toEqual(["unexpectedOutflow"]);
+  });
+
+  test("the new position may take each token only up to its maximum, and nothing else", () => {
+    // The price moved between the steps: a little of the deposit came from the account.
+    expect(violations(run({ deltas: { [USDC]: 5n, [WETH]: -1n } }))).toEqual([]);
+    expect(violations(run({ deltas: { [USDC]: -intent.amount0Max } }))).toEqual([]);
+    expect(violations(run({ deltas: { [USDC]: -intent.amount0Max - 1n } }))).toEqual([
+      "unexpectedOutflow",
+    ]);
+    expect(violations(run({ deltas: { [DAI]: -1n } }))).toEqual(["unexpectedOutflow"]);
+  });
+
+  test("the steps must be the removal first, the new position last, and the swap between", () => {
+    const shapes: PolicyStep[][] = [
+      [call(), ...steps.slice(1, -1), remove],
+      [remove, ...steps.slice(1, 3), ...steps.slice(4)],
+      [...steps.slice(0, 4), execute(), ...steps.slice(4)],
+      [remove, ...steps.slice(1, -1)],
+      [...steps.slice(0, 3), execute(0n, STRANGER), ...steps.slice(4)],
+      [call({ op: "remove", tokenId: 8n, liquidity: 5n }), ...steps.slice(1)],
+      [...steps.slice(0, -1), call({ op: "add", tokenId: 7n })],
+      [
+        ...steps.slice(0, -1),
+        { to: USDC, decoded: { kind: "erc20Transfer", token: USDC, to: ACCOUNT, amount: 1n } },
+        call(),
+      ],
+    ];
+    for (const st of shapes) expect(violations(run({ steps: st }))).toContain("contractNotAllowed");
+    // A swap the intent does not declare, or one outside the pair.
+    expect(violations(run({ intent: { ...intent, swap: null } }))).toContain("contractNotAllowed");
+    const outside = { ...intent, swap: { ...swap, tokenOut: DAI } };
+    expect(violations(run({ intent: outside }))).toContain("contractNotAllowed");
+    // ETH sent with a swap whose input is not ETH.
+    const paying = [...steps.slice(0, 3), execute(1n), ...steps.slice(4)];
+    expect(violations(run({ steps: paying }))).toContain("contractNotAllowed");
+  });
+
+  test("everything is paid to the account, from a position it owns", () => {
+    const elsewhere = [...steps.slice(0, -1), call({ recipients: [STRANGER] })];
+    expect(violations(run({ steps: elsewhere }))).toEqual(["unexpectedRecipient"]);
+    const away = [call({ op: "remove", tokenId: 7n, recipients: [STRANGER] }), ...steps.slice(1)];
+    expect(violations(run({ steps: away }))).toEqual(["unexpectedRecipient"]);
+    expect(violations(run({ positionOwner: STRANGER }))).toEqual(["unexpectedRecipient"]);
+    expect(violations(run({ positionOwner: null }))).toEqual(["unexpectedRecipient"]);
+  });
+
+  test("approvals go only to the router for the swap's input and the manager for the deposit", () => {
+    const swapped = (step: PolicyStep, at: number) => [
+      ...steps.slice(0, at),
+      step,
+      ...steps.slice(at + 1),
+    ];
+    expect(
+      violations(run({ steps: swapped(permit(WETH, ROUTER, swap.amountIn + 1n), 2) })),
+    ).toEqual(["contractNotAllowed"]);
+    expect(violations(run({ steps: swapped(permit(USDC, ROUTER, 1n), 2) }))).toContain(
+      "unexpectedSpender",
+    );
+    expect(violations(run({ steps: swapped(permit(WETH, STRANGER, 1n), 2) }))).toContain(
+      "unexpectedSpender",
+    );
+    expect(violations(run({ steps: swapped(erc20(USDC, STRANGER, 1n), 4) }))).toContain(
+      "unexpectedSpender",
+    );
+    expect(violations(run({ steps: swapped(erc20(USDC, V3, intent.amount0Max + 1n), 4) }))).toEqual(
+      ["contractNotAllowed"],
+    );
+    // USDC is not the swap's input, so it has no business with Permit2 on a v3 rebalance.
+    expect(violations(run({ steps: swapped(erc20(USDC, PERMIT2, 1n), 4) }))).toContain(
+      "unexpectedSpender",
+    );
+    expect(violations(run({ steps: swapped(erc20(DAI, V3, 1n), 4) }))).toContain(
+      "contractNotAllowed",
+    );
   });
 });

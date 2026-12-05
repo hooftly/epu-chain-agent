@@ -26,16 +26,19 @@ export type Intent =
   | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" }
   | {
       kind: "liquidity";
-      op: "open" | "add" | "remove" | "collect";
+      op: "open" | "add" | "remove" | "collect" | "rebalance";
       version: "v3" | "v4";
       manager: Address;
+      /** The position changed, or for a rebalance the one emptied; null when opening one. */
       tokenId: bigint | null;
       /** The pool's tokens; on v4 the native asset is the zero address. */
       token0: Address;
       token1: Address;
-      /** The most of each token the action may take; zero for remove and collect. */
+      /** The most of each token a deposit may take; zero for remove and collect. */
       amount0Max: bigint;
       amount1Max: bigint;
+      /** A rebalance's swap toward the new range's ratio, exact input; null when it has none. */
+      swap?: { tokenIn: Address; tokenOut: Address; amountIn: bigint; quotedOut: bigint } | null;
     };
 
 export interface PolicyInput {
@@ -131,6 +134,14 @@ export function intentOf(a: PendingAction): Intent {
         token1: a.summary.token1,
         amount0Max: a.summary.amount0Max,
         amount1Max: a.summary.amount1Max,
+        swap: a.summary.rebalance?.swap
+          ? {
+              tokenIn: a.summary.rebalance.swap.tokenIn,
+              tokenOut: a.summary.rebalance.swap.tokenOut,
+              amountIn: a.summary.rebalance.swap.amountIn,
+              quotedOut: a.summary.rebalance.swap.amountOut,
+            }
+          : null,
       };
   }
 }
@@ -399,6 +410,132 @@ function checkLiquidity(
     : new Map();
 }
 
+/**
+ * A rebalance (Req 24.10): empty a position, swap toward the new range's ratio, and open the new
+ * range in the same pool, as one action. The removal comes first and the new position last, each
+ * paying only the account; at most one swap through the pinned router sits between, with approvals
+ * for its input and the deposit only, each no larger than it needs.
+ *
+ * As for an open, the account may part with each of the pair's tokens up to the new position's
+ * maximum, and nothing else. That alone would not catch a swap paying someone else from the
+ * withdrawn funds, so the swap is measured on its own step: it must pay the account at least its
+ * slippage floor, and take no more than its input.
+ */
+function checkRebalance(
+  i: PolicyInput,
+  intent: Extract<Intent, { kind: "liquidity" }>,
+  found: Set<Violation>,
+): Outflows {
+  const { policy, profile, account, sim } = i;
+  const router = profile.uniswap.universalRouter.address;
+  const permit2 = profile.uniswap.permit2;
+  const contracts = policy.allowedContracts[profile.id];
+  const manager =
+    intent.version === "v3" ? profile.uniswap.v3PositionManager : profile.uniswap.v4PositionManager;
+  if (!manager || !eq(intent.manager, manager)) found.add("contractNotAllowed");
+  if (!includes(contracts, intent.manager)) found.add("contractNotAllowed");
+  const pair = [intent.token0, intent.token1];
+  const paid = pair.filter((t) => !eq(t, NATIVE_TOKEN));
+  const swap = intent.swap ?? null;
+  if (
+    swap &&
+    (!includes(pair, swap.tokenIn) ||
+      !includes(pair, swap.tokenOut) ||
+      eq(swap.tokenIn, swap.tokenOut))
+  )
+    found.add("contractNotAllowed");
+  const maxOf = (t: Address) =>
+    eq(t, intent.token0) ? intent.amount0Max : eq(t, intent.token1) ? intent.amount1Max : 0n;
+  const steps = i.action.steps;
+  let removes = 0;
+  let opens = 0;
+  let swaps = 0;
+  for (const [k, { to, decoded: d }] of steps.entries()) {
+    switch (d.kind) {
+      case "liquidity": {
+        const sameToken = (a: Address | null, b: Address) => a === null || eq(a, b);
+        const samePool =
+          eq(to, intent.manager) &&
+          eq(d.manager, intent.manager) &&
+          d.version === intent.version &&
+          sameToken(d.token0, intent.token0) &&
+          sameToken(d.token1, intent.token1) &&
+          (d.hooks === null || BigInt(d.hooks) === 0n);
+        if (d.op === "remove" && k === 0) {
+          removes++;
+          if (!samePool || d.tokenId !== intent.tokenId || d.value !== 0n)
+            found.add("contractNotAllowed");
+        } else if (d.op === "open" && k === steps.length - 1) {
+          opens++;
+          if (!samePool || d.tokenId !== null || d.value > maxOf(NATIVE_TOKEN as Address))
+            found.add("contractNotAllowed");
+        } else {
+          found.add("contractNotAllowed");
+        }
+        if (d.recipients.some((r) => !eq(r, account))) found.add("unexpectedRecipient");
+        break;
+      }
+      case "routerExecute": {
+        swaps++;
+        if (!swap || !eq(to, router) || !eq(d.router, router) || !includes(contracts, router)) {
+          found.add("contractNotAllowed");
+          break;
+        }
+        const native = eq(swap.tokenIn, NATIVE_TOKEN) ? swap.amountIn : 0n;
+        if (d.value > native) found.add("contractNotAllowed");
+        // What this step alone moved: at least the minimum out, no more than the amount in, and
+        // nothing else spent.
+        const own = Object.entries(sim.stepDeltas[k] ?? {});
+        const out = own.find(([t]) => eq(t, swap.tokenOut))?.[1] ?? 0n;
+        if (out < minimumOut(swap.quotedOut, policy.maxSlippageBps))
+          found.add("outputBelowMinimum");
+        for (const [t, delta] of own)
+          if (delta < 0n && (!eq(t, swap.tokenIn) || -delta > swap.amountIn))
+            found.add("unexpectedOutflow");
+        break;
+      }
+      case "erc20Approve": {
+        if (!eq(to, d.token) || !includes(paid, d.token)) found.add("contractNotAllowed");
+        const forSwap = swap !== null && eq(d.token, swap.tokenIn);
+        if (eq(d.spender, permit2)) {
+          // Permit2 takes the swap's input, and a v4 deposit; what it may pass on is bounded.
+          if (!forSwap && intent.version !== "v4") found.add("unexpectedSpender");
+        } else if (intent.version === "v3" && eq(d.spender, intent.manager)) {
+          if (d.amount !== 0n && d.amount > maxOf(d.token)) found.add("contractNotAllowed");
+        } else {
+          found.add("unexpectedSpender");
+        }
+        break;
+      }
+      case "permit2Approve": {
+        if (!eq(to, permit2) || !includes(contracts, permit2)) found.add("contractNotAllowed");
+        if (!includes(paid, d.token)) found.add("unexpectedSpender");
+        if (eq(d.spender, router)) {
+          if (!swap || !eq(d.token, swap.tokenIn)) found.add("unexpectedSpender");
+          else if (d.amount > swap.amountIn) found.add("contractNotAllowed");
+        } else if (intent.version === "v4" && eq(d.spender, intent.manager)) {
+          if (d.amount > maxOf(d.token)) found.add("contractNotAllowed");
+        } else {
+          found.add("unexpectedSpender");
+        }
+        break;
+      }
+      default:
+        found.add("contractNotAllowed");
+    }
+  }
+  if (removes !== 1 || opens !== 1 || swaps !== (swap ? 1 : 0)) found.add("contractNotAllowed");
+  if (!(i.positionOwner && eq(i.positionOwner, account))) found.add("unexpectedRecipient");
+  const tokens = policy.allowedTokens[profile.id];
+  if (!includes(tokens, intent.token0) || !includes(tokens, intent.token1)) {
+    found.add("tokenNotAllowed");
+  }
+  return new Map([
+    [intent.token0.toLowerCase(), intent.amount0Max],
+    [intent.token1.toLowerCase(), intent.amount1Max],
+  ]);
+}
+
 /** Check an action against the Policy. Pure; returns every violation, in a fixed order. */
 export function evaluate(i: PolicyInput): PolicyResult {
   const { policy, profile, action, sim } = i;
@@ -426,7 +563,10 @@ export function evaluate(i: PolicyInput): PolicyResult {
       outflows = checkRevoke(i, intent, found);
       break;
     case "liquidity":
-      outflows = checkLiquidity(i, intent, found);
+      outflows =
+        intent.op === "rebalance"
+          ? checkRebalance(i, intent, found)
+          : checkLiquidity(i, intent, found);
       break;
   }
 
@@ -457,7 +597,10 @@ export function evaluate(i: PolicyInput): PolicyResult {
   }
 
   // Deposits count nothing toward the caps, but Autopilot signs only so much of them a day.
-  if (intent.kind === "liquidity" && (intent.op === "open" || intent.op === "add")) {
+  if (
+    intent.kind === "liquidity" &&
+    (intent.op === "open" || intent.op === "add" || intent.op === "rebalance")
+  ) {
     if (!isUsd(i.depositUsd) || !isUsd(i.depositedLast24hUsd)) {
       found.add("valuationUnavailable");
     } else {

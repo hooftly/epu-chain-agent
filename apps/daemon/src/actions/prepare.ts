@@ -71,11 +71,21 @@ export type Draft = PendingAction extends infer A
  * through Permit2. A liquidity action approves the v3 position manager, or Permit2 and then the
  * v4 PositionManager through it. Any approval from another kind is foreign (Req 23.7).
  */
-export function spendersFor(a: Pick<PendingAction, "kind" | "summary">): ExpectedSpenders {
+export function spendersFor(
+  a: Pick<PendingAction, "kind" | "summary">,
+  profile: ChainProfile,
+): ExpectedSpenders {
   if (a.kind === "swap") return {};
   if (a.kind === "liquidity") {
     const s = a.summary as Extract<PendingAction, { kind: "liquidity" }>["summary"];
-    return s.version === "v3" ? { erc20: [s.manager], permit2: [] } : { permit2: [s.manager] };
+    // A rebalance's swap also approves Permit2, and the router through it.
+    const router = s.rebalance?.swap ? [profile.uniswap.universalRouter.address] : [];
+    return s.version === "v3"
+      ? {
+          erc20: router.length ? [s.manager, profile.uniswap.permit2] : [s.manager],
+          permit2: router,
+        }
+      : { permit2: [s.manager, ...router] };
   }
   return { erc20: [], permit2: [] };
 }
@@ -194,7 +204,7 @@ export async function depositValueUsd(
 ): Promise<number | null> {
   if (a.kind !== "liquidity") return 0;
   const s = a.summary as Extract<PendingAction, { kind: "liquidity" }>["summary"];
-  if (s.op !== "open" && s.op !== "add") return 0;
+  if (s.op !== "open" && s.op !== "add" && s.op !== "rebalance") return 0;
   const [v0, v1] = await Promise.all([
     quoteValueUsd(app, a.account, s.token0, s.decimals0, BigInt(s.amount0Max)),
     quoteValueUsd(app, a.account, s.token1, s.decimals1, BigInt(s.amount1Max)),
@@ -294,7 +304,13 @@ export async function finishAction<D extends Draft>(
     if (s.chainId !== profile.chainId)
       throw new AppError("ChainIdMismatch", "a step is for another chain");
   }
-  const sim = await simulateBundle(client, profile, draft.account, draft.steps, spendersFor(draft));
+  const sim = await simulateBundle(
+    client,
+    profile,
+    draft.account,
+    draft.steps,
+    spendersFor(draft, profile),
+  );
   const tokens = await labelTokens(app, [...namedTokens(draft), ...Object.keys(sim.deltas)]);
   const { result } = await policyCheck(app, draft, sim);
   return { ...draft, sim, tokens, policy: result, status: "prepared" } as unknown as ActionOf<
