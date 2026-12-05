@@ -48,7 +48,7 @@ function input(
     now: 1_000,
     action: { steps, intent, expiresAt: 2_000 },
     sim: s,
-    outflowUsdTwap: 10,
+    outflowUsd: 10,
     spentLast24hUsd: 0,
     depositUsd: 10,
     depositedLast24hUsd: 0,
@@ -153,13 +153,11 @@ describe("send", () => {
       allowedTokens: { mainnet: (policy.allowedTokens.mainnet ?? []).filter((t) => t !== USDC) },
     };
     expect(violations({ ...ok, policy: noUsdc })).toEqual(["tokenNotAllowed"]);
-    expect(violations({ ...ok, outflowUsdTwap: policy.perTxCapUsd + 1 })).toEqual([
-      "perTxCapExceeded",
-    ]);
+    expect(violations({ ...ok, outflowUsd: policy.perTxCapUsd + 1 })).toEqual(["perTxCapExceeded"]);
     expect(violations({ ...ok, spentLast24hUsd: policy.dailyCapUsd })).toEqual([
       "dailyCapExceeded",
     ]);
-    expect(violations({ ...ok, outflowUsdTwap: null })).toEqual(["valuationUnavailable"]);
+    expect(violations({ ...ok, outflowUsd: null })).toEqual(["valuationUnavailable"]);
   });
 
   test("Property 7: a passing send moves at most its amount, only to its recipient", () => {
@@ -219,7 +217,7 @@ describe("call", () => {
       { nftTransfers: [{ contract: target, tokenId: 1n, direction: "out" }] },
     );
     expect(violations(input(intent, [step], nftOut))).toEqual(["ownerApprovalOnly"]);
-    expect(violations(input(intent, [step], nftOut, { outflowUsdTwap: null }))).toEqual([
+    expect(violations(input(intent, [step], nftOut, { outflowUsd: null }))).toEqual([
       "valuationUnavailable",
       "ownerApprovalOnly",
     ]);
@@ -250,7 +248,7 @@ describe("revoke", () => {
   };
 
   test("an approval of zero passes and counts nothing toward the caps", () => {
-    const i = input(intent, [step], sim({}), { outflowUsdTwap: null, spentLast24hUsd: 1e9 });
+    const i = input(intent, [step], sim({}), { outflowUsd: null, spentLast24hUsd: 1e9 });
     expect(evaluate(i)).toEqual({ ok: true, violations: [] });
   });
 
@@ -316,7 +314,7 @@ describe("wrap and unwrap", () => {
   });
 
   test("count nothing toward the caps, and need the wrapped token allowed", () => {
-    const over = { outflowUsdTwap: null, spentLast24hUsd: 1e9 };
+    const over = { outflowUsd: null, spentLast24hUsd: 1e9 };
     expect(violations(input(wrap, [wrapStep], sim({ [NATIVE]: -100n }), over))).toEqual([]);
     const noWeth = {
       ...policy,
@@ -368,7 +366,7 @@ describe("liquidity", () => {
     decoded: { kind: "erc20Approve", token, spender, amount: 3_000_000n },
   });
   const spends = sim({ [USDC]: -2_000_000n, [WETH]: -(10n ** 18n) });
-  const ok = input(open, [approve(USDC, V3), call()], spends, { outflowUsdTwap: 0 });
+  const ok = input(open, [approve(USDC, V3), call()], spends, { outflowUsd: 0 });
 
   test("opening a v3 position with approvals to the position manager passes on Autopilot", () => {
     expect(evaluate(ok)).toEqual({ ok: true, violations: [] });
@@ -376,7 +374,7 @@ describe("liquidity", () => {
   });
 
   test("counts nothing toward the caps, however large", () => {
-    expect(violations({ ...ok, outflowUsdTwap: 1e9, spentLast24hUsd: 1e9 })).toEqual([]);
+    expect(violations({ ...ok, outflowUsd: 1e9, spentLast24hUsd: 1e9 })).toEqual([]);
   });
 
   test("Autopilot deposits up to its daily limit; past it, or unvalued, the owner decides", () => {

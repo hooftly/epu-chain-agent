@@ -222,7 +222,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 5. Prepare Tools SHALL NOT sign or broadcast.
 6. A Pending Action SHALL settle entirely onchain in the transactions it contains. Prepare Tools SHALL NOT create off-chain orders, such as signed intents that a third party fills later.
 7. *(Should)* WHEN no Trading API key is configured, the Trading API does not support the chain, or the chain is a fork, THE prepare-swap Tool SHALL build the swap itself from the onchain quote (10.4). It SHALL use only the Universal Router commands and approvals the decoder already accepts, and the swap SHALL pass the same simulation and Policy checks as one from the Trading API.
-8. IF an onchain quote returns more than 5% less value than it takes, valued at the 30-minute TWAP, or either side cannot be valued at the TWAP, THEN THE Daemon SHALL refuse to quote or prepare it, because the pool may be thin or pushed off price.
+8. IF an onchain quote moves the price by more than 5% along its route, measured against a quote of the same route at a thousandth of the amount, THEN THE Daemon SHALL refuse to quote or prepare it, because the pools are too thin for the amount.
 9. Every quote and Pending Action SHALL say whether its route came from the Trading API or from the Daemon's own onchain quote.
 
 ### Requirement 12: Approval and signing
@@ -408,7 +408,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
    - any token, Permit2 or NFT operator approval it would grant.
 7. IF a contract call would grant any approval, THEN THE Daemon SHALL refuse it.
 8. A revoke SHALL only set an allowance to zero. A wrap or unwrap SHALL only convert between the native asset and the wrapped native token. Autopilot MAY approve either within the Policy.
-9. Sends and contract calls SHALL count their outflow, valued at the 30-minute TWAP, toward the per-transaction and daily caps. Wraps, unwraps and revokes SHALL count nothing.
+9. Swaps, sends and contract calls SHALL count their outflow toward the per-transaction and daily caps, each token valued by quoting that amount of it into the reference stablecoin, from the source a swap would use. Wraps, unwraps and revokes SHALL count nothing.
 
 ### Requirement 24: Liquidity positions
 

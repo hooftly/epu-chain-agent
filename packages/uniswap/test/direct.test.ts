@@ -155,7 +155,10 @@ type Answer = { amount: bigint; sqrtAfter?: bigint[] } | "revert" | "empty";
  * A chain with three pools (UNI/USDC 0.3%, UNI/WETH 0.3%, WETH/USDC 0.05%) and a QuoterV2 whose
  * answers the test scripts per path. `failWith` makes the quote call itself fail.
  */
-function scriptedChain(answer: (path: Hex, exactIn: boolean) => Answer, failWith?: unknown) {
+function scriptedChain(
+  answer: (path: Hex, exactIn: boolean, amount: bigint) => Answer,
+  failWith?: unknown,
+) {
   const key = (a: Address, b: Address, fee: number) =>
     `${[a.toLowerCase(), b.toLowerCase()].sort().join()}:${fee}`;
   const pools: Record<string, Address> = {
@@ -187,7 +190,7 @@ function scriptedChain(answer: (path: Hex, exactIn: boolean) => Answer, failWith
         const [path, amount] = q.args as [Hex, bigint];
         const exactIn = q.functionName === "quoteExactInput";
         seen.push({ path, amount, exactIn });
-        const a = answer(path, exactIn);
+        const a = answer(path, exactIn, amount);
         if (a === "revert") return { success: false, returnData: "0x" as Hex };
         if (a === "empty") return { success: true, returnData: "0x" as Hex };
         return {
@@ -237,8 +240,13 @@ describe("quoting onchain", () => {
       maximumIn: 1_000n,
       blockNumber: 100n,
     });
-    // ETH is quoted as WETH, in swap order.
-    expect(seen).toEqual([{ path: encodePath(q.hops), amount: 1_000n, exactIn: true }]);
+    // ETH is quoted as WETH, in swap order; then the same path at a thousandth, for the price
+    // impact, which is too small to measure here.
+    expect(seen).toEqual([
+      { path: encodePath(q.hops), amount: 1_000n, exactIn: true },
+      { path: encodePath(q.hops), amount: 1n, exactIn: true },
+    ]);
+    expect(q.priceImpactPct).toBeNull();
     expect(q.hops[0]).toMatchObject({ tokenIn: WETH, tokenOut: USDC, fee: 500 });
   });
 
@@ -251,7 +259,32 @@ describe("quoting onchain", () => {
       minimumOut: 2_000n,
       maximumIn: maximumInFor(1_000n, 50),
     });
-    expect(seen).toEqual([{ path: encodeReversedPath(q.hops), amount: 2_000n, exactIn: false }]);
+    expect(seen).toEqual([
+      { path: encodeReversedPath(q.hops), amount: 2_000n, exactIn: false },
+      { path: encodeReversedPath(q.hops), amount: 2n, exactIn: false },
+    ]);
+  });
+
+  test("the price impact compares the swap's rate with a probe's at a thousandth of the size", async () => {
+    const E18 = 10n ** 18n;
+    // 2,000 USDC units per unit of ETH for the probe; 3% less for the whole swap.
+    const exactIn = scriptedChain((_p, _e, amount) => ({
+      amount: amount === E18 ? 1_940n * E18 : 2_000n * amount,
+    }));
+    const q = await quoteDirect(exactIn.client, mainnet, quoteInput(NATIVE_TOKEN, USDC, true, E18));
+    expect(exactIn.seen.map((s) => s.amount)).toEqual([E18, E18 / 1_000n]);
+    expect(q.priceImpactPct).toBe(3);
+    // Exact output: the whole swap costs 3% more input per unit out than the probe.
+    const out = 2_000n * E18;
+    const exactOut = scriptedChain((_p, _e, amount) => ({
+      amount: amount === out ? (E18 * 103n) / 100n : amount / 2_000n,
+    }));
+    const r = await quoteDirect(
+      exactOut.client,
+      mainnet,
+      quoteInput(NATIVE_TOKEN, USDC, false, out),
+    );
+    expect(r.priceImpactPct).toBeCloseTo(2.91, 2);
   });
 
   test("the route through WETH wins when it returns more", async () => {

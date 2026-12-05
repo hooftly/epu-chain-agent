@@ -221,11 +221,20 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
     expect((await balanceOf(USDC)) - usdc).toBeGreaterThanOrEqual(prepared.summary.minimumOut);
   }, 180_000);
 
-  test("a quote far off the 30-minute average price is refused before anything is prepared", async () => {
+  test("a quote that moves the price past the limit is refused before anything is prepared", async () => {
     // Thousands of ETH move the UNI pools well past the 5% limit.
     await expect(
       quoteSwap(h.app, { tokenIn: "ETH", tokenOut: "UNI", amount: "3000", side: "exactIn" }),
-    ).rejects.toThrow("30-minute average price");
+    ).rejects.toThrow(/moves the price [\d.]+% for this amount, more than the 5% allowed/);
+    // A small one barely moves it, and says by how much.
+    const { quote } = await quoteSwap(h.app, {
+      tokenIn: "ETH",
+      tokenOut: "UNI",
+      amount: "0.1",
+      side: "exactIn",
+    });
+    expect(quote.priceImpactPct).not.toBeNull();
+    expect(quote.priceImpactPct as number).toBeLessThan(1);
   }, 60_000);
 
   test("the activity log has the trail and no RPC URL", () => {
