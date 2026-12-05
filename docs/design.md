@@ -560,7 +560,7 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 |---|---|---|---|---|
 | `get_status` | read | – | lock and pause state, mode, active profile and account, Policy summary | 13 |
 | `list_chains` | read | – | profiles with `fork` flag | 2 |
-| `get_portfolio` | read | `{ chain? }` | balances, spot USD, total, block, price source | 10.1–10.2 |
+| `get_portfolio` | read | `{ chain? }` | balances, spot USD, total, block, price source, the assets counted (`tracked`) | 10.1–10.2 |
 | `find_token` | read | `{ query, chain? }` | matches from profile tokens, or `symbol()` and `decimals()` for an address | 10.5 |
 | `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity | 10.5 |
 | `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key | 10.3–10.4, 11.9 |
@@ -712,14 +712,14 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
 ### UI (`apps/web`)
 
 - **Layout:**
-  - **Left column:** conversations, plus a "New conversation" button with a Model Connection picker that shows availability reasons.
+  - **Left column:** conversations, plus a "New conversation" button with a Model Connection picker that shows availability reasons. Below them, links to the Portfolio page, Activity and Settings.
   - **Center:** the chat. Tool records render as cards and charts, keyed by record ID.
   - **Right panel:**
     - wallet state (Sealed, Locked or Unlocked, with Lock and Unlock buttons);
     - Approval Mode;
     - a Pause button;
     - pending approvals;
-    - portfolio total.
+    - portfolio total and the six largest holdings. When there are more, a **View all N assets** button opens the Portfolio page, so a cut list never passes for the whole portfolio (Req 22.5).
 - **Settings:**
   - Chains;
   - Secrets (write-only fields);
@@ -727,6 +727,12 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - Policy (loosening asks for the password inline);
   - Connections (OpenAI-compatible sources, Anthropic key).
 - **Activity view:** filterable by type.
+- **Portfolio page** (Req 22). It reads `GET /api/owner/portfolio`, the same read as the panel, and reloads when an action is confirmed.
+  - Every holding: symbol, amount, price, value and share of the total, largest first. Unpriced holdings come last, marked "no price".
+  - The share is drawn as a bar in its row, so the table is also the allocation view.
+  - The total, chain, fork badge, block and price source.
+  - A note naming the tracked assets (`tracked` in the portfolio read): the native asset and the Chain Profile's tokens. Other tokens in the wallet are not counted, and the note says so.
+  - It opens in the main area. A **Back** button returns to the view it was opened from.
 - **Approval card:**
   - each decoded step in plain words;
   - the simulated deltas;

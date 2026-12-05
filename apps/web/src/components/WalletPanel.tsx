@@ -1,10 +1,13 @@
-import { Copy, Lock, LockOpen, Pause, Play, RefreshCw, ShieldOff } from "lucide-react";
+import { ArrowRight, Copy, Lock, LockOpen, Pause, Play, RefreshCw, ShieldOff } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, type PendingAction, type Portfolio } from "../api.ts";
 import { short, usd } from "../format.ts";
-import { useApp, useEvents } from "../state.tsx";
+import { portfolioFrom, useApp, useEvents } from "../state.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { Badge, Button, Empty, ErrorText, PasswordForm } from "./ui.tsx";
+
+/** Holdings listed in the panel; the rest are on the Portfolio page. */
+const PANEL_HOLDINGS = 6;
 
 const WALLET = {
   sealed: { label: "Sealed", tone: "neutral" as const, icon: ShieldOff },
@@ -13,7 +16,7 @@ const WALLET = {
 };
 
 export function WalletPanel() {
-  const { status, activeChain, refresh } = useApp();
+  const { status, activeChain, refresh, view, setView } = useApp();
   const [pending, setPending] = useState<PendingAction[]>([]);
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
   const [portfolioError, setPortfolioError] = useState<unknown>(null);
@@ -225,13 +228,22 @@ export function WalletPanel() {
           <>
             <div className="big-number">{usd(portfolio.totalUsd)}</div>
             <ul className="holdings">
-              {portfolio.holdings.slice(0, 6).map((h) => (
+              {portfolio.holdings.slice(0, PANEL_HOLDINGS).map((h) => (
                 <li key={h.address}>
                   <span>{h.symbol}</span>
                   <span className="muted">{usd(h.valueUsd)}</span>
                 </li>
               ))}
             </ul>
+            {portfolio.holdings.length > PANEL_HOLDINGS ? (
+              <button
+                type="button"
+                className="link-btn view-all"
+                onClick={() => setView(portfolioFrom(view))}
+              >
+                View all {portfolio.holdings.length} assets <ArrowRight size={13} />
+              </button>
+            ) : null}
             <div className="muted small">at block {portfolio.blockNumber}</div>
           </>
         ) : portfolioError ? (

@@ -50,6 +50,8 @@ export interface Portfolio {
     valueUsd: number | null;
   }[];
   priceSource: string;
+  /** Every asset counted, held or not: the native asset first, then the profile's tokens. */
+  tracked: string[];
 }
 
 export interface ChainView {

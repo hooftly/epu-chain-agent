@@ -567,6 +567,65 @@ button:focus-visible {
   max-width: 880px;
   width: 100%;
 }
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.page-head h2 {
+  margin: 0;
+}
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+/* portfolio page */
+.portfolio-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 16px;
+}
+.portfolio-table td {
+  vertical-align: middle;
+  padding: 7px 6px;
+}
+.token-cell {
+  font-weight: 600;
+}
+.share-col {
+  width: 32%;
+}
+.share {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.share-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.share-fill {
+  display: block;
+  height: 100%;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.share-pct {
+  min-width: 44px;
+  text-align: right;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.tracked-note {
+  margin: 12px 0 0;
+}
 
 /* panel */
 .panel-section {
@@ -615,6 +674,13 @@ button:focus-visible {
   justify-content: space-between;
   padding: 3px 0;
   font-variant-numeric: tabular-nums;
+}
+.view-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  font-size: 13px;
 }
 
 /* chat */
