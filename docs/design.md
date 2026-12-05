@@ -519,7 +519,11 @@ export function prepareRebalance(app, { version, positionId, range }, sessionId)
 **Sizing a deposit.** The pool is the v3 or hookless v4 pool for the pair at the fee asked. Otherwise it is the v3 pool holding the most of both tokens (`deepestByReserves`, the largest product of its two balances; in-range liquidity is not used, since a narrow position at the current price inflates it cheaply), or the v4 pool with the most liquidity.
 - Minimum and maximum prices are prices of `tokenA` in `tokenB`. A percentage is taken either side of the current price. The range is rounded to the pool's tick spacing, and is at least one spacing wide.
 - With one amount, the other is what the range needs at the current price.
-- On v4, the liquidity is the smallest that both amounts afford anywhere in the slippage band. The maximum amounts are what that liquidity could cost anywhere in the band (`sqrtPriceBounds` and `maxAmountsForLiquidity`), so v4 deposits have maximums and no minimums.
+- On v4 the liquidity is fixed in advance, and a deposit has maximums and no minimums. The maximums are what the liquidity could cost anywhere in the slippage band (`sqrtPriceBounds` and `maxAmountsForLiquidity`).
+  - An opening or addition takes the liquidity the amounts buy at the current price, as on v3, so it deposits the amounts given. Its maximums can then be above them.
+  - If the account cannot pay those maximums, the liquidity is instead the most the amounts afford anywhere in the band, which keeps the maximums within the amounts given.
+  - A rebalance always sizes the second way, because it can spend only what the removal and the swap pay.
+  - The Autopilot deposit limit values a deposit at its maximums, so the band's headroom counts too.
 - On v3, the desired amounts are the given ones. The minimums are what the deposit takes at the edges of the band (`minAmountsForDesired`).
 - A withdrawal's minimums are `minAmountsForLiquidity` at the edges of the band.
 - The balance is checked first. Too little WETH for a v3 deposit suggests `prepare_wrap`.
