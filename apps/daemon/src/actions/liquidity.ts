@@ -5,11 +5,13 @@ import {
   type ChainProfile,
   type LiquiditySummary,
   NATIVE_TOKEN,
+  type RebalanceDetail,
   type TokenInfo,
   type TxRequest,
 } from "@epu-chain/shared";
 import {
   amountsForLiquidity,
+  buildDirectSwap,
   decodeStep,
   deepestByReserves,
   directApprovals,
@@ -25,9 +27,11 @@ import {
   type Position,
   poolToken,
   priceFromSqrt,
+  quoteDirect,
   sqrtPriceBounds,
   sqrtRatioAtTick,
   TICK_SPACINGS,
+  tickAtSqrtRatio,
   tickBounds,
   v3Approvals,
   v3IncreaseData,
@@ -49,6 +53,7 @@ import {
   newActionId,
   OWNER_OF_ABI,
   parseAmount,
+  refuseHighImpact,
 } from "./prepare.ts";
 import { resolveToken } from "./tokens.ts";
 
@@ -77,7 +82,7 @@ export interface PoolState {
   tick: number;
   /** The pool's liquidity at the current price. */
   liquidity: bigint;
-  /** The v3 pool's address, or the v4 pool's ID; absent for a pool read from a position. */
+  /** The v3 pool's address, or the v4 pool's ID. */
   id?: Hex;
 }
 
@@ -526,13 +531,15 @@ function summaryOf(
     | "priceUpper"
     | "price"
     | "market"
-  >,
+    | "rebalance"
+  > & { rebalance?: RebalanceDetail | null },
   market: MarketCheck | null = null,
 ): LiquiditySummary {
   const r = rangePrices(profile, t0, t1, { ...s, ...pool });
   const m = market && orient(market, r.flip);
   return {
     ...s,
+    rebalance: s.rebalance ?? null,
     market: m && { price: sig(m.mid), low: sig(m.low), high: sig(m.high), source: m.source },
     version: pool.version,
     manager: pool.manager,
@@ -845,6 +852,7 @@ async function positionPool(
     sqrtPriceX96: p.sqrtPriceX96,
     tick: p.tick,
     liquidity,
+    id: p.pool as Hex,
   };
 }
 
@@ -1023,4 +1031,234 @@ export async function prepareRemove(
   return draftOf(app, sessionId, account, profile, summary, [
     step(profile, account, pool.manager, data),
   ]);
+}
+
+/** Below this share of the position's value, a rebalance does not swap. */
+const MIN_SWAP_SHARE = 0.001;
+
+/**
+ * Rebalance a position (Req 24.10): empty it, swap toward the ratio the new range needs at the
+ * current price, and open the new range in the same pool, as one action the owner approves once.
+ *
+ * The swap and the new position are sized from what emptying the position pays at the current
+ * price, fees included, and from the swap's minimum output. The new position takes at most the
+ * amounts shown, as an open would; if the price moves before the last step, part of it may come
+ * from the account's balance, or the step reverts and everything stays in the account. The swap
+ * uses the direct route, whose calldata is built here; the Trading API quotes a swap from funds
+ * the account holds now, which these are not yet. When the swap runs through this pool, the new
+ * deposit is sized at the price the quoter says the pool is left at, and the market check uses
+ * that price too, so a swap that pushes the pool off the market is refused.
+ */
+export async function prepareRebalance(
+  app: App,
+  req: { version: "v3" | "v4"; positionId: string; range: RangeRequest },
+  sessionId: string | null,
+): Promise<ActionOf<"liquidity">> {
+  const { account, client, profile } = await context(app);
+  const id = BigInt(req.positionId);
+  const p = await ownedPosition(app, req.version, id);
+  if (p.liquidity === 0n)
+    throw new AppError("BadRequest", `${req.version} position #${id} holds no liquidity to move`);
+  const pool = await positionPool(client, profile, p);
+  const names = await labels(client, profile, pool);
+  const symbols: [string, string] = [names.t0.symbol, names.t1.symbol];
+  const bps = app.policy().maxSlippageBps;
+
+  // The new range, with prices read as base per quote, as the position is shown.
+  const baseIs0 = !quoteIsToken0(profile, names.t0, names.t1);
+  const { tickLower, tickUpper } = rangeTicks(req.range, pool, baseIs0);
+  if (tickLower === p.tickLower && tickUpper === p.tickUpper)
+    throw new AppError("BadRequest", `${req.version} position #${id} already has that range`);
+
+  // 1. Empty the position, with minimums from the Policy's slippage as for any removal.
+  const [sa, sb] = [sqrtRatioAtTick(p.tickLower), sqrtRatioAtTick(p.tickUpper)];
+  const out = amountsForLiquidity(pool.sqrtPriceX96, sa, sb, p.liquidity);
+  const outMin = minAmountsForLiquidity(pool.sqrtPriceX96, sa, sb, p.liquidity, bps);
+  const removeData =
+    pool.version === "v3"
+      ? v3RemoveData({
+          tokenId: id,
+          liquidity: p.liquidity,
+          amount0Min: outMin.amount0,
+          amount1Min: outMin.amount1,
+          recipient: account,
+          deadline: deadline(),
+        })
+      : v4RemoveData({
+          key: pool.key,
+          tokenId: id,
+          liquidity: p.liquidity,
+          amount0Min: outMin.amount0,
+          amount1Min: outMin.amount1,
+          recipient: account,
+          deadline: deadline(),
+        });
+  // What it pays at the current price with its fees, less a hair for rounding.
+  const keep = (x: bigint) => x - x / 10_000n;
+  const g0 = keep(out.amount0 + p.fees0);
+  const g1 = keep(out.amount1 + p.fees1);
+
+  // 2. Swap toward the new range's ratio at the current price, valued in token1's base units.
+  const P = pool.sqrtPriceX96;
+  const price = (Number(P) / 2 ** 96) ** 2;
+  const unit = amountsForLiquidity(
+    P,
+    sqrtRatioAtTick(tickLower),
+    sqrtRatioAtTick(tickUpper),
+    10n ** 24n,
+  );
+  const [u0, u1] = [Number(unit.amount0), Number(unit.amount1)];
+  const value = Number(g0) * price + Number(g1);
+  const want0 = (value * u0) / (u0 * price + u1);
+  const sell0 = Number(g0) - want0;
+  const sellValue = sell0 > 0 ? sell0 * price : -sell0 * price;
+  let swapDetail: RebalanceDetail["swap"] = null;
+  let h0 = g0;
+  let h1 = g1;
+  let postPool: PoolState = pool;
+  const steps: TxRequest[] = [step(profile, account, pool.manager, removeData)];
+  if (value > 0 && sellValue / value >= MIN_SWAP_SHARE) {
+    const zeroFor1 = sell0 > 0;
+    const amountIn = zeroFor1
+      ? BigInt(Math.floor(Math.min(sell0, Number(g0))))
+      : BigInt(Math.floor(Math.min(-sell0 * price, Number(g1))));
+    const [tokenIn, tokenOut] = zeroFor1
+      ? [pool.key.currency0, pool.key.currency1]
+      : [pool.key.currency1, pool.key.currency0];
+    const quote = await quoteDirect(client, profile, {
+      type: "EXACT_INPUT",
+      amount: amountIn,
+      tokenIn,
+      tokenOut,
+      chainId: profile.chainId,
+      swapper: account,
+      slippageBps: bps,
+    });
+    refuseHighImpact(quote);
+    if (zeroFor1) {
+      h0 = g0 - amountIn;
+      h1 = g1 + quote.minimumOut;
+    } else {
+      h1 = g1 - amountIn;
+      h0 = g0 + quote.minimumOut;
+    }
+    // The pool's price after the swap, when the route runs through it.
+    const k = quote.hops.findIndex((h) => pool.id !== undefined && eq(h.pool, pool.id));
+    const after = k >= 0 ? quote.sqrtPricesAfter[k] : undefined;
+    if (after) postPool = { ...pool, sqrtPriceX96: after, tick: tickAtSqrtRatio(after) };
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    const routerDeadline = deadline();
+    steps.push(
+      ...(await directApprovals(client, profile, {
+        account,
+        token: tokenIn,
+        amount: amountIn,
+        deadline: routerDeadline,
+        now,
+      })),
+      buildDirectSwap(profile, quote, { account, deadline: routerDeadline }),
+    );
+    const [inInfo, outInfo] = zeroFor1 ? [names.t0, names.t1] : [names.t1, names.t0];
+    swapDetail = {
+      tokenIn,
+      tokenOut,
+      symbolIn: inInfo.symbol,
+      symbolOut: outInfo.symbol,
+      decimalsIn: inInfo.decimals,
+      decimalsOut: outInfo.decimals,
+      amountIn,
+      amountOut: quote.amountOut,
+      minimumOut: quote.minimumOut,
+      priceImpactPct: quote.priceImpactPct,
+      route: quote.routeString,
+    };
+  }
+
+  // 3. Open the new range with what the account then holds from the position, at the price the
+  // pool is left at.
+  const size = sizeDeposit(postPool, tickLower, tickUpper, h0, h1, bps, symbols);
+  const market = await quoteMarket(app, client, profile, account, postPool, size.expected, names);
+  if (!market.ok) {
+    const shown = orient(market, !baseIs0);
+    const [base, quote] = baseIs0 ? symbols : [symbols[1], symbols[0]];
+    throw new AppError(
+      "BadRequest",
+      `${swapDetail ? "after the swap, " : ""}this pool's price would be ${sig(shown.price)} ${quote} per ${base}, ${offPct(shown).toFixed(2)}% from the market's ${sig(shown.mid)}, more than the ${(market.tolerance * 100).toFixed(2)}% its fee and the slippage limit allow. The app will not rebalance into it now; try a range that needs a smaller swap`,
+    );
+  }
+  const approvals = await depositApprovals(client, profile, account, postPool, size.max);
+  // A v4 deposit and the swap may both need the same ERC-20 allowance to Permit2.
+  for (const a of approvals)
+    if (!steps.some((s) => eq(s.to, a.to) && s.data === a.data)) steps.push(a);
+  if (pool.version === "v3") {
+    steps.push(
+      step(
+        profile,
+        account,
+        pool.manager,
+        v3MintData({
+          token0: pool.key.currency0,
+          token1: pool.key.currency1,
+          fee: pool.key.fee,
+          tickLower,
+          tickUpper,
+          amount0Desired: size.max.amount0,
+          amount1Desired: size.max.amount1,
+          amount0Min: size.min.amount0,
+          amount1Min: size.min.amount1,
+          recipient: account,
+          deadline: deadline(),
+        }),
+      ),
+    );
+  } else {
+    const { data, value: ethValue } = v4MintData({
+      key: pool.key,
+      tickLower,
+      tickUpper,
+      liquidity: size.liquidity,
+      amount0Max: size.max.amount0,
+      amount1Max: size.max.amount1,
+      owner: account,
+      deadline: deadline(),
+    });
+    steps.push(step(profile, account, pool.manager, data, ethValue));
+  }
+
+  const from = rangePrices(profile, names.t0, names.t1, { ...p, sqrtPriceX96: pool.sqrtPriceX96 });
+  const summary = summaryOf(
+    profile,
+    postPool,
+    names,
+    {
+      op: "rebalance",
+      tokenId: id,
+      tickLower,
+      tickUpper,
+      liquidity: size.liquidity,
+      amount0: size.expected.amount0,
+      amount1: size.expected.amount1,
+      amount0Max: size.max.amount0,
+      amount1Max: size.max.amount1,
+      amount0Min: size.min.amount0,
+      amount1Min: size.min.amount1,
+      fees0: p.fees0,
+      fees1: p.fees1,
+      percent: 100,
+      poolShare: poolShare(postPool, tickLower, tickUpper, size.liquidity),
+      rebalance: {
+        fromTickLower: p.tickLower,
+        fromTickUpper: p.tickUpper,
+        fromPriceLower: from.priceLower,
+        fromPriceUpper: from.priceUpper,
+        withdraw0: out.amount0 + p.fees0,
+        withdraw1: out.amount1 + p.fees1,
+        withdraw0Min: outMin.amount0 + p.fees0,
+        withdraw1Min: outMin.amount1 + p.fees1,
+        swap: swapDetail,
+      },
+    },
+    market,
+  );
+  return draftOf(app, sessionId, account, profile, summary, steps);
 }

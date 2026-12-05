@@ -12,12 +12,18 @@ import {
   parseUnits,
   toHex,
 } from "viem";
-import { checkPool, prepareAdd, prepareOpen, prepareRemove } from "../src/actions/liquidity.ts";
+import {
+  checkPool,
+  prepareAdd,
+  prepareOpen,
+  prepareRebalance,
+  prepareRemove,
+} from "../src/actions/liquidity.ts";
 import { approve, submitPrepared } from "../src/actions/runner.ts";
 import { positionsView, savedV4Ids } from "../src/mcp/positions.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
 
-// Liquidity actions on an Anvil fork of mainnet (Req 24.5–24.9, 24.11). Local only: needs ETH_MAINNET
+// Liquidity actions on an Anvil fork of mainnet (Req 24.5–24.11). Local only: needs ETH_MAINNET
 // and anvil. The URL is handed to anvil and never printed. The Policy keeps its default caps of
 // $100 a transaction and $500 a day, so Autopilot signing deposits of thousands of dollars shows
 // that liquidity counts nothing toward them.
@@ -374,6 +380,101 @@ describe.skipIf(!upstream || !anvil)("liquidity actions on an anvil fork", () =>
       h.app.store.setPolicy(before);
     }
   }, 180_000);
+
+  /** Run with the Autopilot deposit limit raised: earlier deposits have used up the day's. */
+  const unlimited = async <T>(run: () => Promise<T>) => {
+    const before = h.app.policy();
+    h.app.store.setPolicy({ ...before, autopilotDepositDailyUsd: 1_000_000 });
+    try {
+      return await run();
+    } finally {
+      h.app.store.setPolicy(before);
+    }
+  };
+
+  test("rebalances the v3 position above the price: removes it, swaps USDC for WETH, opens the range", async () => {
+    const before = await position("v3", v3Id);
+    if (!before) throw new Error("no v3 position");
+    const [usdc, weth] = [await balance(USDC), await balance(WETH)];
+    // A range mostly above the price holds mostly WETH, so most of the USDC is swapped for it.
+    const range = { min: before.price * 0.995, max: before.price * 1.06 };
+    const a = await unlimited(async () =>
+      autopilot(await prepareRebalance(h.app, { version: "v3", positionId: v3Id, range }, "s")),
+    );
+    const s = a.kind === "liquidity" ? a.summary : null;
+    expect(s?.op).toBe("rebalance");
+    expect(String(s?.tokenId)).toBe(v3Id);
+    expect(s?.rebalance?.fromTickLower).toBe(before.tickLower);
+    expect(s?.rebalance?.swap).toMatchObject({ tokenIn: USDC, tokenOut: WETH, symbolIn: "USDC" });
+    expect(s?.market?.source).toBe("direct");
+    // One action: the removal first, the new position last, one swap between.
+    const kinds = a.decoded.map((d) => d.kind);
+    expect([kinds[0], kinds.at(-1)]).toEqual(["liquidity", "liquidity"]);
+    expect(kinds.filter((k) => k === "routerExecute")).toHaveLength(1);
+    // The old position is empty; the new one holds the range asked for, around the price, and
+    // nearly all of the value.
+    expect(await position("v3", v3Id)).toBeUndefined();
+    const moved = (await positionsView(h.app)).positions.find(
+      (p) => p.version === "v3" && p.tickLower === s?.tickLower && p.tickUpper === s?.tickUpper,
+    );
+    expect(moved).toMatchObject({ pair: "WETH/USDC", inRange: true });
+    expect(moved?.valueUsd).toBeGreaterThan((before.valueUsd ?? 0) * 0.97);
+    // What the new position did not take came back to the account.
+    expect(await balance(USDC)).toBeGreaterThanOrEqual(usdc);
+    expect(await balance(WETH)).toBeGreaterThanOrEqual(weth);
+    v3Id = moved?.id as string;
+  }, 240_000);
+
+  test("rebalances a v4 ETH/USDC position below the price, swapping ETH and saving the new ID", async () => {
+    await unlimited(async () =>
+      autopilot(
+        await prepareOpen(
+          h.app,
+          {
+            tokenA: "ETH",
+            tokenB: "USDC",
+            version: "v4",
+            feePct: 0.05,
+            range: { percent: 3 },
+            amountA: "0.3",
+          },
+          "s",
+        ),
+      ),
+    );
+    const saved = savedV4Ids(h.app, "mainnet-fork", account);
+    const id = String(saved.at(-1));
+    const before = await position("v4", id);
+    if (!before) throw new Error("no v4 position");
+    const usdc = await balance(USDC);
+    // A range mostly below the price holds mostly USDC, so most of the ETH is swapped for it.
+    const range = { min: before.price * 0.94, max: before.price * 1.005 };
+    const a = await unlimited(async () =>
+      autopilot(await prepareRebalance(h.app, { version: "v4", positionId: id, range }, "s")),
+    );
+    const s = a.kind === "liquidity" ? a.summary : null;
+    expect(s?.rebalance?.swap).toMatchObject({
+      tokenIn: "0x0000000000000000000000000000000000000000",
+      tokenOut: USDC,
+      symbolIn: "ETH",
+    });
+    // The swap is paid in ETH sent with it, so it needs no approval.
+    const swap = a.decoded.find((d) => d.kind === "routerExecute");
+    expect(swap?.kind === "routerExecute" && BigInt(swap.value) > 0n).toBe(true);
+    // The new position's ID is read from the receipt and saved, so it is listed.
+    const now = savedV4Ids(h.app, "mainnet-fork", account).map(String);
+    const added = now.filter((x) => !saved.map(String).includes(x));
+    expect(added).toHaveLength(1);
+    const moved = await position("v4", added[0] as string);
+    expect(moved).toMatchObject({
+      pair: "ETH/USDC",
+      inRange: true,
+      tickLower: s?.tickLower,
+      tickUpper: s?.tickUpper,
+    });
+    expect(await position("v4", id)).toBeUndefined();
+    expect(await balance(USDC)).toBeGreaterThanOrEqual(usdc);
+  }, 300_000);
 
   test("a position the account does not own is refused by name", async () => {
     await expect(

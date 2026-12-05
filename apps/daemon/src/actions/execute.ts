@@ -24,7 +24,7 @@ function mintedV4Id(action: PendingAction, receipt: TransactionReceipt): bigint 
   if (
     action.kind !== "liquidity" ||
     action.summary.version !== "v4" ||
-    action.summary.op !== "open"
+    (action.summary.op !== "open" && action.summary.op !== "rebalance")
   )
     return null;
   const log = receipt.logs.find(
@@ -106,7 +106,7 @@ export async function execute(
     profile,
     action.account,
     action.steps,
-    spendersFor(action),
+    spendersFor(action, profile),
   );
   const { result: recheck, spentUsd, depositUsd } = await policyCheck(app, action, sim);
   const policy = app.policy();

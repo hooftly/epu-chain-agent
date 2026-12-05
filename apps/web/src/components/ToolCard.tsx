@@ -71,6 +71,7 @@ const LABELS: Record<string, string> = {
   prepare_add_liquidity: "Prepared adding liquidity",
   prepare_remove_liquidity: "Prepared removing liquidity",
   prepare_collect_fees: "Prepared collecting fees",
+  prepare_rebalance_position: "Prepared a rebalance",
   pause_autopilot: "Paused Autopilot",
 };
 
@@ -85,6 +86,7 @@ const ACTION_TOOLS = new Set([
   "prepare_add_liquidity",
   "prepare_remove_liquidity",
   "prepare_collect_fees",
+  "prepare_rebalance_position",
   "get_pending_action",
 ]);
 

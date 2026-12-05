@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { checkPool, prepareAdd, prepareOpen, prepareRemove } from "../actions/liquidity.ts";
+import {
+  checkPool,
+  prepareAdd,
+  prepareOpen,
+  prepareRebalance,
+  prepareRemove,
+} from "../actions/liquidity.ts";
 import { submitPrepared } from "../actions/runner.ts";
 import { positionsView } from "./positions.ts";
 import { defineTool, summary, type Tool } from "./registry.ts";
@@ -141,6 +147,18 @@ const prepareCollectFees = defineTool({
   },
 });
 
+const prepareRebalancePosition = defineTool({
+  name: "prepare_rebalance_position",
+  tier: "prepare",
+  description: `Propose moving one of the account's liquidity positions to a new range in the same pool, as one action: the position is emptied, its funds are swapped toward the ratio the new range needs at the current price (through Uniswap v3 pools), and the new range is opened. The range is given as min and max prices of the position's base in its quote (as get_positions shows them), as a percent either side of the current price, or "full". The swap and the new position are sized from what the position pays at the current price; the new position takes at most the amounts shown, and anything left over stays in the account. Refused when the swap would move the price more than 5%, or leave the pool further from the market than its fee plus the owner's slippage limit. The old position is left empty. Nothing rebalances on its own. ${LP_NOTE}`,
+  input: z.object({ version: versionArg, positionId: positionArg, range: rangeArg }),
+  handler: async ({ app, sessionId }, input) => {
+    const action = submitPrepared(app, await prepareRebalance(app, input, sessionId), "agent");
+    const data = actionView(action, app.profiles.get(action.profileId));
+    return { text: summary(data), data };
+  },
+});
+
 export const LP_TOOLS: readonly Tool[] = [
   getPositions,
   checkPoolTool,
@@ -148,4 +166,5 @@ export const LP_TOOLS: readonly Tool[] = [
   prepareAddLiquidity,
   prepareRemoveLiquidity,
   prepareCollectFees,
+  prepareRebalancePosition,
 ];

@@ -487,7 +487,7 @@ v4 `PositionInfo` is packed: the subscriber flag in the low 8 bits, `tickLower` 
 
 **Valuing positions.** Amounts and fees are valued like holdings, at Uniswap v3 spot prices against the reference stablecoin at the same block. The portfolio total adds the positions' value to the wallet's.
 
-### Liquidity actions (`packages/uniswap/src/lp.ts`, `apps/daemon/src/actions/liquidity.ts`; Req 24.5–24.9, 24.11)
+### Liquidity actions (`packages/uniswap/src/lp.ts`, `apps/daemon/src/actions/liquidity.ts`; Req 24.5–24.11)
 
 ```ts
 // lp.ts — calldata for the two position managers. Every call pays only `recipient`/`owner`.
@@ -504,6 +504,7 @@ export type RangeRequest = { min: number; max: number } | { percent: number } | 
 export function prepareOpen(app, { tokenA, tokenB, version, feePct?, range, amountA?, amountB? }, sessionId);
 export function prepareAdd(app, { version, positionId, token, amount }, sessionId);
 export function prepareRemove(app, { version, positionId, percent: number | null }, sessionId);  // null: collect only
+export function prepareRebalance(app, { version, positionId, range }, sessionId);  // remove all, swap, open; one action
 ```
 
 **Decoding.** `decodeStep` gives a `liquidity` step for a call to either position manager, and only for these exact shapes. Anything else is a plain contract call, which the liquidity Policy refuses.
@@ -537,9 +538,26 @@ export function prepareRemove(app, { version, positionId, percent: number | null
 
 **Positions changed.** `ownedPosition` refuses a position the account does not own, a closed one, and a v4 position in a pool with hooks. Removing 100% leaves an empty position, which then counts as closed.
 
-**Approvals.** A v3 deposit approves the v3 position manager for exactly the desired amount of each token. A v4 deposit uses the swap's Permit2 path with the v4 PositionManager as the Permit2 spender. The native asset needs none. The simulation's expected spenders follow the action: the v3 position manager for an ERC-20 approval in a v3 action, and the v4 PositionManager for a Permit2 approval in a v4 action.
+**Approvals.** A v3 deposit approves the v3 position manager for exactly the desired amount of each token. A v4 deposit uses the swap's Permit2 path with the v4 PositionManager as the Permit2 spender. The native asset needs none. The simulation's expected spenders follow the action: the v3 position manager for an ERC-20 approval in a v3 action, and the v4 PositionManager for a Permit2 approval in a v4 action. A rebalance that swaps also expects Permit2 for an ERC-20 approval and the pinned router for a Permit2 approval.
 
-**Minted IDs.** After a v4 mint confirms, `execute` reads the PositionManager's `Transfer(0, account, id)` log and saves the ID under `positions.v4.<profileId>.<account>`.
+**Minted IDs.** After a v4 mint confirms, `execute` reads the PositionManager's `Transfer(0, account, id)` log and saves the ID under `positions.v4.<profileId>.<account>`. A rebalance's new v4 position is saved the same way.
+
+**Rebalancing** (`prepareRebalance`, Req 24.10). One action moves a position to a new range in the same pool. Its steps:
+1. Remove all of the position's liquidity and collect its fees, with the removal's usual minimums.
+2. Swap toward the ratio the new range needs at the current price, through the direct route, with its approvals. The swap is left out when it would move less than 0.1% of the position's value.
+3. Open the new range, with its approvals.
+
+How it is sized:
+- **The swap.** The position's value at the current price, fees included, is split into the new range's ratio, and the excess token is sold. The direct route builds the calldata here. The Trading API would quote a swap from funds the account holds now, which these are not yet. The swap is refused above the direct route's 5% price-impact limit.
+- **The new position.** It is sized from what the removal pays at the current price, less a hundredth of a percent for rounding, plus the swap's minimum output. When the swap runs through the same pool, the new position is sized at the price the quoter says the swap leaves (`sqrtPriceX96AfterList`), and the market check runs at that price, so a swap that pushes the pool off the market refuses the rebalance.
+- **Why not only the minimums.** Sizing from the removal's minimums would be certain, but for a narrow range a 0.5% slippage band moves each token's minimum by about a tenth, which would leave that much of the position idle. Requiring no net outflow would also refuse a rebalance whenever the price moved between preparing and signing. Instead, the new position may take each token up to its maximum, as an open may. Steps are sent one at a time, so if the price moves before the last step, part of the deposit comes from the account's balance, or the mint reverts and the funds stay in the account.
+
+**What the Policy checks** (`checkRebalance`):
+- The first step is the removal of this position, and the last opens a position in the same pool, on the profile's manager. At most one `routerExecute` sits between, on the pinned router, and only when the intent declares a swap of one of the pair's tokens for the other.
+- Approvals are for the pair's tokens only. A Permit2 allowance to the router is for the swap's input, no more than its amount. Deposit approvals are bounded by the new position's maximums.
+- Every address paid is the account, and the account owns the position.
+- `SimResult.stepDeltas` gives each step's own balance changes. The swap step must pay the account at least its minimum output (as `checkSwap` requires of a swap), and spend nothing but its input, no more than its amount. Without this, net changes could hide a swap that paid someone else out of the withdrawn funds.
+- Outflows are allowed up to the new position's maximums. Nothing counts toward the caps. The new position counts toward the Autopilot deposit limit, valued at its maximums.
 
 ### Simulation (`apps/daemon/src/actions/simulate.ts`)
 
@@ -547,6 +565,7 @@ export function prepareRemove(app, { version, positionId, percent: number | null
 export interface SimResult {
   ok: boolean; blockNumber: bigint; gasUsed: bigint[];
   deltas: Record<Address /*token or 0x0 for ETH*/, bigint>;   // net change for the account, gas excluded
+  stepDeltas: Record<Address, bigint>[];                       // the same, for each step alone
   foreignApprovals: { token: Address; spender: Address }[];    // Approval logs from the account to unexpected spenders
   nftTransfers: { contract: Address; tokenId: bigint; direction: "in" | "out" }[];  // ERC-721 Transfer logs
   revertReason?: string;
@@ -581,8 +600,9 @@ export type Intent =                                // what the action claims to
   | { kind: "send"; token: Address; recipient: Address; amount: bigint }
   | { kind: "call"; target: Address; value: bigint }
   | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" }
-  | { kind: "liquidity"; op: "open" | "add" | "remove" | "collect"; version: "v3" | "v4"; manager: Address;
-      tokenId: bigint | null; token0: Address; token1: Address; amount0Max: bigint; amount1Max: bigint };
+  | { kind: "liquidity"; op: "open" | "add" | "remove" | "collect" | "rebalance"; version: "v3" | "v4"; manager: Address;
+      tokenId: bigint | null; token0: Address; token1: Address; amount0Max: bigint; amount1Max: bigint;
+      swap?: { tokenIn: Address; tokenOut: Address; amountIn: bigint; quotedOut: bigint } | null };  // a rebalance's swap
 export interface PolicyStep { to: Address; decoded: DecodedStep }  // the transaction's real target, checked against its kind
 export interface PolicyInput {
   policy: Policy; profile: ChainProfile; account: Address; now: number;
@@ -626,6 +646,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 | call | one `contractCall` to `target` carrying `value` | any token | every outflow, quoted; unvalued if any outflow cannot be quoted |
 | revoke | one `erc20Approve(spender, 0)` on `token`, or one `permit2Approve(token, spender, 0, …)` | none | nothing |
 | liquidity | approvals of the pair's tokens to the expected spender (open and add only), then one `liquidity` step on the profile's position manager for `version` | open, add: `token0` up to `amount0Max`, `token1` up to `amount1Max`; remove, collect: none | nothing |
+| liquidity, rebalance | the removal of `tokenId`; at most one `routerExecute` on the pinned router with its approvals; deposit approvals; the new position (see Rebalancing) | `token0` up to `amount0Max`, `token1` up to `amount1Max`; the swap step alone: its input up to `amountIn` | nothing |
 
 - A step that does not match its intent's target, token or amount gives `contractNotAllowed`. A transfer to anyone but `recipient` gives `unexpectedRecipient`. Both are safety violations.
 - A send's token must be allowed. A send to an address that is not in the Address Book gives `recipientNotSaved`.
@@ -739,6 +760,7 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `prepare_add_liquidity` | prepare | `{ version, positionId, token, amount }` | Pending Action id and summary | 24.5–24.8 |
 | `prepare_remove_liquidity` | prepare | `{ version, positionId, percent }` | Pending Action id and summary, with fees collected | 24.5–24.8 |
 | `prepare_collect_fees` | prepare | `{ version, positionId }` | Pending Action id and summary | 24.5–24.8 |
+| `prepare_rebalance_position` | prepare | `{ version, positionId, range }`; `range` as for `prepare_open_position`, in the position's base and quote | Pending Action id and summary: the old range, what the removal pays, the swap with its minimum and price impact, the new range and deposit, the market price at the price the swap leaves | 24.10 |
 | `pause_autopilot` | tighten | `{ reason }` | new status | 13.4 |
 
 ```ts
