@@ -53,12 +53,15 @@ export function poolToken(profile: ChainProfile, token: Address): Address {
   return eq(token, NATIVE_TOKEN) ? profile.wrappedNative : token;
 }
 
-async function decimalsOf(
+/** Decimals of each token: the profile's, else read onchain. The native asset has 18. */
+export async function decimalsOf(
   client: PublicClient,
   profile: ChainProfile,
   tokens: Address[],
 ): Promise<number[]> {
-  const known = tokens.map((t) => profile.tokens.find((k) => eq(k.address, t))?.decimals);
+  const known = tokens.map((t) =>
+    eq(t, NATIVE_TOKEN) ? 18 : profile.tokens.find((k) => eq(k.address, t))?.decimals,
+  );
   const missing = tokens.filter((_, i) => known[i] === undefined);
   const fetched = missing.length
     ? await client.multicall({

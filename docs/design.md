@@ -236,6 +236,8 @@ The Daemon binds `127.0.0.1:4870` by default (configurable) (Req 1.1). It reject
 | `POST /api/owner/conversations/:id/interrupt` | owner token | – | interrupts the Harness turn | 9 |
 | `GET /api/owner/events` | owner token | – | SSE (`fetch` stream) of chat deltas, tool records, actions, activity | 9.1 |
 | `GET /api/owner/activity` | owner token | – | filtered Activity Log | 16.4 |
+| `GET /api/owner/positions` | owner token | – | the same read as `get_positions` | 24.1, 24.4 |
+| `PUT /api/owner/positions/v4` | owner token | – | saves the v4 position IDs listed for the account; each must be owned by it | 24.1 |
 | `POST /mcp` | Session Token | – | MCP Streamable HTTP | 14 |
 | `POST /relay/anthropic/v1/messages[/count_tokens]` | Relay Token | – | Anthropic relay | 8 |
 | `POST /relay/openai/v1/chat/completions`, `GET /relay/openai/v1/models` | Relay Token | – | OpenAI-compatible relay | 8 |
@@ -374,7 +376,6 @@ export function spotPrice(c: Client, pool: V3Pool, base: Address, blockNumber?: 
 export function twapPrice(c: Client, pool: V3Pool, base: Address, seconds = 1800): Promise<Price | null>; // observe()
 export function usdPrice(c: Client, p: ChainProfile, token: Address, o: { mode: "spot" | "twap"; blockNumber?: bigint }): Promise<Price | null>;
   // direct pool to referenceStable, else via wrappedNative; deepest pool by liquidity
-export function v3Positions(c: Client, p: ChainProfile, owner: Address): Promise<V3Position[]>; // NPM enumeration
 
 // direct.ts — quotes and swaps without the Trading API (Req 10.4, 11.7–11.9)
 export interface DirectQuote {
@@ -446,6 +447,45 @@ A contract call is decoded with `decodeContractCall`, from the signature stored 
    Since Universal Router 2.1, each v3 swap input also ends with `uint256[] minHopPriceX36`, per-hop price floors. It is sent empty, as the Trading API sends it; the swap's own limit and the simulation bound the result. A unit test checks the layout against a recorded Trading API swap.
 
 6. From here the steps go through the same checks as a Trading API swap: target, sender and chain, decoding, bundle simulation and the Policy. The Pending Action's summary carries `source: "direct"`, and its route string names the pools.
+
+### Liquidity positions (`packages/uniswap/src/liquidity.ts`, `positions.ts`; Req 24)
+
+The Daemon builds every liquidity transaction itself. The Uniswap Trading API's LP endpoints are not used: they index positions offchain, so they cannot see a position minted on a local fork, and the Daemon would still have to decode and check what they return.
+
+```ts
+// liquidity.ts — exact ports of v3-core TickMath and v3-periphery LiquidityAmounts (bigint)
+export function sqrtRatioAtTick(tick: number): bigint;
+export function tickAtSqrtRatio(sqrtPriceX96: bigint): number;
+export function nearestUsableTick(tick: number, spacing: number): number;
+export function amountsForLiquidity(sqrtP: bigint, sqrtA: bigint, sqrtB: bigint, L: bigint): { amount0: bigint; amount1: bigint };
+export function liquidityForAmounts(sqrtP: bigint, sqrtA: bigint, sqrtB: bigint, a0: bigint, a1: bigint): bigint;
+export function feesOwed(growthNow: bigint, growthLast: bigint, L: bigint): bigint; // wrapping uint256, >> 128
+
+// positions.ts
+export interface PoolKey { currency0: Address; currency1: Address; fee: number; tickSpacing: number; hooks: Address }
+export function v4PoolId(key: PoolKey): Hex;                // keccak256(abi.encode(key))
+export function findV4Pools(c, p, a: Address, b: Address): Promise<V4Pool[]>;
+  // hookless keys at (100, 1), (500, 10), (3000, 60), (10000, 200); StateView getSlot0 and getLiquidity
+export interface Position {
+  version: "v3" | "v4"; tokenId: bigint; pool: Address | Hex; token0: Address; token1: Address;
+  decimals0: number; decimals1: number; fee: number; tickSpacing: number; hooks: Address | null;
+  tickLower: number; tickUpper: number; liquidity: bigint; sqrtPriceX96: bigint; tick: number;
+  inRange: boolean; amount0: bigint; amount1: bigint; fees0: bigint; fees1: bigint;
+}
+export function v3Positions(c, p, owner, o?: { limit?: number }): Promise<{ positions: Position[]; owned: number; closed: number }>;
+  // NPM balanceOf + tokenOfOwnerByIndex (newest 50) + positions(); fees from a static collect() as the owner
+export function v4Positions(c, p, owner, ids: bigint[]): Promise<{ positions: Position[]; notOwned: bigint[]; closed: number }>;
+  // PositionManager ownerOf, getPoolAndPositionInfo, getPositionLiquidity;
+  // StateView getSlot0, getPositionInfo(poolId, PositionManager, lower, upper, bytes32(tokenId)), getFeeGrowthInside
+```
+
+A position is in range when `tickLower <= tick < tickUpper`, as the pool counts active liquidity. Its amounts are `amountsForLiquidity` at the current price, rounded down. Uncollected fees on v3 come from a static `collect` sent as the owner, which also counts fees the pool has not yet credited to the position. On v4 they are computed from the pool's fee growth inside the range.
+
+v4 `PositionInfo` is packed: the subscriber flag in the low 8 bits, `tickLower` at bit 8, `tickUpper` at bit 32, and the first 25 bytes of the pool ID above them.
+
+**Which v4 positions are listed.** The v4 PositionManager is not enumerable. The Daemon keeps, per profile and account, the IDs of the v4 positions it minted (read from the mint's `Transfer` log) and the IDs the owner saved in the Portfolio page, in the `settings` table under `positions.v4.<profileId>.<account>`. An agent may also pass IDs to `get_positions`; that reads them without saving them. A saved ID the account no longer owns is skipped and reported; reads never change the saved list.
+
+**Valuing positions.** Amounts and fees are valued like holdings, at Uniswap v3 spot prices against the reference stablecoin at the same block. The portfolio total adds the positions' value to the wallet's.
 
 ### Simulation (`apps/daemon/src/actions/simulate.ts`)
 
@@ -609,10 +649,10 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `list_chains` | read | – | profiles with `fork` flag | 2 |
 | `get_portfolio` | read | `{ chain? }` | balances, spot USD, total, block, price source, the assets counted (`tracked`) | 10.1–10.2 |
 | `find_token` | read | `{ query, chain? }` | matches from profile tokens, or `symbol()` and `decimals()` for an address | 10.5 |
-| `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity | 10.5 |
+| `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity; v4 pools without hooks with fee, tick spacing, liquidity and pool ID | 10.5, 24.3 |
 | `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key | 10.3–10.4, 11.9 |
 | `get_price_history` | read | `{ base, quote?, window: "1h"\|"24h"\|"7d"\|"30d" }` | 48 samples `{ block, timestamp, price }`, pool, source | 10.6 |
-| `get_positions` | read | `{ chain? }` | v3 positions: range, in-range, amounts, value | 10.7 (Should) |
+| `get_positions` | read | `{ chain?, v4Ids? }` | v3 and v4 positions: pair, fee, price range, in range or not, amounts, uncollected fees, USD value, block; closed positions counted | 10.7, 24.1–24.2 |
 | `show_chart` | read | `{ kind: "allocation"\|"price_history"\|"quote_breakdown"\|"position_range", params }` | ChartSpec computed by the Daemon | 15 |
 | `get_pending_action` | read | `{ id }` | status, summary, violations, tx hashes | 11, 12 |
 | `list_activity` | read | `{ limit? }` | recent entries | 16 |
@@ -782,7 +822,7 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - Policy (loosening asks for the password inline), including the Address Book: add an address with a label (a Loosening Change) or remove one;
   - Connections (OpenAI-compatible sources, Anthropic key).
 - **Activity view:** filterable by type.
-- **Portfolio page** (Req 22). It reads `GET /api/owner/portfolio`, the same read as the panel, and reloads when an action is confirmed.
+- **Portfolio page** (Req 22). It reads `GET /api/owner/portfolio`, the same read as the panel, and reloads when an action is confirmed. A **Positions** section (Req 24.4) lists each liquidity position with its pair, fee, a range bar marking the current price, an in-range or out-of-range badge, amounts, fees and value; the total adds them. An input saves a v4 position ID the App did not mint.
   - Every holding: symbol, amount, price, value and share of the total, largest first. Unpriced holdings come last, marked "no price".
   - The share is drawn as a bar in its row, so the table is also the allocation view.
   - The total, chain, fork badge, block and price source.

@@ -5,12 +5,14 @@ import {
   type ChartSpec,
   type PendingAction,
   type Portfolio,
+  type Positions,
   type ToolRecord,
 } from "../api.ts";
 import { num, routeText, usd } from "../format.ts";
 import { useEvents } from "../state.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ChartView } from "./ChartView.tsx";
+import { PositionsCard } from "./Positions.tsx";
 import { Badge } from "./ui.tsx";
 import { WALLET_CARDS } from "./WalletCards.tsx";
 
@@ -63,6 +65,7 @@ const LABELS: Record<string, string> = {
   prepare_contract_call: "Prepared a contract call",
   prepare_revoke: "Prepared a revoke",
   prepare_wrap: "Prepared a wrap",
+  get_positions: "Read liquidity positions",
   pause_autopilot: "Paused Autopilot",
 };
 
@@ -220,6 +223,8 @@ export function ToolCard({ record }: { record: ToolRecord }) {
     body = <div className="card-body error-text">{record.error ?? "The tool failed."}</div>;
   } else if (record.tool === "get_portfolio" && data) {
     body = <PortfolioTable data={data as unknown as Portfolio} />;
+  } else if (record.tool === "get_positions" && data) {
+    body = <PositionsCard data={data as unknown as Positions} />;
   } else if (record.tool === "get_quote" && data) {
     body = <QuoteCard data={data as unknown as QuoteData} />;
   } else if (record.tool === "show_chart" && data) {

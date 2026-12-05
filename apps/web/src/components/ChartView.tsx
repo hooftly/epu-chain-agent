@@ -7,6 +7,7 @@ import {
   LabelList,
   Line,
   LineChart,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -62,14 +63,27 @@ export function ChartView({ spec }: { spec: ChartSpec }) {
   const [table, setTable] = useState(false);
   const range = rangeLabel(spec);
   const series = spec.series[0];
-  const isUsd = spec.kind !== "price_history";
+  const overTime = spec.kind === "price_history" || spec.kind === "position_range";
+  const isUsd = !overTime;
+  // A position's range, shaded between its min and max marks.
+  const band =
+    spec.kind === "position_range"
+      ? {
+          lo: spec.marks?.find((m) => m.label === "min")?.y,
+          hi: spec.marks?.find((m) => m.label === "max")?.y,
+        }
+      : null;
   const fmt = (v: number) => (isUsd ? usd(v) : num(v));
 
   let body: React.ReactNode;
   if (!series || series.points.length === 0) {
     body = <div className="empty">No data to chart.</div>;
-  } else if (spec.kind === "price_history") {
+  } else if (overTime) {
     const data = series.points.map((p) => ({ x: Number(p.x), y: p.y }));
+    // Keep the range and the marks in view even when the price never reached them.
+    const ys = [...data.map((d) => d.y), ...(spec.marks ?? []).map((m) => m.y)];
+    const [yMin, yMax] = [Math.min(...ys), Math.max(...ys)];
+    const margin = (yMax - yMin) * 0.08 || Math.abs(yMax) * 0.02 || 1;
     const time = (v: number) =>
       new Date(v).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit" });
     body = (
@@ -87,7 +101,7 @@ export function ChartView({ spec }: { spec: ChartSpec }) {
             minTickGap={40}
           />
           <YAxis
-            domain={["auto", "auto"]}
+            domain={band ? [yMin - margin, yMax + margin] : ["auto", "auto"]}
             tickFormatter={(v: number) => num(v, 4)}
             stroke={INK.secondary}
             tick={{ fontSize: 11 }}
@@ -108,6 +122,16 @@ export function ChartView({ spec }: { spec: ChartSpec }) {
               />
             )}
           />
+          {band?.lo !== undefined && band.hi !== undefined ? (
+            <ReferenceArea
+              y1={band.lo}
+              y2={band.hi}
+              fill={SERIES[2]}
+              fillOpacity={0.14}
+              stroke="none"
+              ifOverflow="extendDomain"
+            />
+          ) : null}
           {(spec.marks ?? []).map((m) => (
             <ReferenceLine
               key={m.label}
@@ -207,16 +231,14 @@ export function ChartView({ spec }: { spec: ChartSpec }) {
         <table className="data-table">
           <thead>
             <tr>
-              <th>{spec.kind === "price_history" ? "Time" : "Item"}</th>
+              <th>{overTime ? "Time" : "Item"}</th>
               <th className="num">{series.name}</th>
             </tr>
           </thead>
           <tbody>
             {series.points.map((p) => (
               <tr key={String(p.x)}>
-                <td>
-                  {spec.kind === "price_history" ? new Date(Number(p.x)).toLocaleString() : p.x}
-                </td>
+                <td>{overTime ? new Date(Number(p.x)).toLocaleString() : p.x}</td>
                 <td className="num">{fmt(p.y)}</td>
               </tr>
             ))}

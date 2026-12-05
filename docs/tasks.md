@@ -526,12 +526,31 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
     - Details: on an Anvil fork, a send to a saved recipient signed by Autopilot, a send to an unsaved one waiting for the owner, a token send, a revoke, a wrap and unwrap, a contract call that waits, and one that grants an approval and is refused; the read tools against known mainnet state.
     - _Requirements: 23.1–23.9_
 
-- [ ] 25. Stretch *(only after every Must is done)*
-  - [ ] 25.1 Remote unlock
+- [ ] 25. Liquidity positions *(Should)*
+  - [ ] 25.1 Tick and liquidity math, and position reads
+    - Details:
+      - Exact integer ports of TickMath and LiquidityAmounts, and the fee-owed formula.
+      - `v3Positions` through the v3 position manager, with fees from a static `collect`; `v4Positions` by ID through the v4 PositionManager and StateView; `findV4Pools` for hookless pools.
+    - _Requirements: 24.1–24.3_
+  - [ ] 25.2 Position tools, Portfolio and chart
+    - Details: `get_positions`; v4 pools in `find_pools`; saved v4 IDs per profile and account; positions in the portfolio total and on the Portfolio page with a range bar; the `position_range` chart.
+    - _Requirements: 10.7, 24.1–24.4_
+  - [ ] 25.3 Liquidity actions
+    - Details: build and decode v3 position-manager and v4 PositionManager calls; a liquidity intent in the Policy (account-only recipients, hookless pools, no cap count); the TWAP check before adding; minimums from the maximum slippage; the allowed-contracts editor in Settings; approval cards; minted v4 IDs saved.
+    - _Requirements: 24.5–24.9, 24.11_
+  - [ ] 25.4 Rebalance
+    - Details: remove, swap to the new range's ratio and re-add, prepared, shown and approved as one action.
+    - _Requirements: 24.10_
+  - [ ] 25.5 Fork tests and docs
+    - Details: on an Anvil fork, read, open, add to, remove from, collect from and rebalance v3 and v4 positions; refusals for another recipient, a hooked pool and a pool off its TWAP.
+    - _Requirements: 24.1–24.11_
+
+- [ ] 26. Stretch *(only after every Must is done)*
+  - [ ] 26.1 Remote unlock
     - Details: pair a phone through a one-time code. It gets an Owner Channel over HTTPS through a tunnel, protected by app-level authentication, with revocation.
     - _Requirements: 18.1–18.3_
-  - [ ] 25.2 Second chain
+  - [ ] 26.2 Second chain
     - Details: add a Base profile (Trading API-supported), verified onchain, to show that adding a chain is configuration only.
     - _Requirements: 2.2_
 
-- [ ] 26. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.
+- [ ] 27. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.
