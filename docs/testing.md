@@ -58,14 +58,14 @@ cd apps/desktop/src-tauri && cargo test
 | UI serving | `apps/daemon/test/static.test.ts` | strict content security policy; paths never leave the UI folder |
 | Model relay | `apps/daemon/test/relay.test.ts` | path allowlist; a token confined to its own provider; redirects refused; keys redacted from upstream errors; logs without bodies |
 | Secret egress (canary) | `apps/daemon/test/canary.test.ts` | marked secrets, password and private key run through every owner route, every tool, both relays and a launch of every Harness for every source. Logs, activity, files on disk and Harness output are scanned for them. With fork inputs set, a real swap is included |
-| Harness adapters | `apps/daemon/test/harness/adapters.test.ts`, `codex.test.ts`, `conversation-routes.test.ts` | launch arguments, environment and event parsing, with fake binaries |
+| Harness adapters | `apps/daemon/test/harness/adapters.test.ts`, `codex.test.ts`, `conversation-routes.test.ts`, `action-note.test.ts` | launch arguments, environment and event parsing, with fake binaries; the proposal status note: changed proposals before waiting ones, by ID, kind and status only; the store's selection for one conversation, without expired waiting proposals or a bare preparation; through a recording Harness, each change told once in the next message, waiting proposals every time, none on the first message or once nothing changed, and the owner's words stored as written |
 | Local model servers | `apps/daemon/test/harness/local-models.test.ts` | against stub servers: only a server that lists models is offered, and every port looked at is reported; a saved endpoint is matched to the server at the same address however it is spelled, and its connection lists the server's models; OMP's state is reported, or none when the build has no OMP; the route needs the owner |
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts`, `conversations.e2e.test.ts`, `codex.test.ts` | each installed CLI with its real launch settings against a capture stub: the exact tool list, and none of the user's own instruction files. For Codex, the runtime check that subagents inherit the restrictions |
 | CLI | `apps/cli/test/cli.test.ts` | argument parsing, loopback-only daemon URL, password only from a terminal |
 | Demo script | `scripts/test/demo-fork.test.ts` | options, the RPC relay never echoes the upstream URL, a fresh app and an existing one on a real fork |
 | Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting, including who quoted a swap, token amounts and portfolio shares, and a model server's base URL from a typed address; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork; the chain list follows RPC URLs saved or deleted in Secrets; saving an address book entry asks for the password, a send to it is labelled and confirmed, and a send to an unsaved address is marked and rejected; with ten holdings on the fork, the wallet panel lists six and a **View all 10 assets** button, which opens the Portfolio page with every row and the tracked-assets note; a v3 position minted on the fork is listed on the Portfolio page with its range, and a v4 ID the account does not own is refused; a position opened from the chat is approved on its card and listed; a rebalance asked for in the chat shows the old range, the withdrawal, the swap and the new range on its card, is signed by the owner, and the Portfolio page lists the new position in range; removing an allowed contract in Settings saves at once and allowing it again asks for the password; with the v3 position manager removed, a position asked for in the chat waits for the owner instead of being refused, its card names the manager as missing, and **Always allow** with the password signs it and allows the manager again; the confirmed card no longer offers approval; with no local model set up, New conversation lists a stub model server found on this computer, one click adds it, a server on another port is added by its address, and a conversation on the first runs through a scripted OMP, after which Settings lists each server once |
-| Desktop assets | `apps/daemon/test/assets.test.ts`, `scripts/test/desktop-bundle.test.ts` | the daemon run from a bundled assets folder, in an unrelated working folder: it serves the UI, loads the shipped chains and exits cleanly on SIGTERM; the bundled shim runs |
-| Desktop shell | `apps/desktop/src-tauri/src/*.rs` (`cargo test`) | listener owners read from `/proc/net/tcp` and `tcp6`, and another user's listener refused; the status probe and the daemon's status shape; an attached daemon dropped once it no longer holds the port; the login-shell `PATH`, including a shell that never finishes; AppImage variables removed; the navigation rules |
+| Desktop assets | `apps/daemon/test/assets.test.ts`, `scripts/test/desktop-bundle.test.ts`, `desktop-bun.test.ts` | the daemon run from a bundled assets folder, in an unrelated working folder: it serves the UI, loads the shipped chains and exits cleanly on SIGTERM; the bundled shim runs; the bundled Bun is the version the repository and CI use, pinned for x64 and arm64 Linux; an archive that fails its checksum is neither kept nor unpacked; a matching archive is unpacked as an executable sidecar and reused while it still matches; an unpacked Bun of another version is refused |
+| Desktop shell | `apps/desktop/src-tauri/src/*.rs` (`cargo test`) | listener owners read from `/proc/net/tcp` and `tcp6`, and another user's listener refused; the status probe and the daemon's status shape; an attached daemon dropped once it no longer holds the port; the login-shell `PATH`, including a shell that never finishes; AppImage variables removed; the navigation rules; the bundled Bun found next to the app's binary, and refused when it is missing, not executable or fails to run |
 
 ### Last recorded run
 
@@ -119,6 +119,12 @@ With pool volume, fees and the deposit fee estimate added, on 2026-12-05:
 - with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 472 pass, 3 skipped (the local-model tests), 0 fail;
 - the browser tests pass on a fork (10 of 10), with no key.
 
+With the Bun bundled in the desktop app and the proposal status note added, on 2026-12-05:
+
+- with none set: 419 pass, 85 skipped, 0 fail;
+- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 482 pass, 3 skipped (the local-model tests), 0 fail;
+- the browser tests pass on a fork (10 of 10), with no key.
+
 CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.
 
 ## Manual Harness checklist
@@ -158,7 +164,7 @@ Also for Autopilot (any one connection):
 3. **Killed.** If the app is killed, the daemon it started stops too.
 4. **Attach.** With a daemon already started from a terminal, the app uses it, starts nothing, and leaves it running when closed. If that daemon stops while the app is open, the window says so instead of showing the UI.
 5. **Port taken.** With another program on the port, the app says so and loads nothing from it.
-6. **No Bun.** With Bun not found, the app says so and lists the folders it looked in.
+6. **Bundled Bun.** With no Bun on the `PATH`, the app starts the daemon on its own Bun. With that file missing or unable to run, the app says so.
 7. **Links.** A plain link, a `target="_blank"` link and `window.open` open in the system browser, and the window stays on the UI. A `file:` link is ignored. A call from the page to the app's IPC is refused.
 8. **Second launch.** A second launch exits, and the first window stays the only one.
 
@@ -169,3 +175,4 @@ On 2026-12-04 these were run under Xvfb by scripts: `xdotool` for clicks, and th
 | From source (`desktop:dev`, debug and release binaries) | 2026-12-04 | 1–8 pass |
 | `.deb`, extracted | 2026-12-04 | 1 and 2 pass, running from a folder whose name contains spaces |
 | AppImage | 2026-12-04 | 1 and 2 pass. No AppImage variable, and no folder inside the mounted image, reaches the daemon's environment |
+| AppImage with Bun bundled | 2026-12-05 | 1 and the first half of 6 pass, in a separate home with no Bun on the `PATH`: the daemon runs on the image's `epu-chain-bun`. The second half of 6 is covered by the Rust tests only |

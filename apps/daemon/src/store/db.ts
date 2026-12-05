@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import {
+  type ActionKind,
   type ActivityEntry,
   type ActivitySource,
   type ActivityType,
@@ -225,6 +226,32 @@ export class Store {
     return rows.flatMap((r) => {
       const parsed = PendingActionSchema.safeParse(JSON.parse(r.body));
       return parsed.success ? [parsed.data] : [];
+    });
+  }
+
+  /**
+   * A conversation's actions that still wait for the owner, and those with any logged event but
+   * their preparation after `since`: what the agent may not know when the owner next writes.
+   */
+  actionUpdates(
+    conversationId: string,
+    since: number,
+    now = Date.now(),
+  ): { id: string; kind: ActionKind; status: PendingActionStatus }[] {
+    const rows = this.db
+      .query<{ body: string }, [string, number, number]>(
+        `SELECT body FROM pending_actions WHERE conversation_id = ?1 AND (
+           (status = 'awaiting_approval' AND expires_at > ?3)
+           OR id IN (SELECT action_id FROM activity
+                     WHERE at > ?2 AND type <> 'action.prepared' AND action_id IS NOT NULL))
+         ORDER BY created_at, id`,
+      )
+      .all(conversationId, since, now);
+    return rows.flatMap((r) => {
+      const parsed = PendingActionSchema.safeParse(JSON.parse(r.body));
+      return parsed.success
+        ? [{ id: parsed.data.id, kind: parsed.data.kind, status: parsed.data.status }]
+        : [];
     });
   }
 
