@@ -1,0 +1,233 @@
+import type { ActiveChain } from "@epu-chain/chain";
+import {
+  type Address,
+  AppError,
+  type ChainProfile,
+  type PendingAction,
+  type TokenInfo,
+} from "@epu-chain/shared";
+import {
+  balances,
+  deepest,
+  findV3Pools,
+  type HistoryWindow,
+  type PriceSample,
+  poolToken,
+  priceHistory,
+  usdPrice,
+} from "@epu-chain/uniswap";
+import { formatUnits, type PublicClient } from "viem";
+import type { quoteSwap, SwapRequest } from "../actions/prepare.ts";
+import { nativeToken } from "../actions/tokens.ts";
+import type { App } from "../app.ts";
+
+/** Round for display; prices and values are floats, never used for signing. */
+export const round = (n: number, digits = 6) => Number(n.toPrecision(digits));
+
+export function requireAccount(app: App): Address {
+  const account = app.wallet.account();
+  if (!account) throw new AppError("BadRequest", "no wallet is set up yet");
+  return account;
+}
+
+export function referenceStable(profile: ChainProfile): TokenInfo {
+  const t = profile.tokens.find((x) => x.address === profile.referenceStable);
+  if (!t)
+    throw new AppError("InvalidProfile", `${profile.id} does not list its reference stablecoin`);
+  return t;
+}
+
+export interface Holding {
+  symbol: string;
+  address: Address;
+  amount: string;
+  priceUsd: number | null;
+  valueUsd: number | null;
+  priceSource: string | null;
+}
+
+/** Balances of the native asset and the profile's tokens, valued at Uniswap v3 spot prices. */
+export async function portfolio(app: App, chain?: string) {
+  const { client, profile } = await app.readChain(chain);
+  const account = requireAccount(app);
+  const tokens = [nativeToken(profile), ...profile.tokens];
+  const { balances: bals, blockNumber } = await balances(
+    client,
+    profile,
+    account,
+    tokens.map((t) => t.address),
+  );
+  const held = bals.filter((b) => b.amount > 0n);
+  const prices = await Promise.all(
+    held.map((b) =>
+      usdPrice(client, profile, b.token, { mode: "spot", blockNumber }).catch(() => null),
+    ),
+  );
+  const holdings: Holding[] = held.map((b, i) => {
+    const token = tokens.find((t) => t.address === b.token) as TokenInfo;
+    const amount = Number(formatUnits(b.amount, token.decimals));
+    const price = prices[i];
+    return {
+      symbol: token.symbol,
+      address: token.address,
+      amount: formatUnits(b.amount, token.decimals),
+      priceUsd: price ? round(price.price) : null,
+      valueUsd: price ? round(price.price * amount, 8) : null,
+      priceSource: price?.source ?? null,
+    };
+  });
+  holdings.sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
+  const totalUsd = round(
+    holdings.reduce((sum, h) => sum + (h.valueUsd ?? 0), 0),
+    10,
+  );
+  return {
+    chain: profile.id,
+    chainName: profile.name,
+    fork: profile.fork,
+    account,
+    blockNumber,
+    holdings,
+    totalUsd,
+    unpriced: holdings.filter((h) => h.valueUsd === null).map((h) => h.symbol),
+    priceSource: `Uniswap v3 spot prices against ${referenceStable(profile).symbol}, read at block ${blockNumber}`,
+    scope: "the native asset and the tokens listed in this chain profile",
+  };
+}
+
+/** Average seconds per block over the last 1,000 blocks. */
+export async function averageBlockTime(client: PublicClient): Promise<number> {
+  const latest = await client.getBlock();
+  const earlier = await client.getBlock({ blockNumber: latest.number - 1_000n });
+  const seconds = Number(latest.timestamp - earlier.timestamp) / 1_000;
+  return seconds > 0 ? seconds : 12;
+}
+
+/**
+ * 48 price samples of `base` in `quote` across the window, from the deepest direct v3 pool, or
+ * through the wrapped native token when no direct pool exists.
+ */
+export async function pairHistory(
+  { client, profile }: ActiveChain,
+  base: TokenInfo,
+  quote: TokenInfo,
+  window: HistoryWindow,
+) {
+  const b = poolToken(profile, base.address);
+  const q = poolToken(profile, quote.address);
+  if (b === q) throw new AppError("BadRequest", "base and quote are the same token");
+  const [blockTimeSeconds, toBlock] = await Promise.all([
+    averageBlockTime(client),
+    client.getBlockNumber(),
+  ]);
+  const opts = { blockTimeSeconds, toBlock };
+  const direct = deepest(await findV3Pools(client, profile, b, q));
+  let samples: PriceSample[];
+  let pools: Address[];
+  let fromBlock: bigint;
+  if (direct) {
+    const h = await priceHistory(client, direct, b, window, opts);
+    samples = h.samples;
+    pools = [h.pool];
+    fromBlock = h.fromBlock;
+  } else {
+    const w = profile.wrappedNative;
+    const [p1, p2] = await Promise.all([
+      findV3Pools(client, profile, b, w).then(deepest),
+      findV3Pools(client, profile, w, q).then(deepest),
+    ]);
+    if (!p1 || !p2 || b === w || q === w) {
+      throw new AppError(
+        "UnavailableOnChain",
+        `no Uniswap v3 pool prices ${base.symbol} in ${quote.symbol} on ${profile.name}`,
+      );
+    }
+    const [h1, h2] = await Promise.all([
+      priceHistory(client, p1, b, window, opts),
+      priceHistory(client, p2, w, window, opts),
+    ]);
+    samples = h1.samples.map((s, i) => ({ ...s, price: s.price * (h2.samples[i]?.price ?? NaN) }));
+    pools = [h1.pool, h2.pool];
+    fromBlock = h1.fromBlock;
+  }
+  const points = samples.map((s) => ({ ...s, price: round(s.price) }));
+  const first = points[0]?.price;
+  const last = points.at(-1)?.price;
+  return {
+    base: base.symbol,
+    quote: quote.symbol,
+    window,
+    samples: points,
+    pools,
+    source: `Uniswap v3 slot0 at ${points.length} past blocks (${pools.join(" → ")})`,
+    fromBlock,
+    toBlock,
+    changePct: first && last ? round(((last - first) / first) * 100, 4) : null,
+  };
+}
+
+export type SwapQuote = Awaited<ReturnType<typeof quoteSwap>>;
+
+/** A Trading API quote in human units. Nothing is prepared or signed. */
+export function quoteView(q: SwapQuote, side: SwapRequest["side"]) {
+  const { tokenIn, tokenOut, quote } = q;
+  return {
+    chain: q.profile.id,
+    side,
+    tokenIn: { symbol: tokenIn.symbol, address: tokenIn.address },
+    tokenOut: { symbol: tokenOut.symbol, address: tokenOut.address },
+    amountIn: formatUnits(quote.amountIn, tokenIn.decimals),
+    amountOut: formatUnits(quote.amountOut, tokenOut.decimals),
+    minimumOut: formatUnits(quote.minimumOut, tokenOut.decimals),
+    maximumIn: formatUnits(quote.maximumIn, tokenIn.decimals),
+    slippageBps: q.slippageBps,
+    priceImpactPct: quote.priceImpactPct,
+    gasFeeUsd: quote.gasFeeUsd,
+    route: quote.routeString,
+    needsPermit: quote.permitTransaction !== null,
+    quotedAtBlock: quote.blockNumber,
+    source: `Uniswap Trading API quote ${quote.requestId}`,
+  };
+}
+
+/** A Pending Action as the model and the UI see it. */
+export function actionView(a: PendingAction, profile: ChainProfile | undefined) {
+  const s = a.summary;
+  const next: Record<string, string> = {
+    awaiting_approval: "Waiting for the owner to approve or reject it in the app.",
+    auto_approved: "Autopilot approved it within the owner's limits and is signing it.",
+    approved: "The owner approved it; it is being signed.",
+    signing: "Being signed and sent.",
+    submitted: "Sent; waiting for confirmation.",
+    confirmed: "Confirmed onchain.",
+    failed: "It failed; nothing further will happen.",
+    rejected: "The owner rejected it.",
+    expired: "It expired before anyone approved it.",
+    refused_by_policy: "Refused by the owner's policy; nobody can approve it.",
+    prepared: "Prepared.",
+  };
+  return {
+    id: a.id,
+    status: a.status,
+    next: next[a.status],
+    kind: a.kind,
+    chain: a.profileId,
+    swap: {
+      side: s.side,
+      tokenIn: s.symbolIn,
+      tokenOut: s.symbolOut,
+      amountIn: formatUnits(s.amountIn, s.decimalsIn),
+      amountOut: formatUnits(s.amountOut, s.decimalsOut),
+      minimumOut: formatUnits(s.minimumOut, s.decimalsOut),
+      priceImpactPct: s.priceImpactPct,
+      gasFeeUsd: s.gasFeeUsd,
+      route: s.route,
+    },
+    steps: a.decoded.map((d) => d.kind),
+    simulation: a.sim.ok ? "passed" : `failed: ${a.sim.revertReason ?? "reverted"}`,
+    violations: a.policy.violations,
+    txHashes: a.txHashes,
+    explorer: profile ? a.txHashes.map((h) => `${profile.explorer}/tx/${h}`) : [],
+    expiresAt: new Date(a.expiresAt).toISOString(),
+  };
+}

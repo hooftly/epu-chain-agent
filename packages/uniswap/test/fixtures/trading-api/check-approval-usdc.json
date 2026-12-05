@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "headers": {
+    "x-ratelimit-limit": "6",
+    "x-ratelimit-remaining": "5"
+  },
+  "request": {
+    "walletAddress": "0x8EB8a3b98659Cce290402893d0123abb75E3ab28",
+    "token": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "amount": "25000000",
+    "chainId": 1
+  },
+  "response": {
+    "requestId": "b722f50bb8e8775388dc39445579b7d4",
+    "approval": {
+      "to": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+      "from": "0x8EB8a3b98659Cce290402893d0123abb75E3ab28",
+      "data": "0x095ea7b3000000000000000000000000000000000022d473030f116ddee9f6b43ac78ba3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "value": "0x00",
+      "chainId": 1
+    },
+    "cancel": null
+  }
+}

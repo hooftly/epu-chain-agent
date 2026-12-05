@@ -1,0 +1,15 @@
+{
+  "name": "@epu-chain/uniswap",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@epu-chain/chain": "workspace:*",
+    "@epu-chain/shared": "workspace:*",
+    "viem": "2.58.8",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {}
+}

@@ -1,0 +1,16 @@
+{
+  "name": "@epu-chain/shim",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "bun build src/main.ts --target=bun --outfile dist/shim.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0"
+  },
+  "devDependencies": {}
+}

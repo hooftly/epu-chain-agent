@@ -1,0 +1,30 @@
+{
+  "name": "epu-chain-agent",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "engines": {
+    "bun": ">=1.4.4"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "check": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
+    "test": "bun test --pass-with-no-tests",
+    "build": "bun run --cwd apps/web build",
+    "epu-chain": "bun apps/cli/src/main.ts",
+    "demo-fork": "bun scripts/demo-fork.ts",
+    "desktop:bundle": "bun scripts/desktop-bundle.ts",
+    "desktop:dev": "bun run --cwd apps/desktop dev",
+    "desktop:build": "bun run --cwd apps/desktop build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  }
+}

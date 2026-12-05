@@ -1,2 +1,261 @@
 # epu-chain-agent
-Chat-driven Uniswap and portfolio app for EVM chains. Use a local model, an API model, or your own coding-agent CLI sign-in; keys never reach the agent.
+
+A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, and an agent answers using deterministic onchain tools. It can also prepare trades, which you approve. You can run it on a local model, an API key, or the agent CLI you already sign in to. Keys never reach the agent.
+
+> **Status:** built for ETHGlobal Agentic Markets (From Scratch, Uniswap track). It has been exercised on a local fork of Ethereum mainnet, not with real funds. Use a fork-only keystore for anything you try.
+
+## What it does
+
+- **Ask about your wallet and the market.**
+  - "What do I hold?" returns balances valued in USD from Uniswap pools.
+  - "Chart ETH over the last week" plots price history read from a Uniswap pool.
+  - "Which pools trade PEPE?" finds the token's pools.
+- **Trade by asking.** "Swap 0.5 ETH for USDC" gets a quote from the Uniswap Trading API.
+  - The app builds every transaction the swap needs, decodes each one and simulates them together.
+  - It checks the result against your limits, then shows you an approval card.
+- **Choose how much the agent may do.**
+  - **Ask every time:** nothing is signed without your click and, if the wallet is locked, your password.
+  - **Autopilot:** swaps within your per-transaction and daily USD caps are signed without asking, while the wallet is unlocked.
+  - An agent can pause Autopilot, but it cannot resume it or change your limits.
+- **Pick your inference.** The app has no agent loop of its own. Each conversation runs through an unmodified agent CLI, restricted to this app's tools:
+
+| You bring | Harness that serves it | How the app reaches the model |
+|---|---|---|
+| Claude subscription (Pro, Max, Team) | [Claude Code](https://github.com/anthropics/claude-code) 2.1.336+ | Claude Code's own sign-in; the app never sees the credentials |
+| Anthropic API key | Claude Code 2.1.336+ | Through the app's loopback relay, which adds the key |
+| ChatGPT subscription | [Codex CLI](https://github.com/openai/codex) 0.173.0+ | Codex's own sign-in (`epu-chain login codex`); subagents are checked at runtime to inherit the restrictions |
+| Any OpenAI-compatible endpoint, including a local model | [OMP](https://github.com/can1357/oh-my-pi) 19.4.1+ | Through the app's loopback relay, which adds the key if there is one |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Owner["You"]
+    UI[Web UI]
+    CLI[epu-chain CLI]
+  end
+  subgraph Daemon["Daemon (loopback only, holds every secret)"]
+    API[Owner API]
+    MCP[MCP tools]
+    RELAY[Model relay]
+    VAULT[(Encrypted vault)]
+    SIGNER[Signer + sign gate]
+    POLICY[Policy engine]
+    DB[(SQLite: actions,<br/>activity, chats)]
+  end
+  subgraph Harness["Agent CLI (untrusted)"]
+    H[Claude Code / Codex / OMP]
+    SHIM[MCP stdio shim]
+  end
+  UI & CLI --> API
+  H --> SHIM --> MCP
+  H -- API key or local model --> RELAY --> LLM[(Model endpoint)]
+  H -- subscription --> VENDOR[(Anthropic / OpenAI)]
+  MCP --> TAPI[(Uniswap Trading API)]
+  MCP --> RPC[(Chain RPC)]
+  MCP --> DB
+  API --> POLICY --> SIGNER --> RPC
+  VAULT -.-> MCP & RELAY & SIGNER
+```
+
+- **Daemon** (`apps/daemon`, Bun). It serves the web UI, the owner API, the MCP tools at `/mcp` and the model relay at `/relay/*`, all on `127.0.0.1`. It holds the vault, the in-memory signer and the policy engine.
+- **Web UI** (`apps/web`, React). Chat, approvals, portfolio, charts, activity and settings.
+- **CLI** (`apps/cli`). Runs the daemon and handles owner actions from a terminal: `status`, `unlock`, `lock`, `pause`, `resume` and `login codex`.
+- **Desktop app** (`apps/desktop`, Tauri 2, Linux). The web UI in its own window. It starts the daemon, or uses one you already run, and stops the daemon it started when you close it.
+- **MCP shim** (`apps/shim`). Each Harness starts it as a stdio MCP server. It forwards tool calls to the daemon with a token for that session only.
+- **Packages.**
+  - `packages/uniswap`: the Trading API client, the calldata decoder and the onchain pool reads.
+  - `packages/policy`: the pure policy engine.
+  - `packages/chain`: the keystore, vault and chain profiles.
+  - `packages/shared`: shared schemas.
+- **Chains** are JSON profiles in `chains/`. Ethereum mainnet and a local mainnet fork ship today. Adding a chain is a new profile, with no code change.
+
+The full design, with sequence diagrams and the correctness properties the tests check, is in [docs/design.md](docs/design.md).
+
+## Security model
+
+The agent is treated as untrusted. Everything below is enforced by the daemon, not by instructions to the model.
+
+- **The agent cannot sign.**
+  - No MCP tool approves or signs.
+  - Session and relay tokens are refused on every owner route.
+  - Signing happens only through the approve route (owner token) or the Autopilot runner.
+- **Every signature passes the sign gate.** Before each signing, [`execute`](apps/daemon/src/actions/execute.ts) reloads the action from the store, re-decodes its steps and re-simulates them. It then re-checks the policy. It signs only if all of these hold:
+  - the approver is allowed;
+  - the wallet is unlocked;
+  - the action has not expired;
+  - the simulation succeeded;
+  - there are no safety violations;
+  - the keystore and chain sit on the same side of the fork line;
+  - the signing key is the account the action was prepared for.
+- **Only known calls are signed.**
+  - The decoder accepts the pinned Universal Router's `execute`, `Permit2.approve`, an ERC-20 `approve`, and WETH `deposit` and `withdraw`.
+  - Each must be canonically ABI-encoded. Anything else is refused.
+  - Swaps are signed as plain transactions, never as typed-data signatures.
+- **Secrets stay in the daemon.**
+  - RPC URLs and API keys live in a vault encrypted with your wallet password. The private key is a Foundry keystore, decrypted into memory only while unlocked.
+  - Harnesses get a scrubbed environment and a fresh working folder. Before launch, the arguments and environment are scanned for any vault value.
+  - API-key traffic goes through the relay. The relay adds the key and redacts it from upstream errors.
+  - A canary test runs every route and tool with marked secrets, then scans logs, activity, files and Harness output for them.
+- **Harnesses are locked down.**
+  - Each Harness starts without its own shell, web or browser tools, and cannot write files.
+  - The user's personal instruction files, memory and skills are not loaded.
+  - Lockdown tests run each installed CLI against a capture stub and assert the exact tool list.
+- **Mainnet and forks never mix.** A mainnet fork keeps chain ID 1, so keystores are marked fork-only or not. A fork-only key never signs for a real chain, and a real key never signs on a fork.
+- **Local surface.**
+  - The daemon binds `127.0.0.1`. It accepts only exact loopback `Host` headers, which blocks DNS rebinding, and only its own UI's `Origin`.
+  - Owner tokens are kept in memory as hashes and expire after 12 idle hours.
+  - Anything that loosens the policy or resumes Autopilot needs the password.
+
+## Setup
+
+You need:
+
+- Linux or macOS
+- [Bun](https://bun.sh) 1.4.4 or later
+- [Foundry](https://getfoundry.sh) (`anvil`, for the fork demo and fork tests)
+- At least one Harness from the table above
+- A Uniswap Trading API key, for quotes and swaps
+- An Ethereum mainnet RPC URL
+
+```sh
+git clone https://github.com/hooftly/epu-chain-agent.git
+cd epu-chain-agent
+bun install --frozen-lockfile
+bun run build            # builds the web UI the daemon serves
+bun run epu-chain daemon # http://127.0.0.1:4870
+```
+
+Open `http://127.0.0.1:4870`. On first run, create or import a wallet with a password, then pick an approval mode. To keep the app's keystores away from your real Foundry ones, set `EPU_CHAIN_KEYSTORE_DIR` before starting the daemon. The default is `~/.foundry/keystores`.
+
+### Desktop app (Linux)
+
+The desktop app shows the same UI in its own window.
+
+- It looks for the daemon on port 4870, or on `EPU_CHAIN_PORT` if set.
+- If no daemon is running, it starts one. Closing the window stops it.
+- A daemon you started from a terminal is used as is, and left running.
+- Links to other sites open in your browser.
+
+To build it you need Rust 1.85 or later and the WebKitGTK 4.1 development package (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Then run:
+
+```sh
+bun install --frozen-lockfile
+bun run desktop:build    # or desktop:dev, to run it from source
+```
+
+The `.deb` and the AppImage are written to `apps/desktop/src-tauri/target/release/bundle/`.
+
+- They include the daemon, the UI and the chain profiles.
+- They do not include Bun, Foundry or any Harness. Install those as above. The app finds them on your login shell's `PATH`, as a terminal would.
+- The daemon's log is `~/.local/state/epu-chain-agent/desktop-daemon.log`. If the daemon fails to start, the window shows that path.
+
+### Connect a Harness
+
+Each connection is added in **Settings → Connections**. The status line there reports whether the CLI is installed, recent enough and signed in.
+
+- **Claude subscription.** Install Claude Code and run `claude` once to sign in. The app uses that sign-in as is.
+- **Anthropic API key.** Add the key in Settings → Connections. It goes into the vault, and Claude Code reaches Anthropic through the relay.
+- **ChatGPT subscription.** Install Codex CLI, then run `bun run epu-chain login codex`, or add `--device-auth` on a headless machine. This signs Codex in to the app's own Codex home, separate from your personal one. Before offering the connection, the app checks once per Codex version that subagents inherit the restrictions. If the check fails, the connection is disabled.
+- **OpenAI-compatible or local model.** Install OMP. Add the endpoint's base URL, model name and optional key in Settings → Connections.
+
+  For a local model, serve it on loopback with any OpenAI-compatible server and use that URL. It was tested with Inkling 2 Mini.
+
+## Demo on a mainnet fork
+
+1. Start the daemon (above) and leave it running.
+2. In a second terminal, run:
+   ```sh
+   EPU_FORK_RPC_URL=<your mainnet RPC URL> bun run demo-fork
+   ```
+   This starts Anvil on a fork of mainnet and makes a fork-only keystore active. If the app is new, it creates one. Otherwise it asks before switching. It also offers to store your Trading API key, funds the account with 10 ETH (`--eth N`), and switches the app to `mainnet-fork`. The RPC URL stays out of Anvil's command line and out of the output.
+3. In the UI, start a chat and try:
+   - "What's in my wallet?"
+   - "Chart ETH against USDC for the last day"
+   - "Swap 0.5 ETH for USDC"
+
+   Then approve the card, and watch it confirm in Activity.
+4. In the wallet panel, unlock the wallet and switch **Approvals** to **Autopilot** (it asks for the password). Then ask for a small swap. It signs without asking while within your caps. Ask for one over the cap and it waits for you. Click **Pause Autopilot** (or run `bun run epu-chain pause`) and Autopilot stops at once.
+
+Ctrl-C in the demo terminal stops the fork.
+
+## Uniswap integration
+
+The line ranges below are for this commit.
+
+**Trading API** ([`packages/uniswap/src/trading-api.ts`](packages/uniswap/src/trading-api.ts))
+
+- [L138–L188](packages/uniswap/src/trading-api.ts#L138-L188): request handling.
+  - Retries with backoff on 429.
+  - Parses error bodies.
+  - Refuses an answer built for a Universal Router version other than the pinned one (`x-universal-router-version`).
+- [L190–L205](packages/uniswap/src/trading-api.ts#L190-L205): `check_approval`, for the Permit2 approval and the allowance reset some tokens need.
+- [L207–L238](packages/uniswap/src/trading-api.ts#L207-L238): `/quote`.
+  - Limited to V2, V3 and V4 routes.
+  - Requests `generatePermitAsTransaction: true` with `permitAmount: "EXACT"`, so the permit is an onchain `Permit2.approve` and nothing is signed as typed data.
+  - Cached for 15 s.
+- [L240–L244](packages/uniswap/src/trading-api.ts#L240-L244): `/swap`.
+- [L247–L284](packages/uniswap/src/trading-api.ts#L247-L284): quote parsing.
+
+**Calldata decoder** ([`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts))
+
+- [L32–L60](packages/uniswap/src/decode.ts#L32-L60): strict decoding. Calldata must be the canonical ABI encoding, optionally followed by the Trading API's 22-byte quote tag.
+- [L62–L125](packages/uniswap/src/decode.ts#L62-L125): `decodeStep`, the allowlist of calls the app will sign. It covers the pinned router's `execute`, `Permit2.approve`, ERC-20 `approve`, and WETH wrap and unwrap.
+
+**Onchain reads** ([`packages/uniswap/src/onchain.ts`](packages/uniswap/src/onchain.ts))
+
+- [L77–L123](packages/uniswap/src/onchain.ts#L77-L123): V3 pool discovery across fee tiers through the factory.
+- [L157–L218](packages/uniswap/src/onchain.ts#L157-L218): spot price from `slot0`, and a 30-minute TWAP from `observe`.
+- [L235–L266](packages/uniswap/src/onchain.ts#L235-L266): USD price, taking the reference stablecoin as one dollar. It uses the deepest direct pool, or else a route through WETH. Caps and the portfolio use it.
+- [L274–L326](packages/uniswap/src/onchain.ts#L274-L326): price history for charts. It takes 48 `slot0` samples across the window, read at past blocks in one JSON-RPC batch.
+
+**Pinned contracts:** [`chains/mainnet.json` L12–L26](chains/mainnet.json#L12-L26). These are the Universal Router 2.1.2, Permit2, and the V3 and V4 factory, quoter, state-view and position-manager addresses.
+
+**Swap pipeline** (`apps/daemon/src/actions`)
+
+- [`prepare.ts` L72–L108](apps/daemon/src/actions/prepare.ts#L72-L108): resolves tokens and gets the quote.
+- [`prepare.ts` L110–L194](apps/daemon/src/actions/prepare.ts#L110-L194): builds the steps in order: allowance reset, approval, permit, swap. Then it checks that the swap targets the pinned router and that every step comes from this account, decodes each, simulates the bundle and evaluates the policy.
+- [`prepare.ts` L36–L70](apps/daemon/src/actions/prepare.ts#L36-L70): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, and the decoded steps.
+- [`simulate.ts` L49–L143](apps/daemon/src/actions/simulate.ts#L49-L143): simulates every step together with `eth_simulateV1` and reads the balance changes from Transfer, Deposit and Withdrawal logs.
+- [`execute.ts` L17–L144](apps/daemon/src/actions/execute.ts#L17-L144): re-decodes, re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
+
+**Agent tools** ([`apps/daemon/src/mcp/tools.ts`](apps/daemon/src/mcp/tools.ts))
+
+- [`find_pools` L126–L165](apps/daemon/src/mcp/tools.ts#L126-L165)
+- [`get_quote` L167–L182](apps/daemon/src/mcp/tools.ts#L167-L182)
+- [`get_price_history` L184–L212](apps/daemon/src/mcp/tools.ts#L184-L212)
+- [`prepare_swap` L292–L316](apps/daemon/src/mcp/tools.ts#L292-L316)
+
+## Tests
+
+```sh
+bun run check && bun run typecheck && bun run test
+```
+
+Tests that need the network or local tools are skipped unless their inputs are set:
+
+- `ETH_MAINNET` (a mainnet RPC URL) and `anvil` turn on the fork tests: real swaps, the demo script, and the canary test on a fork.
+- `UNISWAP_API_KEY` turns on the live Trading API tests and the fork swaps.
+- The Harness lockdown tests run for each installed CLI. `EPU_INKLING_URL` adds a real local model run through OMP.
+
+The desktop shell has its own Rust tests. They need the build tools above and the asset bundle:
+
+```sh
+bun run desktop:bundle
+cd apps/desktop/src-tauri && cargo test
+```
+
+[docs/testing.md](docs/testing.md) lists what the automated tests cover. It also has the manual checklists for each Harness and for the desktop app.
+
+## Documentation
+
+- [Requirements](docs/requirements.md)
+- [Design](docs/design.md)
+- [Implementation plan](docs/tasks.md)
+- [Testing](docs/testing.md)
+- [AI attribution](docs/ai-attribution.md)
+- [Uniswap developer feedback](FEEDBACK.md)
+
+## License
+
+To be chosen before submission.

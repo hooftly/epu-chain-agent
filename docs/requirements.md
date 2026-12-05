@@ -20,6 +20,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 - **Daemon**: the local background process that holds Secrets, serves Tools, relays model traffic for API-key sources, simulates and signs.
 - **UI**: the App's interface, served on the loopback address or shown in a desktop window.
 - **CLI**: the App's command-line companion for owner actions such as unlocking.
+- **Desktop App**: the App's Linux desktop application. It is a native window around the UI that starts and stops the Daemon.
 - **Owner Channel**: the UI and CLI functions reserved for the wallet's owner: unlocking, approving, and changing Policy. Agents cannot reach it.
 - **Harness**: an unmodified agent CLI that the App starts for a conversation. The supported Harnesses are Claude Code, Codex CLI and OMP. Other agent CLIs, such as Antigravity CLI, are deferred until after the hackathon.
 - **Inference Source**: where a Harness gets its model. It is one of:
@@ -342,3 +343,21 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 4. THE repository SHALL contain the specification and planning files, and an AI attribution section stating where and how AI tools were used.
 5. History SHALL consist of small, focused commits made after the event started.
 6. THE demo video SHALL be 2 to 4 minutes long, at least 720p, with a human voiceover.
+
+### Requirement 21: Desktop app
+
+**User Story:** As a user, I want to open the App as a desktop application, so that I don't have to start the Daemon in a terminal and keep a browser tab open.
+
+*Priority: Should (requested 2026-12-04)*
+
+#### Acceptance Criteria
+
+1. THE Desktop App SHALL show the UI in its own window, loaded only from the Daemon's loopback address.
+2. WHEN the Desktop App starts and no Daemon is running, THE Desktop App SHALL start one, and SHALL stop it when the Desktop App quits.
+3. WHEN a Daemon run by the same OS user is already listening, THE Desktop App SHALL use it and SHALL leave it running on quit.
+4. IF the Daemon's port is held by another OS user's process, or by something that does not answer as the Daemon, THEN THE Desktop App SHALL refuse to load it and SHALL say why.
+5. THE window SHALL navigate only within the UI. Other web links SHALL open in the system browser, and the page SHALL have no access to desktop APIs.
+6. IF Bun is missing or older than the supported version, or the Daemon fails to start, THEN THE Desktop App SHALL show the reason and where the Daemon's log is.
+7. THE Desktop App SHALL find Bun and the Harness CLIs on the user's login-shell `PATH`, as a terminal would.
+8. A second launch SHALL bring the running window forward instead of starting another instance.
+9. THE Desktop App SHALL be packaged for Linux as a `.deb` and an AppImage. Bun, Foundry and the Harness CLIs remain separate installs.
