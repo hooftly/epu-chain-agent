@@ -47,6 +47,45 @@ describe("simulateBundle", () => {
     expect(r.nftTransfers).toEqual([]);
   });
 
+  test("each step's own balance changes are kept beside the net ones", async () => {
+    const TWO = "0x00000000000000000000000000000000000000e5" as Address;
+    const client = {
+      getBlockNumber: async () => 100n,
+      request: async () => [
+        {
+          calls: [
+            {
+              status: "0x1",
+              gasUsed: "0x5208",
+              logs: [
+                { address: TOKEN, topics: [TRANSFER, topic(OTHER), topic(ME)], data: word(7n) },
+              ],
+            },
+            { status: "0x1", gasUsed: "0x5208", logs: [] },
+            {
+              status: "0x1",
+              gasUsed: "0x5208",
+              logs: [
+                { address: TOKEN, topics: [TRANSFER, topic(ME), topic(OTHER)], data: word(4n) },
+                { address: TWO, topics: [TRANSFER, topic(OTHER), topic(ME)], data: word(9n) },
+              ],
+            },
+          ],
+        },
+      ],
+    } as unknown as PublicClient;
+    const r = await simulateBundle(client, mainnet, ME, [step, step, step], {
+      erc20: [],
+      permit2: [],
+    });
+    const [token, two] = [
+      "0x00000000000000000000000000000000000000D4",
+      "0x00000000000000000000000000000000000000E5",
+    ];
+    expect(r.deltas).toEqual({ [token]: 3n, [two]: 9n });
+    expect(r.stepDeltas).toEqual([{ [token]: 7n }, {}, { [token]: -4n, [two]: 9n }]);
+  });
+
   test("ERC-721 and ERC-1155 transfers are listed, with ERC-1155 amounts", async () => {
     const batch = encodeAbiParameters(
       [{ type: "uint256[]" }, { type: "uint256[]" }],

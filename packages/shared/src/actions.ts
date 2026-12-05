@@ -75,6 +75,8 @@ export const SimResult = z.object({
   gasUsed: z.array(UintIsh),
   /** Net change per token for the account (native asset under the zero address), gas excluded. */
   deltas: z.record(z.string(), BigIntish),
+  /** The same, step by step: what each step alone moved. */
+  stepDeltas: z.array(z.record(z.string(), BigIntish)).default([]),
   foreignApprovals: z.array(z.object({ token: Address, spender: Address })),
   /** ERC-721 transfers to or from the account. */
   nftTransfers: z

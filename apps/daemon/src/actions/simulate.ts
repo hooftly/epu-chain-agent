@@ -102,9 +102,13 @@ export async function simulateBundle(
   const calls = result[0]?.calls ?? [];
 
   const deltas = new Map<string, bigint>();
+  const stepDeltas = calls.map(() => new Map<string, bigint>());
+  let current = 0;
   const add = (token: string, amount: bigint) => {
     const key = getAddress(token);
     deltas.set(key, (deltas.get(key) ?? 0n) + amount);
+    const step = stepDeltas[current] as Map<string, bigint>;
+    step.set(key, (step.get(key) ?? 0n) + amount);
   };
   const foreign: { token: Address; spender: Address }[] = [];
   const nfts: SimResult["nftTransfers"] = [];
@@ -113,7 +117,8 @@ export async function simulateBundle(
   const permit2Spenders = spenders.permit2 ?? [profile.uniswap.universalRouter.address];
   const expected = (list: Address[], a: string) => list.some((x) => eq(x, a));
 
-  for (const call of calls) {
+  for (const [index, call] of calls.entries()) {
+    current = index;
     if (call.status !== "0x1") continue;
     for (const log of call.logs) {
       const [topic0, t1, t2, t3] = log.topics;
@@ -197,6 +202,7 @@ export async function simulateBundle(
     blockNumber,
     gasUsed: calls.map((c) => BigInt(c.gasUsed)),
     deltas: Object.fromEntries([...deltas].filter(([, v]) => v !== 0n)),
+    stepDeltas: stepDeltas.map((m) => Object.fromEntries([...m].filter(([, v]) => v !== 0n))),
     foreignApprovals: foreign,
     nftTransfers: nfts,
     ...(ok
