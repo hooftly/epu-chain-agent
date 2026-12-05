@@ -540,6 +540,15 @@ export function prepareRebalance(app, { version, positionId, range }, sessionId)
 - A price moved after preparing is bounded by the slippage band, as before.
 - The card also shows the deposit's share of the pool's liquidity at the current price.
 
+**Pool activity.** `find_pools` and `check_pool` report each pool's swaps over about the last day (`actions/activity.ts` over `packages/uniswap/src/activity.ts`), so the agent can compare pools by trading and estimate what a deposit would earn.
+
+- The window is the blocks of about 24 hours up to the latest, from the chain's recent block times; the result gives the hours its blocks' timestamps actually span.
+- A v3 pool's swaps are its own `Swap` events. A v4 pool's are the PoolManager's `Swap` events filtered by the pool ID, since every v4 pool shares one contract. Logs are read in pages of 2,000 blocks, halving a page when the provider refuses, and pools are read one at a time: the client batches concurrent requests, and pages from busy pools read together can pass viem's response size limit. A fork serves its upstream's logs for blocks before the fork.
+- Volume adds every swap's amount of one token, either way, valued at that token's spot USD price, the reference stablecoin's side when the pool holds it. Fees weight each swap's amount by its fee: the pool's fee on v3, the fee in the event on v4.
+- Liquidity providers keep less than traders pay when a protocol fee is on. On v3 the protocol takes `1/feeProtocol` of the input token's fee, read from the pool's `slot0`. On v4 the event's fee includes the protocol fee, charged on top of the pool's LP fee, so providers keep the LP fee.
+- Each pool's swaps are kept for 10 minutes. A pool whose logs cannot be read gets `last24h: null`.
+- `check_pool` values the deposit's expected amounts at spot prices and estimates its fees a day as its share of the pool's in-range liquidity times the LP fees over the window, scaled to 24 hours, with the yearly rate on its value. This assumes the price stays in range and the pool trades and holds liquidity as it did. It is reported for comparison only, and no check or signature depends on it.
+
 **Positions changed.** `ownedPosition` refuses a position the account does not own, a closed one, and a v4 position in a pool with hooks. Removing 100% leaves an empty position, which then counts as closed.
 
 **Approvals.** A v3 deposit approves the v3 position manager for exactly the desired amount of each token. A v4 deposit uses the swap's Permit2 path with the v4 PositionManager as the Permit2 spender. The native asset needs none. The simulation's expected spenders follow the action: the v3 position manager for an ERC-20 approval in a v3 action, and the v4 PositionManager for a Permit2 approval in a v4 action. A rebalance that swaps also expects Permit2 for an ERC-20 approval and the pinned router for a Permit2 approval.
@@ -753,11 +762,11 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `list_chains` | read | – | profiles with `fork` flag | 2 |
 | `get_portfolio` | read | `{ chain? }` | balances, spot USD, total, block, price source, the assets counted (`tracked`) | 10.1–10.2 |
 | `find_token` | read | `{ query, chain? }` | matches from profile tokens, or `symbol()` and `decimals()` for an address | 10.5 |
-| `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity; v4 pools without hooks with fee, tick spacing, liquidity and pool ID | 10.5, 24.3 |
+| `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity; v4 pools without hooks with fee, tick spacing, liquidity and pool ID; each with its last day of swaps, volume, fees and LP fees in USD | 10.5, 24.3, 24.13 |
 | `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key or on a fork | 10.3–10.4, 11.9 |
 | `get_price_history` | read | `{ base, quote?, window: "1h"\|"24h"\|"7d"\|"30d" }` | 48 samples `{ block, timestamp, price }`, pool, source | 10.6 |
 | `get_positions` | read | `{ chain?, v4Ids? }` | v3 and v4 positions: pair, fee, price range, in range or not, amounts, uncollected fees, USD value, block; closed positions counted | 10.7, 24.1–24.2 |
-| `check_pool` | read | as `prepare_open_position`, with `range` optional (5% either side) | the pool and its price, the market price and band for the deposit's value and who quoted it, whether the pool is within it, the v3 pool's reserves, its liquidity, and the deposit's range, amounts and share of the pool; nothing is prepared | 24.7 |
+| `check_pool` | read | as `prepare_open_position`, with `range` optional (5% either side) | the pool and its price, the market price and band for the deposit's value and who quoted it, whether the pool is within it, the v3 pool's reserves, its liquidity, its last day of swaps, volume, fees and LP fees in USD, and the deposit's range, amounts, USD value, share of the pool and estimated fees a day and yearly rate; nothing is prepared | 24.7, 24.13 |
 | `show_chart` | read | `{ kind: "allocation"\|"price_history"\|"quote_breakdown"\|"position_range", params }` | ChartSpec computed by the Daemon | 15 |
 | `get_pending_action` | read | `{ id }` | status, summary, violations, tx hashes | 11, 12 |
 | `list_activity` | read | `{ limit? }` | recent entries | 16 |

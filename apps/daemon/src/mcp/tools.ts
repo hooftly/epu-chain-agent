@@ -10,6 +10,7 @@ import {
 } from "@epu-chain/uniswap";
 import { isAddress } from "viem";
 import { z } from "zod";
+import { poolsActivity } from "../actions/activity.ts";
 import { prepareSwap, quoteSwap } from "../actions/prepare.ts";
 import { submitPrepared } from "../actions/runner.ts";
 import { nativeToken, resolveToken } from "../actions/tokens.ts";
@@ -137,7 +138,7 @@ const findPools = defineTool({
   name: "find_pools",
   tier: "read",
   description:
-    "Uniswap pools for a token pair: v3 pools across the standard fee tiers, with in-range liquidity and the spot price in the deepest pool, and v4 pools without hooks. On v4, ETH and WETH pools are different pools.",
+    "Uniswap pools for a token pair: v3 pools across the standard fee tiers, with in-range liquidity and the spot price in the deepest pool, and v4 pools without hooks. Each pool has `last24h`: its swaps over about the last day, read from its swap events, with the volume, the fees traders paid (`feesUsd`, any protocol fee included) and the part liquidity providers kept (`lpFeesUsd`), in USD at spot prices (null if they could not be read). Use it to compare pools by trading activity, alongside liquidity: a thin pool's volume can be inflated by trading against oneself. On v4, ETH and WETH pools are different pools.",
   input: z.object({
     tokenA: tokenArg("First token"),
     tokenB: tokenArg("Second token"),
@@ -153,6 +154,31 @@ const findPools = defineTool({
       findV3Pools(client, profile, a.address, b.address),
       findV4Pools(client, profile, a.address, b.address).catch(() => []),
     ]);
+    const activity = await poolsActivity(client, profile, [
+      ...pools.map((p) => ({
+        version: "v3" as const,
+        id: p.address,
+        fee: p.fee,
+        token0: p.token0,
+        token1: p.token1,
+        decimals0: p.decimals0,
+        decimals1: p.decimals1,
+      })),
+      ...v4.map((p) => ({
+        version: "v4" as const,
+        id: p.id,
+        fee: p.key.fee,
+        token0: p.key.currency0,
+        token1: p.key.currency1,
+        decimals0: p.decimals0,
+        decimals1: p.decimals1,
+      })),
+    ]);
+    const last24h = new Map(
+      [...pools.map((p) => p.address.toLowerCase()), ...v4.map((p) => p.id.toLowerCase())].map(
+        (id, i) => [id, activity[i] ?? null],
+      ),
+    );
     const best = deepest(pools);
     const spot = best
       ? await spotPrice(client, best, poolToken(profile, a.address)).catch(() => null)
@@ -167,6 +193,7 @@ const findPools = defineTool({
           feePct: p.fee / 10_000,
           liquidity: p.liquidity,
           deepest: p === best,
+          last24h: last24h.get(p.address.toLowerCase()) ?? null,
         })),
       spot:
         best && spot
@@ -179,6 +206,7 @@ const findPools = defineTool({
           feePct: p.key.fee / 10_000,
           tickSpacing: p.key.tickSpacing,
           liquidity: p.liquidity,
+          last24h: last24h.get(p.id.toLowerCase()) ?? null,
           // token1 per token0, in the pool's own order.
           price: `${round(priceFromSqrt(p.sqrtPriceX96, p.decimals0, p.decimals1))} ${
             p.key.currency1 === b.address ? b.symbol : a.symbol

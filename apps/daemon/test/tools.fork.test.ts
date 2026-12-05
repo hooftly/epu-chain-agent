@@ -114,7 +114,36 @@ describe.skipIf(!upstream || !anvil)("every tool against an anvil fork", () => {
     expect(pools.length).toBeGreaterThan(1);
     expect(pools.filter((x) => x.deepest).length).toBe(1);
     expect((p.spot as { price: number }).price).toBeGreaterThan(100);
-  }, 60_000);
+    // Each pool's last day of swaps, read from its events and valued in USD. On v3 every swap
+    // pays the pool's fee, so the fees are the volume times it.
+    type Day = {
+      hours: number;
+      swaps: number;
+      volumeUsd: number;
+      feesUsd: number;
+      lpFeesUsd: number;
+    } | null;
+    const deep = (p.pools as { deepest: boolean; feePct: number; last24h: Day }[]).find(
+      (x) => x.deepest,
+    );
+    const day = deep?.last24h;
+    if (!deep || !day) throw new Error("the deepest pool's last day was not read");
+    expect(day.hours).toBeGreaterThan(20);
+    expect(day.hours).toBeLessThan(28);
+    expect(day.swaps).toBeGreaterThan(0);
+    expect(day.volumeUsd).toBeGreaterThan(0);
+    expect(Math.abs(day.feesUsd / day.volumeUsd / (deep.feePct / 100) - 1)).toBeLessThan(0.01);
+    // Liquidity providers keep the fee less any protocol fee.
+    expect(day.lpFeesUsd).toBeGreaterThan(0);
+    expect(day.lpFeesUsd).toBeLessThanOrEqual(day.feesUsd);
+    // On v4 they keep the pool's LP fee; a protocol fee is charged on top of it.
+    const v4 = p.v4Pools as { feePct: number; last24h: Day }[];
+    const traded = v4.find((x) => (x.last24h?.swaps ?? 0) > 10)?.last24h;
+    const tier = v4.find((x) => x.last24h === traded)?.feePct;
+    if (!traded || tier === undefined) throw new Error("no v4 ETH/USDC pool traded");
+    expect(Math.abs(traded.lpFeesUsd / traded.volumeUsd / (tier / 100) - 1)).toBeLessThan(0.01);
+    expect(traded.feesUsd).toBeGreaterThanOrEqual(traded.lpFeesUsd);
+  }, 120_000);
 
   test("get_quote returns a quote in human units", async () => {
     const q = await call("get_quote", { tokenIn: "ETH", tokenOut: "USDC", amount: "0.1" });

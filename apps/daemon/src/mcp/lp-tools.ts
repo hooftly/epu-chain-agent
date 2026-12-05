@@ -69,7 +69,7 @@ const checkPoolTool = defineTool({
   name: "check_pool",
   tier: "read",
   description:
-    "Check a Uniswap pool before proposing a deposit, as prepare_open_position would, without preparing anything. Give the pair, version, optional fee tier, the amount you mean to deposit and optionally a range (default 5% either side of the price). Returns the pool's price, the market price quoted both ways for that amount, the band the pool's price must be in (its fee plus the owner's slippage limit) and whether it is, the pool's reserves (v3) and liquidity, and the deposit's range, amounts and share of the pool. Use it to choose a fee tier or explain a refusal. For price history, use get_price_history.",
+    "Check a Uniswap pool before proposing a deposit, as prepare_open_position would, without preparing anything. Give the pair, version, optional fee tier, the amount you mean to deposit and optionally a range (default 5% either side of the price). Returns the pool's price, the market price quoted both ways for that amount, the band the pool's price must be in (its fee plus the owner's slippage limit) and whether it is, the pool's reserves (v3) and liquidity, the pool's swaps, volume, fees and liquidity providers' share of them in USD over about the last day (`last24h`), and the deposit's range, amounts, USD value, share of the pool and estimated fees a day and APR if the price stays in range (`deposit.fees`). Use it to choose a fee tier, compare what pools would earn, or explain a refusal. For price history, use get_price_history.",
   input: openInput.extend({
     range: rangeArg.optional().describe("Defaults to 5% either side of the current price"),
   }),
