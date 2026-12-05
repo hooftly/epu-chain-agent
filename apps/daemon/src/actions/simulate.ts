@@ -5,6 +5,7 @@ import {
   type SimResult,
   type TxRequest,
 } from "@epu-chain/shared";
+import { TRANSFER_TOPIC } from "@epu-chain/uniswap";
 import {
   decodeAbiParameters,
   decodeErrorResult,
@@ -14,7 +15,6 @@ import {
   type PublicClient,
 } from "viem";
 
-const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const APPROVAL = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925";
 /** Permit2's Approval(address indexed owner, address indexed token, address indexed spender, uint160, uint48). */
 const PERMIT2_APPROVAL = "0xda9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b";
@@ -123,11 +123,11 @@ export async function simulateBundle(
     for (const log of call.logs) {
       const [topic0, t1, t2, t3] = log.topics;
       const amount = log.data && log.data !== "0x" ? BigInt(log.data.slice(0, 66)) : 0n;
-      if (topic0 === TRANSFER && log.topics.length === 3) {
+      if (topic0 === TRANSFER_TOPIC && log.topics.length === 3) {
         const token = eq(log.address, NATIVE_LOG_ADDRESS) ? NATIVE_TOKEN : log.address;
         if (eq(topicAddress(t1), from)) add(token, -amount);
         if (eq(topicAddress(t2), from)) add(token, amount);
-      } else if (topic0 === TRANSFER && log.topics.length === 4) {
+      } else if (topic0 === TRANSFER_TOPIC && log.topics.length === 4) {
         // ERC-721: the token ID is the third indexed topic.
         const tokenId = BigInt(log.topics[3] as string);
         const contract = getAddress(log.address);

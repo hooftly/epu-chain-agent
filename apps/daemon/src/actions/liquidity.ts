@@ -15,6 +15,7 @@ import {
   decodeStep,
   deepestByReserves,
   directApprovals,
+  ERC20_BALANCE_ABI,
   findV3Pools,
   findV4Pools,
   liquidityForAmounts,
@@ -63,7 +64,6 @@ const DEADLINE_S = 30n * 60n;
 const SLOT0_ABI = parseAbi([
   "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16, uint16, uint16, uint8, bool)",
 ]);
-const BALANCE_ABI = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 const POOL_LIQUIDITY_ABI = parseAbi(["function liquidity() view returns (uint128)"]);
 const STATE_VIEW_LIQUIDITY_ABI = parseAbi([
   "function getLiquidity(bytes32 poolId) view returns (uint128)",
@@ -373,7 +373,7 @@ async function requireBalance(
     ? await client.getBalance({ address: account })
     : await client.readContract({
         address: t.address,
-        abi: BALANCE_ABI,
+        abi: ERC20_BALANCE_ABI,
         functionName: "balanceOf",
         args: [account],
       });
@@ -727,7 +727,7 @@ export async function checkPool(app: App, req: OpenRequest) {
             amount: formatUnits(
               await client.readContract({
                 address: t.address,
-                abi: BALANCE_ABI,
+                abi: ERC20_BALANCE_ABI,
                 functionName: "balanceOf",
                 args: [pool.id as Address],
               }),

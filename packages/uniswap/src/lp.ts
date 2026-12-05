@@ -14,6 +14,7 @@ import {
   toHex,
   zeroAddress,
 } from "viem";
+import { ERC20_ALLOWANCE_ABI, ERC20_APPROVE_ABI } from "./abis.ts";
 import type { PoolKey } from "./positions.ts";
 
 // v3 NonfungiblePositionManager. The native asset is used as WETH, so no call carries value.
@@ -287,14 +288,6 @@ export function v4RemoveData(p: {
   });
 }
 
-// Local copies, so this module and the decoder, which imports it, do not import each other.
-const ALLOWANCE_ABI = parseAbi([
-  "function allowance(address owner, address spender) view returns (uint256)",
-]);
-const ERC20_APPROVE_ABI = parseAbi([
-  "function approve(address spender, uint256 amount) returns (bool)",
-]);
-
 /**
  * The approvals the v3 position manager needs to take `amount` of `token`, read from the chain:
  * none when the allowance covers it, else a reset to zero when one is set (USDT and similar
@@ -309,7 +302,7 @@ export async function v3Approvals(
   const npm = profile.uniswap.v3PositionManager;
   const current = await client.readContract({
     address: i.token,
-    abi: ALLOWANCE_ABI,
+    abi: ERC20_ALLOWANCE_ABI,
     functionName: "allowance",
     args: [i.account, npm],
   });

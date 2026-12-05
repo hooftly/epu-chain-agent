@@ -4,8 +4,10 @@ import {
   decodeStep,
   displayArgs,
   displayValue,
+  ERC20_BALANCE_ABI,
   functionText,
   parseSignature,
+  TRANSFER_TOPIC,
 } from "@epu-chain/uniswap";
 import {
   decodeFunctionResult,
@@ -14,7 +16,6 @@ import {
   formatUnits,
   type Hex,
   maxUint160,
-  parseAbi,
 } from "viem";
 import { z } from "zod";
 import { submitPrepared } from "../actions/runner.ts";
@@ -33,9 +34,6 @@ import {
 } from "../actions/wallet.ts";
 import { defineTool, summary } from "./registry.ts";
 import { actionView } from "./views.ts";
-
-const BALANCE_ABI = parseAbi(["function balanceOf(address) view returns (uint256)"]);
-const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
 const chainArg = z
   .string()
@@ -76,7 +74,7 @@ const getBalance = defineTool({
           ? await client.getBalance({ address: owner.address })
           : await client.readContract({
               address: t.address,
-              abi: BALANCE_ABI,
+              abi: ERC20_BALANCE_ABI,
               functionName: "balanceOf",
               args: [owner.address],
             });
