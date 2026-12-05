@@ -131,7 +131,11 @@ describe.skipIf(!upstream || !apiKey || !anvil)(
         null,
       );
       const submitted = submitPrepared(h.app, prepared, "agent");
-      expect(submitted.status).toBe("auto_approved");
+      // The violations are part of the comparison so that a refusal says why.
+      expect({ status: submitted.status, violations: submitted.policy.violations }).toEqual({
+        status: "auto_approved",
+        violations: [],
+      });
       let status = submitted.status;
       for (
         let i = 0;
@@ -169,7 +173,9 @@ describe.skipIf(!upstream || !apiKey || !anvil)(
         null,
       );
       const waiting = submitPrepared(h.app, prepared, "agent");
-      expect(waiting.status).toBe("awaiting_approval");
+      expect({ status: waiting.status, violations: waiting.policy.violations }).toMatchObject({
+        status: "awaiting_approval",
+      });
       // While it waits, the owner adds a second fork-only keystore and switches to it.
       const call = async (method: string, path: string, token: string | null, body: unknown) =>
         h.fetch(`http://127.0.0.1:4870${path}`, {

@@ -1,14 +1,27 @@
-import { autopilotMayApprove, ownerMayApprove } from "@epu-chain/policy";
-import { AppError, type DecodedStep, type PendingAction } from "@epu-chain/shared";
-import { decodeStep } from "@epu-chain/uniswap";
+import { autopilotMayApprove, ownerMayApprove, worseThanApproved } from "@epu-chain/policy";
+import {
+  AppError,
+  type ChainProfile,
+  type DecodedStep,
+  type PendingAction,
+} from "@epu-chain/shared";
+import { decodeContractCall, decodeStep } from "@epu-chain/uniswap";
 import type { Hex } from "viem";
 import type { App } from "../app.ts";
 import { signGate } from "./gate.ts";
-import { policyCheck, tokenInOf } from "./prepare.ts";
+import { policyCheck, spendersFor } from "./prepare.ts";
 import { simulateBundle } from "./simulate.ts";
-import { twapValueUsd } from "./valuation.ts";
 
 export const RECEIPT_TIMEOUT_MS = 3 * 60 * 1000;
+
+/**
+ * Decode an action's stored transactions as its kind is decoded: a contract call from the
+ * signature stored with it, every other kind with the strict decoder.
+ */
+export function decodeAction(profile: ChainProfile, a: PendingAction): DecodedStep[] {
+  if (a.kind === "call") return a.steps.map((s) => decodeContractCall(s, a.summary.signature));
+  return a.steps.map((s) => decodeStep(profile, s));
+}
 
 const sameDecoded = (a: DecodedStep, b: DecodedStep) =>
   JSON.stringify(a, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) ===
@@ -47,7 +60,7 @@ export async function execute(
   // Re-decode from the stored transactions; they must still decode to what was shown.
   let decoded: DecodedStep[];
   try {
-    decoded = action.steps.map((s) => decodeStep(profile, s));
+    decoded = decodeAction(profile, action);
   } catch (e) {
     return refuse(app.errorText(e));
   }
@@ -58,9 +71,14 @@ export async function execute(
     return refuse("steps decode differently than when prepared");
   }
 
-  const sim = await simulateBundle(client, profile, action.account, action.steps);
-  const tokenIn = await tokenInOf(app, action);
-  const recheck = await policyCheck(app, action, sim, tokenIn);
+  const sim = await simulateBundle(
+    client,
+    profile,
+    action.account,
+    action.steps,
+    spendersFor(action.kind),
+  );
+  const { result: recheck, spentUsd } = await policyCheck(app, action, sim);
   const policy = app.policy();
   const gate = signGate({
     approver,
@@ -81,9 +99,15 @@ export async function execute(
   if (!gate.ok || !allowed) {
     return refuse(gate.ok ? "policy re-check failed" : gate.reason, recheck.violations);
   }
+  // A contract call may move any token, so the owner approved its simulated changes as shown.
+  // If they are now worse for the account, beyond the slippage allowed, do not sign.
+  if (action.kind === "call") {
+    const worse = worseThanApproved(action.sim, sim, policy.maxSlippageBps);
+    if (worse)
+      return refuse(`the call changed since you approved it: ${worse}`, recheck.violations);
+  }
 
   action = app.saveAction({ ...action, sim, policy: recheck, status: "signing" });
-  const usdOut = await twapValueUsd(client, profile, tokenIn, -(sim.deltas[tokenIn.address] ?? 0n));
   const hashes: Hex[] = [];
   try {
     for (const [i, step] of action.steps.entries()) {
@@ -117,7 +141,7 @@ export async function execute(
         "action.submitted",
         source,
         { step: i + 1, of: action.steps.length, explorer: `${profile.explorer}/tx/${hash}` },
-        { actionId: id, txHash: hash, ...(last && usdOut !== null ? { usdOut } : {}) },
+        { actionId: id, txHash: hash, ...(last && spentUsd > 0 ? { usdOut: spentUsd } : {}) },
       );
       const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
       if (receipt.status !== "success")

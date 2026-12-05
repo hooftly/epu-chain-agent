@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { type PendingAction, SAFETY_VIOLATIONS, type Violation } from "@epu-chain/shared";
+import {
+  type ActionOf,
+  type PendingAction,
+  SAFETY_VIOLATIONS,
+  type Violation,
+} from "@epu-chain/shared";
 import { type GateInput, signGate } from "../src/actions/gate.ts";
 import { approve, reject, submitPrepared, sweepExpired } from "../src/actions/runner.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
@@ -98,7 +103,7 @@ describe("Property 4: sign gate truth table", () => {
 describe("runner decisions", () => {
   let h: Harness;
   let n = 0;
-  const action = (over: Partial<PendingAction> = {}): PendingAction => ({
+  const action = (over: Partial<ActionOf<"swap">> = {}): ActionOf<"swap"> => ({
     id: `pa_${String(n++).padStart(12, "a")}`.replace(/[0-9]/g, "b").slice(0, 15),
     sessionId: null,
     profileId: "mainnet",
@@ -131,9 +136,17 @@ describe("runner decisions", () => {
     ],
     decoded: [],
     quote: null,
-    sim: { ok: true, blockNumber: 1n, gasUsed: [], deltas: {}, foreignApprovals: [] },
+    sim: {
+      ok: true,
+      blockNumber: 1n,
+      gasUsed: [],
+      deltas: {},
+      foreignApprovals: [],
+      nftTransfers: [],
+    },
     policy: { ok: true, violations: [] },
     status: "prepared",
+    tokens: {},
     createdAt: Date.now(),
     expiresAt: Date.now() + 600_000,
     txHashes: [],

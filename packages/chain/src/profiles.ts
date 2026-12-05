@@ -95,6 +95,9 @@ export async function activateProfile(
     // Every read asks for the current block. A cached block number would let a balance read
     // right after a confirmation miss it.
     cacheTime: 0,
+    // Never follow an offchain lookup (EIP-3668): a contract would choose the URL the Daemon
+    // fetches. ENS names behind offchain resolvers do not resolve.
+    ccipRead: false,
     // Concurrent requests share one JSON-RPC batch (price history reads 48 past blocks at once).
     transport: http(rpcUrl, {
       // A local fork loads state from its upstream the first time it is read, so a call that

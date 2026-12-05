@@ -18,6 +18,15 @@ const EXPECTED = [
   "get_pending_action",
   "list_activity",
   "prepare_swap",
+  "get_balance",
+  "read_contract",
+  "get_transaction",
+  "resolve_name",
+  "get_allowances",
+  "prepare_send",
+  "prepare_contract_call",
+  "prepare_revoke",
+  "prepare_wrap",
   "pause_autopilot",
 ];
 
@@ -25,7 +34,13 @@ describe("Property 3: no tool can approve or sign", () => {
   test("every tool is read, prepare or tighten", () => {
     expect([...TOOL_TIERS].sort()).toEqual(["prepare", "read", "tighten"]);
     for (const t of TOOLS) expect(TOOL_TIERS).toContain(t.tier);
-    expect(TOOLS.filter((t) => t.tier === "prepare").map((t) => t.name)).toEqual(["prepare_swap"]);
+    expect(TOOLS.filter((t) => t.tier === "prepare").map((t) => t.name)).toEqual([
+      "prepare_swap",
+      "prepare_send",
+      "prepare_contract_call",
+      "prepare_revoke",
+      "prepare_wrap",
+    ]);
     expect(TOOLS.filter((t) => t.tier === "tighten").map((t) => t.name)).toEqual([
       "pause_autopilot",
     ]);

@@ -14,6 +14,13 @@ import { mainnet, TOKENS } from "./fixtures.ts";
 const CHAINS = ["mainnet", "mainnet-fork", "base"];
 const CONTRACTS = defaultContracts(mainnet);
 
+/** Overlapping entries, so subsets and renames both occur. */
+const RECIPIENTS: Policy["recipients"] = [
+  { address: "0x00000000000000000000000000000000000000b1", label: "Alice" },
+  { address: "0x00000000000000000000000000000000000000B1", label: "Savings" },
+  { address: "0x00000000000000000000000000000000000000b2", label: "Bob" },
+] as Policy["recipients"];
+
 const policyArb: fc.Arbitrary<Policy> = fc.record({
   version: fc.constant(1 as const),
   approvalMode: fc.constantFrom("ask" as const, "autopilot" as const),
@@ -27,6 +34,7 @@ const policyArb: fc.Arbitrary<Policy> = fc.record({
   dailyCapUsd: fc.integer({ min: 0, max: 5_000 }),
   maxSlippageBps: fc.integer({ min: 0, max: 10_000 }),
   autoLockMinutes: fc.option(fc.integer({ min: 1, max: 1_440 }), { nil: null }),
+  recipients: fc.subarray(RECIPIENTS),
 });
 
 const opArb: fc.Arbitrary<TighteningOp> = fc.oneof(
@@ -169,6 +177,7 @@ describe("loosening changes", () => {
     "raise slippage": { ...base, maxSlippageBps: base.maxSlippageBps + 1 },
     "lengthen auto-lock": { ...base, autoLockMinutes: 31 },
     "turn off auto-lock": { ...base, autoLockMinutes: null },
+    "save a recipient": { ...base, recipients: RECIPIENTS.slice(0, 1) },
   };
   for (const [name, next] of Object.entries(loosenings)) {
     test(`${name} needs the password`, () => {
@@ -176,6 +185,19 @@ describe("loosening changes", () => {
       expect(isTightening(next, base)).toBe(true);
     });
   }
+
+  test("renaming a saved recipient needs the password; removing one does not", () => {
+    const saved = { ...base, recipients: RECIPIENTS.slice(0, 1) };
+    const renamed = { ...base, recipients: RECIPIENTS.slice(1, 2) };
+    expect(isTightening(saved, renamed)).toBe(false);
+    expect(isTightening(saved, base)).toBe(true);
+    expect(samePolicy(saved, renamed)).toBe(false);
+    const recased = {
+      ...base,
+      recipients: [{ ...RECIPIENTS[0], address: RECIPIENTS[1]?.address }],
+    } as Policy;
+    expect(samePolicy(saved, recased)).toBe(true);
+  });
 
   test("an empty token list on a new chain is not loosening", () => {
     expect(

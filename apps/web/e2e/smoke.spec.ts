@@ -155,7 +155,7 @@ test("sign in, chat, see a quote and a chart, approve a swap on the fork, see it
   await page.getByRole("button", { name: "Activity" }).click();
   await expect(page.getByText("action.confirmed")).toBeVisible();
   await expect(page.getByText("action.approved")).toBeVisible();
-  await expect(page.getByText("swap ETH → USDC")).toBeVisible();
+  await expect(page.getByText(/swap 0\.02 ETH → [\d.]+ USDC/)).toBeVisible();
   // The confirmed swap shows in the portfolio.
   await expect(page.locator("aside .holdings").getByText("USDC")).toBeVisible({ timeout: 15_000 });
   await shot("7-activity");
@@ -251,4 +251,68 @@ test("the wallet panel says when it lists only some holdings, and the Portfolio 
     .getByRole("button", { name: "Portfolio", exact: true })
     .click();
   await expect(rows).toHaveCount(10);
+});
+
+test("a saved recipient is labelled on the send card; an unsaved one is marked", async ({
+  page,
+}) => {
+  const shot = (name: string) =>
+    shots ? page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }) : undefined;
+  const friend = "0x00000000000000000000000000000000000f7e4d";
+  const stranger = "0x0000000000000000000000000000000000057a9e";
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByText("Locked", { exact: true })).toBeVisible();
+
+  // Saving a recipient loosens the policy, so it asks for the password.
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: /Settings/ })
+    .click();
+  await page.getByRole("tab", { name: "Policy" }).click();
+  await expect(page.getByText("No saved recipients.")).toBeVisible();
+  await page.getByLabel("Label").fill("Friend");
+  await page.getByLabel("Address", { exact: true }).fill(friend);
+  await page.getByRole("button", { name: "Add to draft" }).click();
+  await page.getByRole("button", { name: "Save policy" }).click();
+  await expect(page.getByText("This loosens your policy.")).toBeVisible();
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(page.locator(".address-book").getByText("Friend")).toBeVisible();
+  await shot("11-address-book");
+
+  await page.getByRole("button", { name: "New conversation" }).click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Claude subscription" })
+    .getByRole("button", { name: "Start" })
+    .click();
+  const composer = page.getByPlaceholder("Message the agent");
+
+  await composer.fill(`Send 0.01 ETH to ${friend}`);
+  await composer.press("Enter");
+  const saved = page.locator("main section.approval").first();
+  await expect(saved.getByText("Awaiting your approval")).toBeVisible({ timeout: 60_000 });
+  await expect(saved.locator(".approval-title")).toContainText("Send0.01 ETHFriend");
+  await expect(saved.getByText("Saved as")).toBeVisible();
+  await expect(saved.getByText("Within your policy")).toBeVisible();
+  await shot("12-send-saved");
+  await saved.getByRole("button", { name: "Approve" }).click();
+  await saved.getByLabel("Wallet password").fill(PASSWORD);
+  await saved.getByRole("button", { name: "Sign and send" }).click();
+  await expect(saved.getByText("Confirmed", { exact: true })).toBeVisible({ timeout: 90_000 });
+
+  await expect(composer).toBeEnabled();
+  await composer.fill(`Send 0.01 ETH to ${stranger}`);
+  await composer.press("Enter");
+  const unsaved = page.locator("main section.approval").nth(1);
+  await expect(unsaved.getByText("Awaiting your approval")).toBeVisible({ timeout: 60_000 });
+  await expect(unsaved.getByText("not saved")).toBeVisible();
+  await expect(unsaved.getByText(/not in your address book/)).toBeVisible();
+  await shot("13-send-unsaved");
+  await unsaved.getByRole("button", { name: "Reject" }).click();
+  await expect(unsaved.getByText("Rejected", { exact: true })).toBeVisible();
 });

@@ -9,7 +9,8 @@ The build goes bottom-up:
 3. the Harness adapters;
 4. the UI and CLI;
 5. demo, security checks and submission material;
-6. the Desktop App (added 2026-12-04).
+6. the Desktop App (added 2026-12-04);
+7. wallet tools and Uniswap liquidity management (added 2026-12-04).
 
 Each task is one focused session and lands as small commits with its tests. Every group ends in a working, tested state, so scope can be cut at any group boundary.
 
@@ -498,12 +499,39 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
     - Details: unit tests for the amount and share formatting; a browser test that funds more than six tokens on the fork and checks the panel button, the page and the left-column link.
     - _Requirements: 22.1–22.5_
 
-- [ ] 24. Stretch *(only after every Must is done)*
-  - [ ] 24.1 Remote unlock
+- [ ] 24. Wallet tools *(Should)*
+  - [ ] 24.1 Schemas, decoder and simulation
+    - Details:
+      - Pending Actions become one schema per kind, adding `send`, `call` and `revoke`, with the tokens each card names.
+      - The decoder reads native and ERC-20 transfers. `decodeContractCall` decodes a call from its stored signature.
+      - The simulation lists NFT transfers and `ApprovalForAll`, and an approval of zero is not foreign.
+    - _Requirements: 23.2, 23.6–23.7_
+  - [ ] 24.2 Policy by kind and the Address Book
+    - Details:
+      - `evaluate` takes an intent per kind and checks each kind's steps, outflows and cap value.
+      - `recipientNotSaved`, `ownerApprovalOnly` and `unexpectedRecipient`.
+      - `recipients` in the Policy and in the tightening order.
+      - Property tests per kind.
+    - _Requirements: 13.1, 23.4–23.9_
+  - [ ] 24.3 Prepare and sign every kind
+    - Details: `prepareSend`, `prepareCall`, `prepareRevoke` and `prepareWrap`; the pre-signing re-check rebuilds the intent from the stored action, and the daily spend records each kind's cap value.
+    - _Requirements: 23.2–23.3, 23.9_
+  - [ ] 24.4 Tools
+    - Details: `get_balance`, `read_contract`, `get_transaction`, `resolve_name`, `get_allowances`, `prepare_send`, `prepare_contract_call`, `prepare_revoke` and `prepare_wrap`, and the agent instructions for them.
+    - _Requirements: 23.1–23.2_
+  - [ ] 24.5 UI
+    - Details: the approval card for each kind; the Address Book in Settings → Policy; activity entries for each kind.
+    - _Requirements: 23.4–23.6_
+  - [ ] 24.6 Fork tests and docs
+    - Details: on an Anvil fork, a send to a saved recipient signed by Autopilot, a send to an unsaved one waiting for the owner, a token send, a revoke, a wrap and unwrap, a contract call that waits, and one that grants an approval and is refused; the read tools against known mainnet state.
+    - _Requirements: 23.1–23.9_
+
+- [ ] 25. Stretch *(only after every Must is done)*
+  - [ ] 25.1 Remote unlock
     - Details: pair a phone through a one-time code. It gets an Owner Channel over HTTPS through a tunnel, protected by app-level authentication, with revocation.
     - _Requirements: 18.1–18.3_
-  - [ ] 24.2 Second chain
+  - [ ] 25.2 Second chain
     - Details: add a Base profile (Trading API-supported), verified onchain, to show that adding a chain is configuration only.
     - _Requirements: 2.2_
 
-- [ ] 25. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.
+- [ ] 26. Final checkpoint: on a clean checkout run `bun install --frozen-lockfile`, `check`, `typecheck` and `test`, then the fork swap test, the Harness lockdown test and the desktop build. Confirm the README line links match the final code, and ask the user before submitting.

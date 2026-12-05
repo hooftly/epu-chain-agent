@@ -2,6 +2,8 @@ import {
   type Address,
   type ChainProfile,
   type DecodedStep,
+  NATIVE_TOKEN,
+  type PendingAction,
   type Policy,
   SAFETY_VIOLATIONS,
   type SimResult,
@@ -15,6 +17,14 @@ export interface PolicyStep {
   decoded: DecodedStep;
 }
 
+/** What an action claims to do. Its steps and simulated changes are checked against this. */
+export type Intent =
+  | { kind: "swap"; tokenIn: Address; tokenOut: Address; quotedOut: bigint }
+  | { kind: "wrap" | "unwrap"; amount: bigint }
+  | { kind: "send"; token: Address; recipient: Address; amount: bigint }
+  | { kind: "call"; target: Address; value: bigint }
+  | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" };
+
 export interface PolicyInput {
   policy: Policy;
   profile: ChainProfile;
@@ -23,13 +33,14 @@ export interface PolicyInput {
   now: number;
   action: {
     steps: PolicyStep[];
-    quotedOut: bigint;
-    tokenIn: Address;
-    tokenOut: Address;
+    intent: Intent;
     expiresAt: number;
   };
   sim: SimResult;
-  /** USD value of the outflow at the 30-minute TWAP; null when no TWAP is available. */
+  /**
+   * USD value counted toward the caps, at the 30-minute TWAP: a swap's input, a send's amount, or
+   * every outflow of a call. Null when no TWAP is available. Ignored for kinds that count nothing.
+   */
   outflowUsdTwap: number | null;
   spentLast24hUsd: number;
 }
@@ -54,16 +65,56 @@ export function minimumOut(quotedOut: bigint, maxSlippageBps: number): bigint {
   return (quotedOut * keep + 9_999n) / 10_000n;
 }
 
-/** Check an action against the Policy. Pure; returns every violation, in a fixed order. */
-export function evaluate(i: PolicyInput): PolicyResult {
+/** The intent a stored action claims, read from its summary. */
+export function intentOf(a: PendingAction): Intent {
+  switch (a.kind) {
+    case "swap":
+      return {
+        kind: "swap",
+        tokenIn: a.summary.tokenIn,
+        tokenOut: a.summary.tokenOut,
+        quotedOut: a.quote?.amountOut ?? a.summary.amountOut,
+      };
+    case "wrap":
+    case "unwrap":
+      return { kind: a.kind, amount: a.summary.amount };
+    case "send":
+      return {
+        kind: "send",
+        token: a.summary.token,
+        recipient: a.summary.recipient,
+        amount: a.summary.amount,
+      };
+    case "call":
+      return { kind: "call", target: a.summary.target, value: a.summary.value };
+    case "revoke":
+      return {
+        kind: "revoke",
+        token: a.summary.token,
+        spender: a.summary.spender,
+        via: a.summary.via,
+      };
+  }
+}
+
+/** Whether a kind's outflow counts toward the per-transaction and daily caps (Req 23.9). */
+export function countsTowardCaps(kind: Intent["kind"]): boolean {
+  return kind === "swap" || kind === "send" || kind === "call";
+}
+
+/** Which tokens may leave the account, and how much: a bigint cap, null for any amount. */
+type Outflows = "any" | Map<string, bigint | null>;
+
+function checkSwap(
+  i: PolicyInput,
+  intent: Extract<Intent, { kind: "swap" }>,
+  found: Set<Violation>,
+): Outflows {
   const { policy, profile, action, sim } = i;
-  const found = new Set<Violation>();
   const router = profile.uniswap.universalRouter.address;
   const permit2 = profile.uniswap.permit2;
   const contracts = policy.allowedContracts[profile.id];
   const tokens = policy.allowedTokens[profile.id];
-
-  if (!policy.allowedChains.includes(profile.id)) found.add("chainNotAllowed");
 
   for (const { to, decoded } of action.steps) {
     // Each step kind may only target the contract it is decoded for.
@@ -72,12 +123,12 @@ export function evaluate(i: PolicyInput): PolicyResult {
       case "erc20Approve":
         expectedTarget = decoded.token;
         if (!eq(decoded.spender, permit2)) found.add("unexpectedSpender");
-        if (!eq(decoded.token, action.tokenIn)) found.add("unexpectedSpender");
+        if (!eq(decoded.token, intent.tokenIn)) found.add("unexpectedSpender");
         break;
       case "permit2Approve":
         expectedTarget = permit2;
         if (!eq(decoded.spender, router)) found.add("unexpectedSpender");
-        if (!eq(decoded.token, action.tokenIn)) found.add("unexpectedSpender");
+        if (!eq(decoded.token, intent.tokenIn)) found.add("unexpectedSpender");
         break;
       case "routerExecute":
         expectedTarget = router;
@@ -87,33 +138,188 @@ export function evaluate(i: PolicyInput): PolicyResult {
       case "unwrap":
         expectedTarget = profile.wrappedNative;
         break;
+      default:
+        // Transfers and arbitrary calls are never part of a swap.
+        found.add("contractNotAllowed");
+        continue;
     }
     if (!eq(to, expectedTarget)) found.add("contractNotAllowed");
-    const inputTokenApproval = decoded.kind === "erc20Approve" && eq(to, action.tokenIn);
+    const inputTokenApproval = decoded.kind === "erc20Approve" && eq(to, intent.tokenIn);
     if (!inputTokenApproval && !includes(contracts, to)) found.add("contractNotAllowed");
   }
 
-  if (!includes(tokens, action.tokenIn) || !includes(tokens, action.tokenOut)) {
+  if (!includes(tokens, intent.tokenIn) || !includes(tokens, intent.tokenOut)) {
     found.add("tokenNotAllowed");
+  }
+  if (deltaOf(sim, intent.tokenOut) < minimumOut(intent.quotedOut, policy.maxSlippageBps)) {
+    found.add("outputBelowMinimum");
+  }
+  return new Map([[intent.tokenIn.toLowerCase(), null]]);
+}
+
+/** The single step an action of this kind must have, or null after recording a violation. */
+function onlyStep(i: PolicyInput, found: Set<Violation>): PolicyStep | null {
+  if (i.action.steps.length !== 1) {
+    found.add("contractNotAllowed");
+    return null;
+  }
+  return i.action.steps[0] as PolicyStep;
+}
+
+function checkWrap(
+  i: PolicyInput,
+  intent: Extract<Intent, { kind: "wrap" | "unwrap" }>,
+  found: Set<Violation>,
+): Outflows {
+  const { profile, policy } = i;
+  const weth = profile.wrappedNative;
+  const step = onlyStep(i, found);
+  if (step) {
+    const d = step.decoded;
+    if (d.kind !== intent.kind || !eq(step.to, weth) || d.amount !== intent.amount) {
+      found.add("contractNotAllowed");
+    }
+    if (!includes(policy.allowedContracts[profile.id], weth)) found.add("contractNotAllowed");
+  }
+  const spent = intent.kind === "wrap" ? NATIVE_TOKEN : weth;
+  return new Map([[spent.toLowerCase(), intent.amount]]);
+}
+
+function checkSend(
+  i: PolicyInput,
+  intent: Extract<Intent, { kind: "send" }>,
+  found: Set<Violation>,
+): Outflows {
+  const { policy, profile } = i;
+  const step = onlyStep(i, found);
+  if (step) {
+    const d = step.decoded;
+    if (eq(intent.token, NATIVE_TOKEN)) {
+      if (d.kind !== "nativeTransfer") found.add("contractNotAllowed");
+      else {
+        if (!eq(step.to, intent.recipient) || !eq(d.to, intent.recipient)) {
+          found.add("unexpectedRecipient");
+        }
+        if (d.amount !== intent.amount) found.add("unexpectedOutflow");
+      }
+    } else if (
+      d.kind !== "erc20Transfer" ||
+      !eq(step.to, intent.token) ||
+      !eq(d.token, intent.token)
+    ) {
+      found.add("contractNotAllowed");
+    } else {
+      if (!eq(d.to, intent.recipient)) found.add("unexpectedRecipient");
+      if (d.amount !== intent.amount) found.add("unexpectedOutflow");
+    }
+  }
+  if (!includes(policy.allowedTokens[profile.id], intent.token)) found.add("tokenNotAllowed");
+  if (!policy.recipients.some((r) => eq(r.address, intent.recipient))) {
+    found.add("recipientNotSaved");
+  }
+  return new Map([[intent.token.toLowerCase(), intent.amount]]);
+}
+
+function checkCall(
+  i: PolicyInput,
+  intent: Extract<Intent, { kind: "call" }>,
+  found: Set<Violation>,
+): Outflows {
+  const step = onlyStep(i, found);
+  if (step) {
+    const d = step.decoded;
+    if (
+      d.kind !== "contractCall" ||
+      !eq(step.to, intent.target) ||
+      !eq(d.to, intent.target) ||
+      d.value !== intent.value
+    ) {
+      found.add("contractNotAllowed");
+    }
+  }
+  // A contract call can do anything, so only the owner may approve it (Req 23.6).
+  found.add("ownerApprovalOnly");
+  return "any";
+}
+
+function checkRevoke(
+  i: PolicyInput,
+  intent: Extract<Intent, { kind: "revoke" }>,
+  found: Set<Violation>,
+): Outflows {
+  const permit2 = i.profile.uniswap.permit2;
+  // A revoke costs only gas, but gas is not capped: Autopilot revokes only tokens the owner allows,
+  // so an agent cannot make it sign calls to a contract of its choosing.
+  if (!includes(i.policy.allowedTokens[i.profile.id], intent.token)) found.add("tokenNotAllowed");
+  const step = onlyStep(i, found);
+  if (step) {
+    const d = step.decoded;
+    if (intent.via === "erc20") {
+      if (d.kind !== "erc20Approve" || !eq(step.to, intent.token)) found.add("contractNotAllowed");
+      else if (!eq(d.token, intent.token) || !eq(d.spender, intent.spender) || d.amount !== 0n) {
+        found.add("unexpectedSpender");
+      }
+    } else if (d.kind !== "permit2Approve" || !eq(step.to, permit2)) {
+      found.add("contractNotAllowed");
+    } else if (!eq(d.token, intent.token) || !eq(d.spender, intent.spender) || d.amount !== 0n) {
+      found.add("unexpectedSpender");
+    }
+  }
+  return new Map();
+}
+
+/** Check an action against the Policy. Pure; returns every violation, in a fixed order. */
+export function evaluate(i: PolicyInput): PolicyResult {
+  const { policy, profile, action, sim } = i;
+  const { intent } = action;
+  const found = new Set<Violation>();
+
+  if (!policy.allowedChains.includes(profile.id)) found.add("chainNotAllowed");
+
+  let outflows: Outflows;
+  switch (intent.kind) {
+    case "swap":
+      outflows = checkSwap(i, intent, found);
+      break;
+    case "wrap":
+    case "unwrap":
+      outflows = checkWrap(i, intent, found);
+      break;
+    case "send":
+      outflows = checkSend(i, intent, found);
+      break;
+    case "call":
+      outflows = checkCall(i, intent, found);
+      break;
+    case "revoke":
+      outflows = checkRevoke(i, intent, found);
+      break;
   }
 
   if (!sim.ok) found.add("simulationFailed");
 
-  for (const [token, delta] of Object.entries(sim.deltas)) {
-    if (delta < 0n && !eq(token, action.tokenIn)) found.add("unexpectedOutflow");
+  if (outflows !== "any") {
+    for (const [token, delta] of Object.entries(sim.deltas)) {
+      if (delta >= 0n) continue;
+      const key = token.toLowerCase();
+      if (!outflows.has(key)) found.add("unexpectedOutflow");
+      else {
+        const max = outflows.get(key);
+        if (max !== null && max !== undefined && -delta > max) found.add("unexpectedOutflow");
+      }
+    }
+    if (sim.nftTransfers.some((n) => n.direction === "out")) found.add("unexpectedOutflow");
   }
 
-  if (deltaOf(sim, action.tokenOut) < minimumOut(action.quotedOut, policy.maxSlippageBps)) {
-    found.add("outputBelowMinimum");
-  }
-
-  if (!isUsd(i.outflowUsdTwap) || !isUsd(i.spentLast24hUsd)) {
-    found.add("valuationUnavailable");
-  } else {
-    const outflow = toMicros(i.outflowUsdTwap, "up");
-    const spent = toMicros(i.spentLast24hUsd, "up");
-    if (outflow > toMicros(policy.perTxCapUsd, "down")) found.add("perTxCapExceeded");
-    if (spent + outflow > toMicros(policy.dailyCapUsd, "down")) found.add("dailyCapExceeded");
+  if (countsTowardCaps(intent.kind)) {
+    if (!isUsd(i.outflowUsdTwap) || !isUsd(i.spentLast24hUsd)) {
+      found.add("valuationUnavailable");
+    } else {
+      const outflow = toMicros(i.outflowUsdTwap, "up");
+      const spent = toMicros(i.spentLast24hUsd, "up");
+      if (outflow > toMicros(policy.perTxCapUsd, "down")) found.add("perTxCapExceeded");
+      if (spent + outflow > toMicros(policy.dailyCapUsd, "down")) found.add("dailyCapExceeded");
+    }
   }
 
   if (i.now >= action.expiresAt) found.add("expired");
