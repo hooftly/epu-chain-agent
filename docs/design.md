@@ -870,10 +870,11 @@ export interface HarnessRun {
   - Its own `HOME` is required. Otherwise OMP writes every failed model request, conversation included, to `~/.omp/logs/http-400-requests/` in the user's real home.
   - MCP tools must be named in `--tools`. They are registered as `mcp__<server>_<tool>`, and without that flag they were not sent at all.
 - **The OMP agent directory** is App-owned and contains no subscription sign-ins (Req 7.4).
-- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The Daemon checks this at runtime, once per installed Codex version, before offering the connection or starting a conversation (`src/harness/codex-check.ts`):
+- **Codex subagents.** A subagent started with `spawn_agent` must run under the same disabled features, sandbox and homes as its parent. The Daemon checks this at runtime, once per installed Codex version and model, before offering the connection or starting a conversation (`src/harness/codex-check.ts`). Codex picks a model's tools from its catalog entry, so a model the owner picks is checked by its own name:
   - Codex runs once with the App's real flags, in a throwaway home, against a local scripted model on loopback. No real model is called.
   - The model spawns a subagent and waits for it. Every model request is inspected: each agent's tools must be within the verified set (`exec`, `wait`, the user-question tools and the subagent tools), and its turn metadata must report the read-only sandbox.
-  - If the subagent makes no request or gets anything more, the connection is unavailable with reason `lockdownFailed`, and starting a Codex conversation is refused.
+  - If any agent gets anything more, or the subagent makes no request although `spawn_agent` was offered, the check fails. A model offered no way to start a subagent has none to check. On Codex 0.173.0, `gpt-5.6-luna` is offered only `exec`, `wait` and `request_user_input`, and passes; `gpt-5.5` is offered `apply_patch`, `view_image` and `tool_search`, and fails.
+  - When the default model fails, the connection is unavailable with reason `lockdownFailed`. When a picked model fails, it leaves the picker and starting a conversation with it is refused.
   - During a turn, a `command_execution`, `file_change` or `web_search` item ends the turn with an error.
 
 **Confirmed for Codex 0.173.0 (2026-12-04):**
@@ -895,7 +896,7 @@ export interface HarnessRun {
 
 **Subscription models (Req 6.10).** A subscription conversation runs the CLI's own default model unless the owner picks one in **New conversation**. The conversation keeps the pick, and it is passed on every turn:
 - **Claude Code** offers the aliases `fable`, `opus`, `sonnet` and `haiku`, which it resolves to the latest model of each family. The plan decides which of them it may use, and Claude Code reports a refusal in the chat. The pick is passed as `--model`.
-- **Codex** offers what `codex debug models` lists as visible, best first. That is its model catalog, which it refreshes for the signed-in account, and the list is kept for ten minutes. The pick is passed as `-m` on the first turn and on every `exec resume`, since a resumed turn otherwise takes the default. If the catalog cannot be read, only the default is offered.
+- **Codex** offers what `codex debug models` lists as visible, best first. That is its model catalog, which it refreshes for the signed-in account, and the list is kept for ten minutes. Once listed, each model gets the lockdown check in the background, one at a time; a model that fails is left out of the list, and a start waits for its model's check. The pick is passed as `-m` on the first turn and on every `exec resume`, since a resumed turn otherwise takes the default. If the catalog cannot be read, only the default is offered.
 - A model name must start with a letter or digit and hold only letters, digits and `._:/[]-`, so it can never be read as an option of the CLI. The chat header shows the model next to the Harness.
 
 **Connection status (Req 6.8).** A connection is listed as unavailable when:
