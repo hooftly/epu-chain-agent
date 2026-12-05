@@ -45,7 +45,7 @@ The App contains no agent of its own. Each conversation starts an unmodified age
    - Every Pending Action is simulated as a bundle with `eth_simulateV1` and `traceTransfers: true`. On 2026-12-03 this worked on the mainnet RPC and on Anvil 1.9.0.
    - The Policy reads the account's net token changes from that simulation. A minimal decoder confirms each transaction's target, selector and approval spender.
    - Payment to any other recipient shows up as missing inflow.
-10. **Policy values come from a TWAP, displays from spot.** USD caps are checked against a 30-minute Uniswap v3 TWAP, so pushing a pool's spot price can't shrink a trade below the cap. Portfolio displays use the spot price at a stated block. Without a TWAP, Autopilot asks instead of signing (Req 12.3, 13.1).
+10. **Policy values come from quotes, displays from spot.** An outflow counted toward the USD caps is valued by quoting that amount into the reference stablecoin, from the source a swap would use. A quote takes the best price across pools, so shrinking a trade below the cap means pushing every route, not one pool. An earlier design used a 30-minute TWAP of the pool with the most in-range liquidity, which a narrow position fakes cheaply. Portfolio displays use the spot price at a stated block. Without a quote, Autopilot asks instead of signing (Req 12.3, 13.1, 23.9).
 11. **Price history from the chain itself.** The Daemon samples a v3 pool's `slot0` at evenly spaced past blocks with historical `eth_call`. No third-party price API is needed. On 2026-12-03 the mainnet RPC answered calls 200,000 blocks back (Req 10.6).
 12. **Tool cards come from the Daemon's record.** The Daemon stores each Tool call it serves. The UI draws cards and charts from that record, never from a Harness's stream, so every Harness shows identical results (Req 9.3, 9.5, 15.2).
 13. **Fork keys stay on forks.** A Keystore created for the demo is marked fork-only. The signer refuses to use a fork-only Keystore on a real chain, and refuses a normal Keystore on a fork profile. A fork of mainnet keeps chain ID 1, so a transaction signed there would also be valid on mainnet (Req 19).
@@ -426,7 +426,7 @@ A contract call is decoded with `decodeContractCall`, from the signature stored 
 **Building a swap without a key** (the direct route, Req 11.7). The Trading API is used when a key is set, the profile's `uniswap.tradingApi` is true and the profile is not a fork; otherwise the Daemon routes the swap itself. A fork always uses the direct route because the Trading API routes against live mainnet, and a fork drifts from mainnet as soon as anything trades on it: a route through a pool whose state has changed, or a hooked pool that depends on time, can revert on the fork though it would fill on mainnet.
 1. Resolve the tokens and the slippage as above. Native ETH swaps through the wrapped native token.
 2. `quoteDirect` picks the path with the most output (exact input) or the least input (exact output). QuoterV2 does not revert when an exact-input swap runs out of liquidity; it quotes the part that fills, and a minimum set from that part would let the swap leave the rest unswapped. So a route where any hop's price ends at the swap's price limit (TickMath's bound, one step in) is dropped. The quoter calls go to Multicall3's `aggregate3` in one `eth_call`, not through viem's multicall, which reads some RPC errors as reverts. If every path reverts, no v3 route can fill the amount (`UnavailableOnChain`). If the call itself fails, the error says the RPC did not answer (`UpstreamError`) and leaves out the RPC's own error text, which can carry its URL. A fork profile's RPC timeout is 60 seconds instead of 10, since a fresh fork loads the state a large quote touches from its upstream. `minimumOut` is `amountOut × (1 − slippage)`, rounded up; `maximumIn` is `amountIn × (1 + slippage)`, rounded down.
-3. Value both sides at the 30-minute TWAP. If the output is worth more than 5% less than the input, refuse (Req 11.8). If either side cannot be valued (no TWAP, or the read failed), refuse too: the Policy values only the input, so a missing output value would leave the output unchecked.
+3. Quote the chosen path again at a thousandth of the amount, in the same block. Both quotes pay the same fees, so the difference between their rates is how far the swap moves the price (`priceImpactPct`). More than `MAX_PRICE_IMPACT_PCT` (5%) refuses the quote: the pools are too thin for the amount (Req 11.8). The figure is shown on the quote and the card. A swap too small for its probe to measure (under 10,000 base units on either side) has no figure and is not refused. This replaces a comparison of both sides at a 30-minute TWAP, which read a pool an attacker could fake and refused good quotes when the market moved fast.
 4. For ERC-20 input, `directApprovals` returns, as needed:
    - `approve(Permit2, 0)` when an allowance is set but too small, for tokens like USDT that refuse to change a non-zero allowance;
    - `approve(Permit2, max)`, as the Trading API's `check_approval` does;
@@ -588,7 +588,7 @@ export interface PolicyInput {
   policy: Policy; profile: ChainProfile; account: Address; now: number;
   action: { steps: PolicyStep[]; intent: Intent; expiresAt: number };
   sim: SimResult;
-  outflowUsdTwap: number | null;                   // value counted toward the caps; null → TWAP unavailable
+  outflowUsd: number | null;                       // value counted toward the caps, by quote; null → not quotable
   spentLast24hUsd: number;
   depositUsd?: number | null;                      // a liquidity deposit's quoted value; missing or null → unvalued
   depositedLast24hUsd?: number;                    // deposits submitted in the last 24 hours
@@ -612,7 +612,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - the simulation succeeded;
 - the only negative deltas are `tokenIn`, plus ETH when `tokenIn` is ETH;
 - the `tokenOut` delta is at least `quotedOut × (1 − maxSlippageBps)`;
-- the outflow's TWAP value is within `perTxCapUsd`, and `spentLast24hUsd + outflow` is within `dailyCapUsd`;
+- the outflow's quoted value is within `perTxCapUsd`, and `spentLast24hUsd + outflow` is within `dailyCapUsd`;
 - the action has not expired;
 - `foreignApprovals` is empty.
 
@@ -620,10 +620,10 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 
 | Kind | Steps | Outflow allowed | Counted toward caps |
 |---|---|---|---|
-| swap | as above | `tokenIn` | `tokenIn` at the TWAP |
+| swap | as above | `tokenIn` | `tokenIn`, quoted |
 | wrap, unwrap | one `wrap` or `unwrap` of `amount` on the wrapped native token | the native asset or the wrapped token, up to `amount` | nothing |
-| send | one `nativeTransfer` to `recipient`, or one `erc20Transfer` of `token` to `recipient`, for `amount` | `token`, up to `amount` | `amount` at the TWAP |
-| call | one `contractCall` to `target` carrying `value` | any token | every outflow at the TWAP; unvalued if any outflow has no TWAP |
+| send | one `nativeTransfer` to `recipient`, or one `erc20Transfer` of `token` to `recipient`, for `amount` | `token`, up to `amount` | `amount`, quoted |
+| call | one `contractCall` to `target` carrying `value` | any token | every outflow, quoted; unvalued if any outflow cannot be quoted |
 | revoke | one `erc20Approve(spender, 0)` on `token`, or one `permit2Approve(token, spender, 0, …)` | none | nothing |
 | liquidity | approvals of the pair's tokens to the expected spender (open and add only), then one `liquidity` step on the profile's position manager for `version` | open, add: `token0` up to `amount0Max`, `token1` up to `amount1Max`; remove, collect: none | nothing |
 
@@ -638,7 +638,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - Both tokens of a liquidity action must be allowed. It counts nothing toward the caps, because the liquidity stays the account's; Autopilot may sign it within the rest of the Policy.
 - An ERC-20 approval to the v3 position manager, and a Permit2 approval to the v4 PositionManager, may each cover at most the deposit's maximum of that token (or reset to zero). The ETH a liquidity step sends may be at most the deposit's native maximum, and nothing when removing or collecting. Otherwise `contractNotAllowed`. The ERC-20 approval to Permit2 itself stays unlimited, as for swaps.
 - **The Autopilot deposit limit.** A deposit is not spending, but one into a pool priced wrongly loses part of its value to arbitrage, and Autopilot could repeat it. So `depositUsd + depositedLast24hUsd` above `autopilotDepositDailyUsd` gives `depositLimitExceeded`, and an unvalued deposit `valuationUnavailable`. Neither is a safety violation, so the deposit waits for the owner, who may approve it. Removing and collecting are never limited.
-  - `depositUsd` is the value of the deposit's maximum amounts, each quoted into the reference stablecoin from the source a swap would use (`depositValueUsd`), so no pool TWAP is involved.
+  - `depositUsd` is the value of the deposit's maximum amounts, each quoted into the reference stablecoin from the source a swap would use (`depositValueUsd`), as the caps value outflows.
   - Each deposit's value is logged with its last submitted step, and `depositedSince` adds them up. Every deposit counts, the owner's too, as for spending, so the limit errs toward asking.
 
 **Known limits of the wallet tools.**

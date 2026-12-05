@@ -93,7 +93,8 @@ export interface DirectQuote {
   hops: Hop[];
   /** The route in the Trading API's format, so the UI describes both the same way. */
   routeString: string;
-  priceImpactPct: null;
+  /** How far the swap moves the price along its route, in percent; null for a swap too small to probe. */
+  priceImpactPct: number | null;
   gasFeeUsd: null;
   gasEstimate: bigint;
   blockNumber: bigint;
@@ -156,6 +157,29 @@ export interface PathQuote {
   /** amountOut for exact input, amountIn for exact output. */
   amount: bigint;
   gasEstimate: bigint;
+}
+
+/** A probe quote is this fraction of the swap. */
+const PROBE_DIVISOR = 1_000n;
+/** Below this many base units on either side, a probe's rounding is too coarse to measure. */
+const PROBE_MIN_UNITS = 10_000n;
+
+/**
+ * A swap's price impact, in percent: how much worse its rate is than a probe's along the same
+ * route at a thousandth of its size. Both pay the same fees, so what is left is how far the swap
+ * itself moves the price. Null when the probe is too small to measure.
+ */
+export function priceImpactPct(
+  full: { amountIn: bigint; amountOut: bigint },
+  probe: { amountIn: bigint; amountOut: bigint },
+): number | null {
+  if (full.amountIn <= 0n || full.amountOut <= 0n) return null;
+  if (probe.amountIn < PROBE_MIN_UNITS || probe.amountOut < PROBE_MIN_UNITS) return null;
+  const SCALE = 1_000_000n;
+  const ratio =
+    Number((full.amountOut * probe.amountIn * SCALE) / (full.amountIn * probe.amountOut)) /
+    Number(SCALE);
+  return Number(Math.max(0, (1 - ratio) * 100).toFixed(2));
 }
 
 /** The most output for exact input, the least input for exact output; less gas breaks a tie. */
@@ -252,42 +276,47 @@ export async function quoteDirect(
 
   const exactIn = i.type === "EXACT_INPUT";
   const functionName = exactIn ? "quoteExactInput" : "quoteExactOutput";
-  const calls = paths.map((hops) => ({
-    target: profile.uniswap.v3QuoterV2,
-    allowFailure: true,
-    callData: encodeFunctionData({
-      abi: QUOTER_ABI,
-      functionName,
-      args: [exactIn ? encodePath(hops) : encodeReversedPath(hops), i.amount],
-    }),
-  }));
   // Multicall3 is called directly, not through viem's multicall: a path that reverts comes back
   // as success = false, so anything thrown here is the RPC's failure, never a route's. (viem reads
   // some RPC errors, such as -32603, as reverts.)
-  let answers: readonly { success: boolean; returnData: Hex }[];
-  try {
-    const { data } = await client.call({
-      to: profile.multicall3,
-      data: encodeFunctionData({ abi: multicall3Abi, functionName: "aggregate3", args: [calls] }),
-      blockNumber,
-    });
-    answers = decodeFunctionResult({
-      abi: multicall3Abi,
-      functionName: "aggregate3",
-      data: data ?? "0x",
-    });
-  } catch (e) {
-    throw quoteRpcError(e);
-  }
-  const quotes: PathQuote[] = [];
-  answers.forEach((r, k) => {
-    if (!r.success) return;
-    let decoded: readonly [bigint, readonly bigint[], readonly number[], bigint];
+  const quoteAll = async (asks: readonly { hops: Hop[]; amount: bigint }[]) => {
+    const calls = asks.map(({ hops, amount }) => ({
+      target: profile.uniswap.v3QuoterV2,
+      allowFailure: true,
+      callData: encodeFunctionData({
+        abi: QUOTER_ABI,
+        functionName,
+        args: [exactIn ? encodePath(hops) : encodeReversedPath(hops), amount],
+      }),
+    }));
+    let answers: readonly { success: boolean; returnData: Hex }[];
     try {
-      decoded = decodeFunctionResult({ abi: QUOTER_ABI, functionName, data: r.returnData });
-    } catch {
-      return; // not a quoter answer (no code at the address, say): this path has no quote
+      const { data } = await client.call({
+        to: profile.multicall3,
+        data: encodeFunctionData({ abi: multicall3Abi, functionName: "aggregate3", args: [calls] }),
+        blockNumber,
+      });
+      answers = decodeFunctionResult({
+        abi: multicall3Abi,
+        functionName: "aggregate3",
+        data: data ?? "0x",
+      });
+    } catch (e) {
+      throw quoteRpcError(e);
     }
+    return answers.map((r) => {
+      if (!r.success) return null;
+      try {
+        return decodeFunctionResult({ abi: QUOTER_ABI, functionName, data: r.returnData });
+      } catch {
+        return null; // not a quoter answer (no code at the address, say): no quote
+      }
+    });
+  };
+  const answers = await quoteAll(paths.map((hops) => ({ hops, amount: i.amount })));
+  const quotes: PathQuote[] = [];
+  answers.forEach((decoded, k) => {
+    if (!decoded) return;
     const [amount, sqrtPricesAfter, , gasEstimate] = decoded;
     // QuoterV2 does not revert when exact input fills only partly; it quotes the part that fills.
     // A minimum set from that part would let the swap leave the rest of the input unswapped.
@@ -300,6 +329,23 @@ export async function quoteDirect(
 
   const amountIn = exactIn ? i.amount : best.amount;
   const amountOut = exactIn ? best.amount : i.amount;
+
+  // The same route at a thousandth of the size, for the price impact.
+  const probeAmount = i.amount / PROBE_DIVISOR;
+  let impact: number | null = null;
+  if (probeAmount > 0n) {
+    const [probe] = await quoteAll([{ hops: best.hops, amount: probeAmount }]);
+    if (probe) {
+      const quoted = probe[0];
+      impact = priceImpactPct(
+        { amountIn, amountOut },
+        exactIn
+          ? { amountIn: probeAmount, amountOut: quoted }
+          : { amountIn: quoted, amountOut: probeAmount },
+      );
+    }
+  }
+
   return {
     source: "direct",
     tradeType: i.type,
@@ -311,7 +357,7 @@ export async function quoteDirect(
     maximumIn: exactIn ? amountIn : maximumInFor(amountIn, i.slippageBps),
     hops: best.hops,
     routeString: routeString(best.hops),
-    priceImpactPct: null,
+    priceImpactPct: impact,
     gasFeeUsd: null,
     gasEstimate: best.gasEstimate,
     blockNumber,

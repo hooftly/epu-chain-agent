@@ -51,10 +51,11 @@ export interface PolicyInput {
   };
   sim: SimResult;
   /**
-   * USD value counted toward the caps, at the 30-minute TWAP: a swap's input, a send's amount, or
-   * every outflow of a call. Null when no TWAP is available. Ignored for kinds that count nothing.
+   * USD value counted toward the caps: a swap's input, a send's amount, or every outflow of a
+   * call, each quoted into the reference stablecoin. Null when an outflow cannot be quoted.
+   * Ignored for kinds that count nothing.
    */
-  outflowUsdTwap: number | null;
+  outflowUsd: number | null;
   spentLast24hUsd: number;
   /**
    * For a deposit into a liquidity position, the USD value of the most it may take, and of the
@@ -445,10 +446,10 @@ export function evaluate(i: PolicyInput): PolicyResult {
   }
 
   if (countsTowardCaps(intent.kind)) {
-    if (!isUsd(i.outflowUsdTwap) || !isUsd(i.spentLast24hUsd)) {
+    if (!isUsd(i.outflowUsd) || !isUsd(i.spentLast24hUsd)) {
       found.add("valuationUnavailable");
     } else {
-      const outflow = toMicros(i.outflowUsdTwap, "up");
+      const outflow = toMicros(i.outflowUsd, "up");
       const spent = toMicros(i.spentLast24hUsd, "up");
       if (outflow > toMicros(policy.perTxCapUsd, "down")) found.add("perTxCapExceeded");
       if (spent + outflow > toMicros(policy.dailyCapUsd, "down")) found.add("dailyCapExceeded");
