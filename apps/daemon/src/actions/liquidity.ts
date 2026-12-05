@@ -49,13 +49,15 @@ import { formatUnits, type Hex, type PublicClient, parseAbi, zeroAddress } from 
 import type { App } from "../app.ts";
 import { quoteIsToken0, rangePrices, token } from "../mcp/positions.ts";
 import {
-  ACTION_TTL_MS,
+  accountOnActiveChain,
   finishAction,
   marketQuote,
   newActionId,
+  newActionTiming,
   OWNER_OF_ABI,
   parseAmount,
   refuseHighImpact,
+  txStep,
 } from "./prepare.ts";
 import { resolveToken } from "./tokens.ts";
 
@@ -100,20 +102,7 @@ export interface OpenRequest {
   amountB?: string;
 }
 
-async function context(app: App) {
-  const account = app.wallet.account();
-  if (!account) throw new AppError("BadRequest", "no wallet is set up");
-  const { client, profile } = await app.activeChain();
-  return { account, client, profile };
-}
-
 const deadline = () => BigInt(Math.floor(Date.now() / 1000)) + DEADLINE_S;
-const timing = () => {
-  const now = Date.now();
-  return { createdAt: now, expiresAt: now + ACTION_TTL_MS, txHashes: [] as Hex[] };
-};
-const step = (profile: ChainProfile, from: Address, to: Address, data: Hex, value = 0n) =>
-  ({ to, from, data, value, chainId: profile.chainId }) satisfies TxRequest;
 
 /** The pool to open a position in: by fee tier when given, else the pair's deepest. */
 async function openPool(
@@ -577,13 +566,13 @@ async function draftOf(
     steps,
     decoded: steps.map((s) => decodeStep(profile, s)),
     quote: null,
-    ...timing(),
+    ...newActionTiming(),
   });
 }
 
 /** A new position as asked: its pool, range and deposit, before any check or transaction. */
 async function planOpen(app: App, req: OpenRequest) {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   if (req.amountA === undefined && req.amountB === undefined)
     throw new AppError("BadRequest", "give an amount of at least one of the two tokens");
   const [a, b] = await Promise.all([
@@ -642,7 +631,7 @@ export async function prepareOpen(
   const steps = await depositApprovals(client, profile, account, pool, size.max);
   if (pool.version === "v3") {
     steps.push(
-      step(
+      txStep(
         profile,
         account,
         pool.manager,
@@ -672,7 +661,7 @@ export async function prepareOpen(
       owner: account,
       deadline: deadline(),
     });
-    steps.push(step(profile, account, pool.manager, data, value));
+    steps.push(txStep(profile, account, pool.manager, data, value));
   }
   const summary = summaryOf(
     profile,
@@ -779,7 +768,7 @@ export async function checkPool(app: App, req: OpenRequest) {
  * Anything else is refused by name.
  */
 export async function ownedPosition(app: App, version: "v3" | "v4", id: bigint): Promise<Position> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   let p: Position | undefined;
   if (version === "v3") {
     const owner = await client
@@ -861,7 +850,7 @@ export async function prepareAdd(
   req: { version: "v3" | "v4"; positionId: string; token: string; amount: string },
   sessionId: string | null,
 ): Promise<ActionOf<"liquidity">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const id = BigInt(req.positionId);
   const p = await ownedPosition(app, req.version, id);
   const pool = await positionPool(client, profile, p);
@@ -909,7 +898,7 @@ export async function prepareAdd(
   const steps = await depositApprovals(client, profile, account, pool, size.max);
   if (pool.version === "v3") {
     steps.push(
-      step(
+      txStep(
         profile,
         account,
         pool.manager,
@@ -933,7 +922,7 @@ export async function prepareAdd(
       owner: account,
       deadline: deadline(),
     });
-    steps.push(step(profile, account, pool.manager, data, value));
+    steps.push(txStep(profile, account, pool.manager, data, value));
   }
   const summary = summaryOf(
     profile,
@@ -971,7 +960,7 @@ export async function prepareRemove(
   req: { version: "v3" | "v4"; positionId: string; percent: number | null },
   sessionId: string | null,
 ): Promise<ActionOf<"liquidity">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const id = BigInt(req.positionId);
   const p = await ownedPosition(app, req.version, id);
   const pool = await positionPool(client, profile, p);
@@ -1032,7 +1021,7 @@ export async function prepareRemove(
     poolShare: null,
   });
   return draftOf(app, sessionId, account, profile, summary, [
-    step(profile, account, pool.manager, data),
+    txStep(profile, account, pool.manager, data),
   ]);
 }
 
@@ -1057,7 +1046,7 @@ export async function prepareRebalance(
   req: { version: "v3" | "v4"; positionId: string; range: RangeRequest },
   sessionId: string | null,
 ): Promise<ActionOf<"liquidity">> {
-  const { account, client, profile } = await context(app);
+  const { account, client, profile } = await accountOnActiveChain(app);
   const id = BigInt(req.positionId);
   const p = await ownedPosition(app, req.version, id);
   if (p.liquidity === 0n)
@@ -1119,7 +1108,7 @@ export async function prepareRebalance(
   let h0 = g0;
   let h1 = g1;
   let postPool: PoolState = pool;
-  const steps: TxRequest[] = [step(profile, account, pool.manager, removeData)];
+  const steps: TxRequest[] = [txStep(profile, account, pool.manager, removeData)];
   if (value > 0 && sellValue / value >= MIN_SWAP_SHARE) {
     const zeroFor1 = sell0 > 0;
     const amountIn = zeroFor1
@@ -1195,7 +1184,7 @@ export async function prepareRebalance(
     if (!steps.some((s) => sameAddress(s.to, a.to) && s.data === a.data)) steps.push(a);
   if (pool.version === "v3") {
     steps.push(
-      step(
+      txStep(
         profile,
         account,
         pool.manager,
@@ -1225,7 +1214,7 @@ export async function prepareRebalance(
       owner: account,
       deadline: deadline(),
     });
-    steps.push(step(profile, account, pool.manager, data, ethValue));
+    steps.push(txStep(profile, account, pool.manager, data, ethValue));
   }
 
   const from = rangePrices(profile, names.t0, names.t1, { ...p, sqrtPriceX96: pool.sqrtPriceX96 });
