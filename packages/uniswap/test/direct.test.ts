@@ -297,6 +297,22 @@ describe("quoting onchain", () => {
     expect(q.hops.map((h) => h.tokenOut)).toEqual([WETH, USDC]);
   });
 
+  test("each hop's price after the swap is kept in swap order, for exact input and output", async () => {
+    // The quoter lists prices in path order, and an exact-output path runs from the output back.
+    const [first, second] = [3n * 2n ** 96n, 5n * 2n ** 96n];
+    const twoHops = () =>
+      scriptedChain((path, isIn) =>
+        path.length === ONE_HOP_HEX
+          ? "revert"
+          : { amount: 95n, sqrtAfter: isIn ? [first, second] : [second, first] },
+      ).client;
+    for (const exactIn of [true, false]) {
+      const q = await quoteDirect(twoHops(), mainnet, quoteInput(UNI, USDC, exactIn, 100n));
+      expect(q.hops.map((h) => h.tokenOut)).toEqual([WETH, USDC]);
+      expect(q.sqrtPricesAfter).toEqual([first, second]);
+    }
+  });
+
   test("a route that runs out of liquidity is not used, however much it quotes", async () => {
     // The direct pool fills only part of the input (its price ends at the limit), so its larger
     // output would set a minimum the full swap could never meet.
@@ -391,6 +407,7 @@ function quote(tokenIn: Address, tokenOut: Address, exactIn: boolean): DirectQuo
     minimumOut: exactIn ? 1_990n : 2_000n,
     maximumIn: exactIn ? 1_000n : 1_005n,
     hops: [{ pool: USDC, fee: 500, tokenIn: a, tokenOut: b }],
+    sqrtPricesAfter: [2n ** 96n],
     routeString: "",
     priceImpactPct: null,
     gasFeeUsd: null,

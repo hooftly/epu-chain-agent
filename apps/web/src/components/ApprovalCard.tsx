@@ -259,6 +259,14 @@ function Title({ a, chain }: { a: PendingAction; chain: ChainView | undefined })
               <span className="muted">{pool}</span>
             </>
           );
+        case "rebalance":
+          return (
+            <>
+              <span>Rebalance</span>
+              <strong>{id}</strong>
+              <span className="muted">{pool}</span>
+            </>
+          );
       }
     }
   }
@@ -425,12 +433,71 @@ function Details({
     case "liquidity": {
       const s = a.summary;
       const adds = s.op === "open" || s.op === "add";
+      const r = s.rebalance;
       return (
         <>
-          <dt>Range</dt>
+          {r ? (
+            <>
+              <dt>From</dt>
+              <dd>
+                {num(r.fromPriceLower)} to {num(r.fromPriceUpper)} {s.quote} per {s.base}
+              </dd>
+              <dt>Withdraw</dt>
+              <dd>
+                {pairAmounts(s, r.withdraw0, r.withdraw1)} with its fees, at least{" "}
+                {pairAmounts(s, r.withdraw0Min, r.withdraw1Min)}. The old position is left empty.
+              </dd>
+              <dt>Swap</dt>
+              <dd>
+                {r.swap ? (
+                  <>
+                    {units(r.swap.amountIn, r.swap.decimalsIn)} {r.swap.symbolIn} for{" "}
+                    {units(r.swap.amountOut, r.swap.decimalsOut)} {r.swap.symbolOut}, at least{" "}
+                    {units(r.swap.minimumOut, r.swap.decimalsOut)}
+                    {r.swap.priceImpactPct !== null
+                      ? `, moving the price ${num(r.swap.priceImpactPct)}%`
+                      : ""}
+                    .{" "}
+                    <span className="muted" title={r.swap.route}>
+                      {r.swap.route ? routeText(r.swap.route) : "Through Uniswap v3"}, quoted
+                      onchain.
+                    </span>
+                  </>
+                ) : (
+                  "none: the withdrawal is already in the new range's ratio"
+                )}
+              </dd>
+            </>
+          ) : null}
+          <dt>{r ? "New range" : "Range"}</dt>
           <dd>
             <RangeBar p={{ ...s, inRange: s.tickLower <= s.tick && s.tick < s.tickUpper }} />
           </dd>
+          {r ? (
+            <>
+              <dt>Deposit</dt>
+              <dd>
+                {pairAmounts(s, s.amount0, s.amount1)}
+                {r.swap ? " at the price the swap leaves" : " at the current price"}, from what the
+                withdrawal pays now{r.swap ? " and the swap's minimum" : ""}. What is left over
+                stays in the account.
+              </dd>
+              <dt>At most</dt>
+              <dd>
+                {pairAmounts(s, s.amount0Max, s.amount1Max)}.{" "}
+                <span className="muted">
+                  If the price moves before the last step, part may come from the account's balance,
+                  or the step reverts and the funds stay in the account.
+                </span>
+              </dd>
+              {s.version === "v3" ? (
+                <>
+                  <dt>At least</dt>
+                  <dd>{pairAmounts(s, s.amount0Min, s.amount1Min)}, or it reverts</dd>
+                </>
+              ) : null}
+            </>
+          ) : null}
           {adds ? (
             <>
               <dt>Deposit</dt>
@@ -453,7 +520,7 @@ function Details({
               <dd>{pairAmounts(s, s.amount0Min, s.amount1Min)}, or it reverts</dd>
             </>
           ) : null}
-          {s.op !== "open" && (toBig(s.fees0) > 0n || toBig(s.fees1) > 0n) ? (
+          {s.op !== "open" && !r && (toBig(s.fees0) > 0n || toBig(s.fees1) > 0n) ? (
             <>
               <dt>Fees collected</dt>
               <dd>{pairAmounts(s, s.fees0, s.fees1)}</dd>
@@ -463,9 +530,9 @@ function Details({
             <>
               <dt>Market price</dt>
               <dd>
-                {num(s.market.price)} {s.quote} per {s.base}. The pool's {num(s.price)} is within
-                its {s.fee / 10_000}% fee and your slippage limit of it ({num(s.market.low)} to{" "}
-                {num(s.market.high)}).{" "}
+                {num(s.market.price)} {s.quote} per {s.base}. The pool's {num(s.price)}
+                {r?.swap ? " after the swap" : ""} is within its {s.fee / 10_000}% fee and your
+                slippage limit of it ({num(s.market.low)} to {num(s.market.high)}).{" "}
                 <span className="muted">
                   {s.market.source === "direct" ? "Quoted onchain." : "Quoted by the Trading API."}
                 </span>
@@ -479,7 +546,10 @@ function Details({
             </>
           ) : null}
           <dt>Pays</dt>
-          <dd>this account only{s.op === "open" ? ", which receives the position NFT" : ""}</dd>
+          <dd>
+            this account only
+            {s.op === "open" || r ? `, which receives the ${r ? "new " : ""}position NFT` : ""}
+          </dd>
           {!compact ? (
             <>
               <dt>Position manager</dt>
@@ -491,7 +561,7 @@ function Details({
           <dt>Spending caps</dt>
           <dd className="muted">
             Not counted: the liquidity stays yours.
-            {s.op === "open" || s.op === "add"
+            {s.op === "open" || s.op === "add" || r
               ? " The deposit counts toward what Autopilot may deposit in a day."
               : null}
           </dd>

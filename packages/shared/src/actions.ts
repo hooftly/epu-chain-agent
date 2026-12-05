@@ -75,6 +75,8 @@ export const SimResult = z.object({
   gasUsed: z.array(UintIsh),
   /** Net change per token for the account (native asset under the zero address), gas excluded. */
   deltas: z.record(z.string(), BigIntish),
+  /** The same, step by step: what each step alone moved. */
+  stepDeltas: z.array(z.record(z.string(), BigIntish)).default([]),
   foreignApprovals: z.array(z.object({ token: Address, spender: Address })),
   /** ERC-721 transfers to or from the account. */
   nftTransfers: z
@@ -169,8 +171,41 @@ export const RevokeSummary = z.object({
 export type RevokeSummary = z.output<typeof RevokeSummary>;
 
 /** Opening, adding to, removing from or collecting from a Uniswap liquidity position (Req 24.5). */
+/**
+ * What a rebalance does before it opens the new range: empty the old position, then swap toward
+ * the new range's ratio. Prices are `quote` per `base`, as in the summary.
+ */
+export const RebalanceDetail = z.object({
+  fromTickLower: z.number().int(),
+  fromTickUpper: z.number().int(),
+  fromPriceLower: z.number(),
+  fromPriceUpper: z.number(),
+  /** What emptying the old position pays the account, fees included: expected, and at least. */
+  withdraw0: UintIsh,
+  withdraw1: UintIsh,
+  withdraw0Min: UintIsh,
+  withdraw1Min: UintIsh,
+  /** The swap toward the new range's ratio, through the direct route; null when none is needed. */
+  swap: z
+    .object({
+      tokenIn: Address,
+      tokenOut: Address,
+      symbolIn: z.string(),
+      symbolOut: z.string(),
+      decimalsIn: z.number().int().min(0).max(MAX_DECIMALS),
+      decimalsOut: z.number().int().min(0).max(MAX_DECIMALS),
+      amountIn: UintIsh,
+      amountOut: UintIsh,
+      minimumOut: UintIsh,
+      priceImpactPct: z.number().nullable(),
+      route: z.string(),
+    })
+    .nullable(),
+});
+export type RebalanceDetail = z.output<typeof RebalanceDetail>;
+
 export const LiquiditySummary = z.object({
-  op: z.enum(["open", "add", "remove", "collect"]),
+  op: z.enum(["open", "add", "remove", "collect", "rebalance"]),
   version: z.enum(["v3", "v4"]),
   /** The v3 position manager or the v4 PositionManager the action calls. */
   manager: Address,
@@ -212,7 +247,6 @@ export const LiquiditySummary = z.object({
   fees1: UintIsh,
   /** Share of the position removed, in percent; remove only. */
   percent: z.number().min(0).max(100).nullable(),
-  /** The pool's price against the pair's v3 TWAP, checked before opening or adding (Req 24.7). */
   /**
    * The market price the pool's price was checked against before a deposit, in `quote` per `base`:
    * the middle of the best prices to sell and to buy the deposit's value; the band the pool had to
@@ -229,6 +263,8 @@ export const LiquiditySummary = z.object({
     .nullable(),
   /** A deposit's share of the pool's liquidity at the current price, in percent; null otherwise. */
   poolShare: z.number().nullable(),
+  /** For a rebalance: the old position and the swap; null for every other op. */
+  rebalance: RebalanceDetail.nullable().default(null),
 });
 export type LiquiditySummary = z.output<typeof LiquiditySummary>;
 

@@ -497,6 +497,60 @@ test("a liquidity position opened from the chat is approved on its card and list
   await shot("16-two-positions");
 });
 
+test("a rebalance from the chat shows the old range, the swap and the new range, and is signed", async ({
+  page,
+}) => {
+  const shot = (name: string) =>
+    shots ? page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }) : undefined;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "New conversation" }).click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Claude subscription" })
+    .getByRole("button", { name: "Start" })
+    .click();
+  const composer = page.getByPlaceholder("Message the agent");
+  await composer.fill("Rebalance my WETH/USDC position above the price");
+  await composer.press("Enter");
+
+  const card = page.locator("main section.approval").first();
+  await expect(card.getByText("Awaiting your approval")).toBeVisible({ timeout: 90_000 });
+  await expect(card.locator(".approval-title")).toContainText(/^Rebalancev3 #\d+WETH\/USDC 0\.05%/);
+  await expect(card.getByText(/^[\d,.]+ to [\d,.]+ USDC per WETH$/)).toBeVisible();
+  await expect(
+    card.getByText(/with its fees, at least .* The old position is left empty\.$/),
+  ).toBeVisible();
+  await expect(card.getByText(/^[\d,.]+ USDC for [\d,.]+ WETH, at least [\d,.]+/)).toBeVisible();
+  await expect(card.getByRole("img", { name: /^Range .* USDC per WETH; now / })).toBeVisible();
+  await expect(card.getByText(/ after the swap is within its 0\.05% fee/)).toBeVisible();
+  await expect(
+    card.getByText("this account only, which receives the new position NFT"),
+  ).toBeVisible();
+  // Its removal, its swap through the router and the new position, described step by step.
+  await expect(card.getByText(/^Remove liquidity from Uniswap v3 position #\d+/)).toBeVisible();
+  await expect(
+    card.getByText(/^Open a v3 position through the Uniswap v3 position manager/),
+  ).toBeVisible();
+  await shot("17-rebalance-card");
+  await card.getByRole("button", { name: "Approve" }).click();
+  await card.getByLabel("Wallet password").fill(PASSWORD);
+  await card.getByRole("button", { name: "Sign and send" }).click();
+  await expect(card.getByText("Confirmed", { exact: true })).toBeVisible({ timeout: 120_000 });
+
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Portfolio", exact: true })
+    .click();
+  // The emptied position is no longer listed; the new one is, in range.
+  const listed = page.getByRole("region", { name: "Liquidity positions" }).locator("li.position");
+  await expect(listed).toHaveCount(2, { timeout: 30_000 });
+  await expect(listed.getByText("in range", { exact: true })).toHaveCount(2);
+  await shot("18-rebalanced");
+});
+
 test("removing an allowed contract saves at once; allowing it again asks for the password", async ({
   page,
 }) => {

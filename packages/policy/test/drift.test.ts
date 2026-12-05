@@ -14,6 +14,7 @@ const sim = (deltas: Record<string, bigint>, extra: Partial<SimResult> = {}): Si
   deltas,
   foreignApprovals: [],
   nftTransfers: [],
+  stepDeltas: [],
   ...extra,
 });
 

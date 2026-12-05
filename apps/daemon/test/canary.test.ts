@@ -292,6 +292,7 @@ describe("Property 1: no Secret egress", () => {
       prepare_add_liquidity: { version: "v3", positionId: "1", token: "USDC", amount: "1" },
       prepare_remove_liquidity: { version: "v4", positionId: "1", percent: 50 },
       prepare_collect_fees: { version: "v3", positionId: "1" },
+      prepare_rebalance_position: { version: "v3", positionId: "1", range: { percent: 5 } },
       pause_autopilot: { reason: "canary" },
     };
     for (const tool of TOOLS) {
@@ -337,6 +338,7 @@ describe("Property 1: no Secret egress", () => {
         deltas: {},
         foreignApprovals: [],
         nftTransfers: [],
+        stepDeltas: [],
       },
       policy: { ok: true, violations: [] },
       status: "prepared",
