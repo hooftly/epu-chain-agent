@@ -5,6 +5,13 @@ import { prepareSwap } from "../src/actions/prepare.ts";
 import { approve, submitPrepared } from "../src/actions/runner.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
 
+/** A policy check with nothing to report. */
+const PASSES = {
+  ok: true,
+  violations: [],
+  additions: { chains: [], contracts: [], tokens: [], recipients: [] },
+};
+
 // Local only. Load the private RPC file in the same shell, e.g.
 //   set -a; . <rpc file>; set +a; bun test swap.fork
 // The URL is not printed. The fork key is created fresh and marked fork-only. A fork always swaps
@@ -84,7 +91,7 @@ describe.skipIf(!upstream || !anvil)("end-to-end swaps on an anvil fork of mainn
     expect(prepared.summary.source).toBe("direct");
     expect(prepared.decoded.map((d) => d.kind)).toEqual(["routerExecute"]);
     expect(prepared.sim.ok).toBe(true);
-    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    expect(prepared.policy).toEqual(PASSES);
     expect((prepared.sim.deltas[USDC] ?? 0n) >= prepared.summary.minimumOut).toBe(true);
 
     const waiting = submitPrepared(h.app, prepared, "agent");
@@ -111,7 +118,7 @@ describe.skipIf(!upstream || !anvil)("end-to-end swaps on an anvil fork of mainn
       "routerExecute",
     ]);
     expect(prepared.sim.ok).toBe(true);
-    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    expect(prepared.policy).toEqual(PASSES);
     expect(prepared.sim.foreignApprovals).toEqual([]);
 
     const waiting = submitPrepared(h.app, prepared, "agent");

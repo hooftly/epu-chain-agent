@@ -40,6 +40,7 @@ export type Policy = z.output<typeof Policy>;
 export const Violation = z.enum([
   "chainNotAllowed",
   "contractNotAllowed",
+  "unexpectedCall",
   "tokenNotAllowed",
   "unexpectedSpender",
   "simulationFailed",
@@ -57,9 +58,13 @@ export const Violation = z.enum([
 ]);
 export type Violation = z.output<typeof Violation>;
 
-/** Violations that block approval even when the owner approves by hand. */
+/**
+ * Violations that block approval even when the owner approves by hand. A contract, token, chain or
+ * recipient the Policy does not list is not one: that is the owner's own setting, so the owner may
+ * approve the action once or add what it needs (see `PolicyAdditions`).
+ */
 export const SAFETY_VIOLATIONS: ReadonlySet<Violation> = new Set<Violation>([
-  "contractNotAllowed",
+  "unexpectedCall",
   "unexpectedSpender",
   "simulationFailed",
   "unexpectedOutflow",
@@ -67,3 +72,16 @@ export const SAFETY_VIOLATIONS: ReadonlySet<Violation> = new Set<Violation>([
   "foreignApproval",
   "unexpectedRecipient",
 ]);
+
+/**
+ * What the Policy would have to list for an action's allowlist violations to clear: its chain
+ * (`chainNotAllowed`), contracts (`contractNotAllowed`), tokens (`tokenNotAllowed`) and recipient
+ * (`recipientNotSaved`). Empty lists when it needs nothing.
+ */
+export const PolicyAdditions = z.object({
+  chains: z.array(z.string()),
+  contracts: z.array(Address),
+  tokens: z.array(Address),
+  recipients: z.array(Address),
+});
+export type PolicyAdditions = z.output<typeof PolicyAdditions>;

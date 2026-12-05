@@ -615,11 +615,12 @@ export interface PolicyInput {
   positionOwner?: Address | null;                  // ownerOf(tokenId) for a liquidity action; null → unreadable
 }
 export type Violation =
-  | "chainNotAllowed" | "contractNotAllowed" | "tokenNotAllowed" | "unexpectedSpender"
+  | "chainNotAllowed" | "contractNotAllowed" | "unexpectedCall" | "tokenNotAllowed" | "unexpectedSpender"
   | "simulationFailed" | "unexpectedOutflow" | "outputBelowMinimum" | "perTxCapExceeded"
   | "dailyCapExceeded" | "depositLimitExceeded" | "valuationUnavailable" | "expired" | "foreignApproval"
   | "unexpectedRecipient" | "recipientNotSaved" | "ownerApprovalOnly";
-export function evaluate(i: PolicyInput): { ok: boolean; violations: Violation[] };
+export interface PolicyAdditions { chains: string[]; contracts: Address[]; tokens: Address[]; recipients: Address[] }
+export function evaluate(i: PolicyInput): { ok: boolean; violations: Violation[]; additions: PolicyAdditions };
 export function isTightening(prev: Policy, next: Policy): boolean;
 ```
 
@@ -648,16 +649,17 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 | liquidity | approvals of the pair's tokens to the expected spender (open and add only), then one `liquidity` step on the profile's position manager for `version` | open, add: `token0` up to `amount0Max`, `token1` up to `amount1Max`; remove, collect: none | nothing |
 | liquidity, rebalance | the removal of `tokenId`; at most one `routerExecute` on the pinned router with its approvals; deposit approvals; the new position (see Rebalancing) | `token0` up to `amount0Max`, `token1` up to `amount1Max`; the swap step alone: its input up to `amountIn` | nothing |
 
-- A step that does not match its intent's target, token or amount gives `contractNotAllowed`. A transfer to anyone but `recipient` gives `unexpectedRecipient`. Both are safety violations.
+- A step that does not match its intent's target, token or amount gives `unexpectedCall`. A transfer to anyone but `recipient` gives `unexpectedRecipient`. Both are safety violations.
+- `contractNotAllowed` means only that a contract the steps rightly call is not in `allowedContracts`. Like `chainNotAllowed`, `tokenNotAllowed` and `recipientNotSaved`, it is the owner's own setting, so it is not a safety violation. `additions` names what each of these needs (see Approve once or always).
 - A send's token must be allowed. A send to an address that is not in the Address Book gives `recipientNotSaved`.
 - A revoke's token must be allowed too, or it gives `tokenNotAllowed` and waits for the owner. A revoke counts nothing toward the caps, and gas is not capped, so this keeps Autopilot from signing calls to a contract an agent chose.
 - A call always gives `ownerApprovalOnly`, so Autopilot never signs one. Its target need not be in `allowedContracts`, since the owner approves it by hand. A call that grants an approval is still blocked by `foreignApproval`.
 - What the owner approves for a call is its simulated balance changes. Before signing, `worseThanApproved` compares the fresh simulation with the approved one: no token may leave in a larger amount, or arrive in a smaller one, beyond the Policy's maximum slippage, and no NFT may leave that was not shown. Otherwise the call is refused and must be prepared again.
 - A send or call target need not be in `allowedContracts`. Tokens are governed by `allowedTokens`.
-- A liquidity action's manager must be the profile's position manager for its version and be in `allowedContracts`. Its one `liquidity` step must match the intent's op, token ID and pair, with no hooks. An ERC-20 approval may go only to the v3 position manager or to Permit2, and a Permit2 approval only to the v4 PositionManager, each for one of the pair's tokens and only when opening or adding. Anything else gives `contractNotAllowed` or `unexpectedSpender`.
+- A liquidity action's manager must be the profile's position manager for its version and be in `allowedContracts`. Its one `liquidity` step must match the intent's op, token ID and pair, with no hooks. An ERC-20 approval may go only to the v3 position manager or to Permit2, and a Permit2 approval only to the v4 PositionManager, each for one of the pair's tokens and only when opening or adding. Anything else gives `unexpectedCall` or `unexpectedSpender`.
 - Every address a liquidity step pays must be the account, and for an existing position `positionOwner` must be the account; otherwise `unexpectedRecipient`. Anyone may add to a v3 position, so this keeps an agent from depositing into someone else's. The owner is read again in the check before signing, and a failed read counts as another owner.
 - Both tokens of a liquidity action must be allowed. It counts nothing toward the caps, because the liquidity stays the account's; Autopilot may sign it within the rest of the Policy.
-- An ERC-20 approval to the v3 position manager, and a Permit2 approval to the v4 PositionManager, may each cover at most the deposit's maximum of that token (or reset to zero). The ETH a liquidity step sends may be at most the deposit's native maximum, and nothing when removing or collecting. Otherwise `contractNotAllowed`. The ERC-20 approval to Permit2 itself stays unlimited, as for swaps.
+- An ERC-20 approval to the v3 position manager, and a Permit2 approval to the v4 PositionManager, may each cover at most the deposit's maximum of that token (or reset to zero). The ETH a liquidity step sends may be at most the deposit's native maximum, and nothing when removing or collecting. Otherwise `unexpectedCall`. The ERC-20 approval to Permit2 itself stays unlimited, as for swaps.
 - **The Autopilot deposit limit.** A deposit is not spending, but one into a pool priced wrongly loses part of its value to arbitrage, and Autopilot could repeat it. So `depositUsd + depositedLast24hUsd` above `autopilotDepositDailyUsd` gives `depositLimitExceeded`, and an unvalued deposit `valuationUnavailable`. Neither is a safety violation, so the deposit waits for the owner, who may approve it. Removing and collecting are never limited.
   - `depositUsd` is the value of the deposit's maximum amounts, each quoted into the reference stablecoin from the source a swap would use (`depositValueUsd`), as the caps value outflows.
   - Each deposit's value is logged with its last submitted step, and `depositedSince` adds them up. Every deposit counts, the owner's too, as for spending, so the limit errs toward asking.
@@ -670,7 +672,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - A send's card shows the Address Book label from when it was prepared. If the owner removes the entry meanwhile, the re-check before signing adds `recipientNotSaved`, so Autopilot will not sign it, but the card still shows the old label.
 
 **Gates by mode.** In Ask mode the owner sees every violation, and violations of the safety checks block approval:
-- `contractNotAllowed`
+- `unexpectedCall`
 - `unexpectedSpender`
 - `simulationFailed`
 - `unexpectedOutflow`
