@@ -16,8 +16,8 @@ Some tests need the network, a local tool or a key. They are skipped unless thei
 
 | Input | Turns on |
 |---|---|
-| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script |
-| the above plus `UNISWAP_API_KEY` | end-to-end swaps on a fork, and the canary run through a real fork swap |
+| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script, end-to-end swaps without a Trading API key |
+| the above plus `UNISWAP_API_KEY` | end-to-end swaps through the Trading API on a fork, and the canary run through a real fork swap |
 | `UNISWAP_API_KEY` alone | live Trading API checks (quotes only, nothing is sent onchain) |
 | `cast` on `PATH` | the keystore cross-check against Foundry |
 | `claude`, `codex` or `omp` on `PATH` | that Harness's launch, lockdown and conversation tests, against a local capture stub (no real model is called) |
@@ -43,13 +43,14 @@ cd apps/desktop/src-tauri && cargo test
 | Policy evaluation and ordering | `packages/policy/test/evaluate.test.ts`, `order.test.ts`, `usd.test.ts` | unit and property tests: agent-reachable changes only tighten; USD conversion and rounding |
 | Calldata decoder | `packages/uniswap/test/decode.test.ts` | fixtures from real Trading API responses; unknown calls, non-canonical encodings and wrong chains are refused |
 | Trading API client | `packages/uniswap/test/trading-api.test.ts`, `trading-api.live.test.ts` | recorded fixtures, retries, router-version pinning; live quotes when a key is set |
+| Direct route | `packages/uniswap/test/direct.test.ts`, `apps/daemon/test/twap-shortfall.test.ts` | path encoding, candidate paths, best-quote choice, slippage rounding; `quoteDirect` against a scripted chain (exact in and out, partly filled routes dropped, every path reverting, three kinds of RPC failure); the six swap shapes decoded through the app's decoder, with leftover WETH returned; which approvals are needed, and that the allowance reads ask about the right account, token and spender; the v3 input layout against a recorded Trading API swap; the TWAP check, including a side that cannot be valued |
 | Onchain reads | `packages/uniswap/test/onchain.test.ts`, `onchain.fork.test.ts` | price maths; pool discovery, TWAP, USD price and history on a fork |
 | Keystore, vault, chain profiles | `packages/chain/test/*.test.ts` | Foundry keystore format (cross-checked with `cast`), vault encryption, profile validation |
 | Schemas | `packages/shared/test/schemas.test.ts` | shared request and response schemas |
 | Token confinement | `apps/daemon/test/auth.test.ts`, `tokens.test.ts` | every route against every token kind; Host and Origin checks; token expiry |
 | Owner routes and wallet | `apps/daemon/test/routes.test.ts`, `wallet.test.ts`, `store.test.ts` | setup, unlock and lock, keystore switching, policy loosening needs the password, a policy save never changes the pause |
 | Sign gate and runner | `apps/daemon/test/execute.test.ts` | the sign gate against its property over every input combination; expiry; one signing per approval |
-| End-to-end swaps | `apps/daemon/test/swap.fork.test.ts` | ETH→USDC and USDC→ETH on a fork, confirmed onchain; Autopilot within caps; an action is never signed by a different keystore than it was prepared for |
+| End-to-end swaps | `apps/daemon/test/swap.fork.test.ts`, `direct.fork.test.ts` | Through the Trading API: ETH→USDC and USDC→ETH on a fork, confirmed onchain; Autopilot within caps; an action is never signed by a different keystore than it was prepared for. Without a key: all six swap shapes confirmed (ETH→USDC exact in and exact out with the unused ETH refunded, USDC→ETH exact in and exact out, USDC→UNI exact out, UNI→USDC exact in), with only the approvals each needs; a 3,000 ETH quote refused at the TWAP check |
 | MCP tools | `apps/daemon/test/mcp.test.ts`, `tools.fork.test.ts`, `apps/shim/test/shim.test.ts` | every tool is a read, prepare or tighten tool, so none approves or signs; each tool on a fork; error text redacted; the stdio shim |
 | UI serving | `apps/daemon/test/static.test.ts` | strict content security policy; paths never leave the UI folder |
 | Model relay | `apps/daemon/test/relay.test.ts` | path allowlist; a token confined to its own provider; redirects refused; keys redacted from upstream errors; logs without bodies |
@@ -58,7 +59,7 @@ cd apps/desktop/src-tauri && cargo test
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts`, `conversations.e2e.test.ts`, `codex.test.ts` | each installed CLI with its real launch settings against a capture stub: the exact tool list, and none of the user's own instruction files. For Codex, the runtime check that subagents inherit the restrictions |
 | CLI | `apps/cli/test/cli.test.ts` | argument parsing, loopback-only daemon URL, password only from a terminal |
 | Demo script | `scripts/test/demo-fork.test.ts` | options, the RPC relay never echoes the upstream URL, a fresh app and an existing one on a real fork |
-| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork |
+| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting, including who quoted a swap; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork; the chain list follows RPC URLs saved or deleted in Secrets |
 | Desktop assets | `apps/daemon/test/assets.test.ts`, `scripts/test/desktop-bundle.test.ts` | the daemon run from a bundled assets folder, in an unrelated working folder: it serves the UI, loads the shipped chains and exits cleanly on SIGTERM; the bundled shim runs |
 | Desktop shell | `apps/desktop/src-tauri/src/*.rs` (`cargo test`) | listener owners read from `/proc/net/tcp` and `tcp6`, and another user's listener refused; the status probe and the daemon's status shape; an attached daemon dropped once it no longer holds the port; the login-shell `PATH`, including a shell that never finishes; AppImage variables removed; the navigation rules |
 
@@ -71,6 +72,12 @@ cd apps/desktop/src-tauri && cargo test
 - the browser smoke test passes on a fork.
 
 With the desktop app added, on 2026-12-04 and with none set: 255 pass, 38 skipped, 0 fail. The desktop shell's 20 Rust tests pass.
+
+With swaps without a Trading API key added, on 2026-12-04:
+
+- with none set: 288 pass, 49 skipped, 0 fail;
+- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 323 pass, 3 skipped (the local-model tests, `EPU_INKLING_URL` not set), 0 fail;
+- the browser tests pass on a fork (2 of 2).
 
 CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.
 

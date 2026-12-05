@@ -25,7 +25,8 @@ interface QuoteData {
   priceImpactPct: number | null;
   gasFeeUsd: string | null;
   route: string | null;
-  needsPermit: boolean;
+  /** Null for the direct route, which reads allowances only when it prepares the swap. */
+  needsPermit: boolean | null;
   quotedAtBlock: string;
   source: string;
 }

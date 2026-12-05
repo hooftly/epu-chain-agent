@@ -11,6 +11,7 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
   - "Chart ETH over the last week" plots price history read from a Uniswap pool.
   - "Which pools trade PEPE?" finds the token's pools.
 - **Trade by asking.** "Swap 0.5 ETH for USDC" gets a quote from the Uniswap Trading API.
+  - No Trading API key? The app quotes Uniswap v3 pools onchain and builds the swap itself (the direct route).
   - The app builds every transaction the swap needs, decodes each one and simulates them together.
   - It checks the result against your limits, then shows you an approval card.
 - **Choose how much the agent may do.**
@@ -51,7 +52,7 @@ flowchart LR
   H --> SHIM --> MCP
   H -- API key or local model --> RELAY --> LLM[(Model endpoint)]
   H -- subscription --> VENDOR[(Anthropic / OpenAI)]
-  MCP --> TAPI[(Uniswap Trading API)]
+  MCP -- if a key is set --> TAPI[(Uniswap Trading API)]
   MCP --> RPC[(Chain RPC)]
   MCP --> DB
   API --> POLICY --> SIGNER --> RPC
@@ -64,7 +65,7 @@ flowchart LR
 - **Desktop app** (`apps/desktop`, Tauri 2, Linux). The web UI in its own window. It starts the daemon, or uses one you already run, and stops the daemon it started when you close it.
 - **MCP shim** (`apps/shim`). Each Harness starts it as a stdio MCP server. It forwards tool calls to the daemon with a token for that session only.
 - **Packages.**
-  - `packages/uniswap`: the Trading API client, the calldata decoder and the onchain pool reads.
+  - `packages/uniswap`: the Trading API client, the direct route, the calldata decoder and the onchain pool reads.
   - `packages/policy`: the pure policy engine.
   - `packages/chain`: the keystore, vault and chain profiles.
   - `packages/shared`: shared schemas.
@@ -115,7 +116,7 @@ You need:
 - [Bun](https://bun.sh) 1.4.4 or later
 - [Foundry](https://getfoundry.sh) (`anvil`, for the fork demo and fork tests)
 - At least one Harness from the table above
-- A Uniswap Trading API key, for quotes and swaps
+- A Uniswap Trading API key (optional). With one, swaps route across Uniswap v2, v3 and v4. Without one, they route through Uniswap v3 pools only, quoted onchain.
 - An Ethereum mainnet RPC URL
 
 ```sh
@@ -168,7 +169,7 @@ Each connection is added in **Settings → Connections**. The status line there 
    ```sh
    EPU_FORK_RPC_URL=<your mainnet RPC URL> bun run demo-fork
    ```
-   This starts Anvil on a fork of mainnet and makes a fork-only keystore active. If the app is new, it creates one. Otherwise it asks before switching. It also offers to store your Trading API key, funds the account with 10 ETH (`--eth N`), and switches the app to `mainnet-fork`. The RPC URL stays out of Anvil's command line and out of the output.
+   This starts Anvil on a fork of mainnet and makes a fork-only keystore active. If the app is new, it creates one. Otherwise it asks before switching. It also offers to store your Trading API key (optional), funds the account with 10 ETH (`--eth N`), and switches the app to `mainnet-fork`. The RPC URL stays out of Anvil's command line and out of the output.
 3. In the UI, start a chat and try:
    - "What's in my wallet?"
    - "Chart ETH against USDC for the last day"
@@ -185,17 +186,24 @@ The line ranges below are for this commit.
 
 **Trading API** ([`packages/uniswap/src/trading-api.ts`](packages/uniswap/src/trading-api.ts))
 
-- [L138–L188](packages/uniswap/src/trading-api.ts#L138-L188): request handling.
+- [L139–L189](packages/uniswap/src/trading-api.ts#L139-L189): request handling.
   - Retries with backoff on 429.
   - Parses error bodies.
   - Refuses an answer built for a Universal Router version other than the pinned one (`x-universal-router-version`).
-- [L190–L205](packages/uniswap/src/trading-api.ts#L190-L205): `check_approval`, for the Permit2 approval and the allowance reset some tokens need.
-- [L207–L238](packages/uniswap/src/trading-api.ts#L207-L238): `/quote`.
+- [L191–L206](packages/uniswap/src/trading-api.ts#L191-L206): `check_approval`, for the Permit2 approval and the allowance reset some tokens need.
+- [L208–L236](packages/uniswap/src/trading-api.ts#L208-L236): `/quote`.
   - Limited to V2, V3 and V4 routes.
   - Requests `generatePermitAsTransaction: true` with `permitAmount: "EXACT"`, so the permit is an onchain `Permit2.approve` and nothing is signed as typed data.
   - Cached for 15 s.
-- [L240–L244](packages/uniswap/src/trading-api.ts#L240-L244): `/swap`.
-- [L247–L284](packages/uniswap/src/trading-api.ts#L247-L284): quote parsing.
+- [L238–L245](packages/uniswap/src/trading-api.ts#L238-L245): `/swap`.
+- [L248–L286](packages/uniswap/src/trading-api.ts#L248-L286): quote parsing.
+
+**Direct route, without a key** ([`packages/uniswap/src/direct.ts`](packages/uniswap/src/direct.ts))
+
+- [L136–L152](packages/uniswap/src/direct.ts#L136-L152): candidate paths. Every v3 pool for the pair with liquidity, and the two deepest pools of each leg through WETH.
+- [L222–L319](packages/uniswap/src/direct.ts#L222-L319): `quoteDirect`. QuoterV2 quotes every path in one Multicall3 call at one block, and the best route that fills completely is kept ([L177–L188](packages/uniswap/src/direct.ts#L177-L188)). An RPC failure is reported as one ([L193–L205](packages/uniswap/src/direct.ts#L193-L205)), not as a route that cannot fill.
+- [L330–L381](packages/uniswap/src/direct.ts#L330-L381): `directApprovals`. It reads both allowances and returns only the approvals the swap needs: a reset for USDT-like tokens, Permit2, and a Permit2 allowance for exactly the amount.
+- [L383–L431](packages/uniswap/src/direct.ts#L383-L431): `buildDirectSwap`. One `execute` for ERC-20 or ETH in or out, exact in or out. The router wraps and unwraps, refunds unused ETH, and returns any WETH an exact-input swap leaves behind. v3 inputs carry Universal Router 2.1's per-hop price field, empty ([L61–L67](packages/uniswap/src/direct.ts#L61-L67)).
 
 **Calldata decoder** ([`packages/uniswap/src/decode.ts`](packages/uniswap/src/decode.ts))
 
@@ -213,9 +221,9 @@ The line ranges below are for this commit.
 
 **Swap pipeline** (`apps/daemon/src/actions`)
 
-- [`prepare.ts` L72–L108](apps/daemon/src/actions/prepare.ts#L72-L108): resolves tokens and gets the quote.
-- [`prepare.ts` L110–L194](apps/daemon/src/actions/prepare.ts#L110-L194): builds the steps in order: allowance reset, approval, permit, swap. Then it checks that the swap targets the pinned router and that every step comes from this account, decodes each, simulates the bundle and evaluates the policy.
-- [`prepare.ts` L36–L70](apps/daemon/src/actions/prepare.ts#L36-L70): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, and the decoded steps.
+- [`prepare.ts` L151–L196](apps/daemon/src/actions/prepare.ts#L151-L196): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP, or that cannot be valued on both sides, is refused ([L89–L149](apps/daemon/src/actions/prepare.ts#L89-L149)).
+- [`prepare.ts` L198–L303](apps/daemon/src/actions/prepare.ts#L198-L303): builds the steps in order: allowance reset, approval, permit, swap ([L212–L239](apps/daemon/src/actions/prepare.ts#L212-L239) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and that every step comes from this account, decodes each, simulates the bundle and evaluates the policy. Both routes go through the same checks.
+- [`prepare.ts` L53–L87](apps/daemon/src/actions/prepare.ts#L53-L87): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, and the decoded steps.
 - [`simulate.ts` L49–L143](apps/daemon/src/actions/simulate.ts#L49-L143): simulates every step together with `eth_simulateV1` and reads the balance changes from Transfer, Deposit and Withdrawal logs.
 - [`execute.ts` L17–L144](apps/daemon/src/actions/execute.ts#L17-L144): re-decodes, re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
 
@@ -234,8 +242,8 @@ bun run check && bun run typecheck && bun run test
 
 Tests that need the network or local tools are skipped unless their inputs are set:
 
-- `ETH_MAINNET` (a mainnet RPC URL) and `anvil` turn on the fork tests: real swaps, the demo script, and the canary test on a fork.
-- `UNISWAP_API_KEY` turns on the live Trading API tests and the fork swaps.
+- `ETH_MAINNET` (a mainnet RPC URL) and `anvil` turn on the fork tests: swaps through the direct route, the demo script, and the canary test on a fork.
+- `UNISWAP_API_KEY` turns on the live Trading API tests and, with the above, the Trading API fork swaps.
 - The Harness lockdown tests run for each installed CLI. `EPU_INKLING_URL` adds a real local model run through OMP.
 
 The desktop shell has its own Rust tests. They need the build tools above and the asset bundle:

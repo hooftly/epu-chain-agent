@@ -83,6 +83,7 @@ export interface QuoteInput {
 }
 
 export interface ClassicQuote {
+  source: "tradingApi";
   requestId: string;
   routing: "CLASSIC";
   tradeType: "EXACT_INPUT" | "EXACT_OUTPUT";
@@ -264,6 +265,7 @@ export function parseQuote(json: unknown): ClassicQuote {
   }
   const q = QuoteBody.parse(r.quote);
   return {
+    source: "tradingApi",
     requestId: r.requestId,
     routing: "CLASSIC",
     tradeType: q.tradeType,

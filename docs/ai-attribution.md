@@ -17,7 +17,7 @@ Claude Code wrote the code, tests and documentation in this repository. The owne
 | Workspace and CI | `package.json`, `tsconfig*.json`, `biome.json`, `bunfig.toml`, `.gitignore`, `.github/workflows/ci.yml` | Written by Claude Code. |
 | Shared schemas and chain profiles | `packages/shared`, `packages/chain`, `chains/*.json` | Written by Claude Code. Addresses were checked onchain. |
 | Policy engine | `packages/policy` | Written by Claude Code, with property tests for the ordering rules. |
-| Uniswap integration | `packages/uniswap` | Written by Claude Code. Trading API behaviour was checked against live responses; see [FEEDBACK.md](../FEEDBACK.md). |
+| Uniswap integration | `packages/uniswap` | Written by Claude Code. Trading API behaviour was checked against live responses; see [FEEDBACK.md](../FEEDBACK.md). For the direct route (`direct.ts`), the Universal Router's input layout was checked against a recorded Trading API swap and the router's public source, and each swap shape was confirmed on a fork. |
 | Daemon | `apps/daemon` (server, owner routes, vault and wallet, sign pipeline, MCP tools, model relay, Harness adapters) | Written by Claude Code. |
 | Agent instructions | `apps/daemon/src/harness/instructions.md` | Written by Claude Code. This is the prompt the app gives every Harness. |
 | MCP shim, CLI, web UI | `apps/shim`, `apps/cli`, `apps/web` | Written by Claude Code. |
@@ -46,3 +46,4 @@ The specification follows these decisions by the project owner, in order:
 8. Codex subagents must inherit the same restrictions as the main agent; if they cannot, the Codex connection is disabled.
 9. Defer Antigravity CLI support until after the hackathon.
 10. Add a Linux desktop app built with Tauri 2, packaged as a `.deb` and an AppImage. Closing it stops the daemon it started. A daemon started from a terminal is left running.
+11. Let users without a Trading API key swap too: use the Trading API when a key is set, and otherwise quote Uniswap pools onchain and build the swap in the app.

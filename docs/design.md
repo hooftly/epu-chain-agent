@@ -373,7 +373,25 @@ export function twapPrice(c: Client, pool: V3Pool, base: Address, seconds = 1800
 export function usdPrice(c: Client, p: ChainProfile, token: Address, o: { mode: "spot" | "twap"; blockNumber?: bigint }): Promise<Price | null>;
   // direct pool to referenceStable, else via wrappedNative; deepest pool by liquidity
 export function v3Positions(c: Client, p: ChainProfile, owner: Address): Promise<V3Position[]>; // NPM enumeration
-export function quoteOnchainV3(c: Client, p: ChainProfile, i: QuoteInput): Promise<OnchainQuote>; // QuoterV2 fallback (Should)
+
+// direct.ts — quotes and swaps without the Trading API (Req 10.4, 11.7–11.9)
+export interface DirectQuote {
+  source: "direct"; tradeType: "EXACT_INPUT" | "EXACT_OUTPUT";
+  tokenIn: Address; tokenOut: Address; amountIn: bigint; amountOut: bigint;
+  minimumOut: bigint; maximumIn: bigint;
+  hops: { pool: Address; fee: number; tokenIn: Address; tokenOut: Address }[];
+  routeString: string; // in the Trading API's format, e.g. "[v3] 100.00% = [0.05%] 0xPool"
+  gasEstimate: bigint; blockNumber: bigint;
+}
+export function quoteDirect(c: Client, p: ChainProfile, i: QuoteInput): Promise<DirectQuote>;
+  // QuoterV2 quoteExactInput / quoteExactOutput for every candidate path in one Multicall3
+  // aggregate3 call: each v3 pool of the pair, and the two deepest pools of each leg through the
+  // wrapped native token; partly filled exact-input routes are dropped
+export function directApprovals(c: Client, p: ChainProfile,
+  i: { account: Address; token: Address; amount: bigint; deadline: bigint; now: bigint }): Promise<TxRequest[]>;
+  // reads the ERC-20 allowance to Permit2 and the Permit2 allowance to the router
+export function buildDirectSwap(p: ChainProfile, q: DirectQuote,
+  i: { account: Address; deadline: bigint }): TxRequest; // one Universal Router execute
 
 // decode.ts
 export type DecodedStep =
@@ -394,6 +412,31 @@ export function decodeStep(p: ChainProfile, tx: TxRequest): DecodedStep; // thro
 5. Check the swap transaction: `to` is the profile's router, `from` is the account, and `chainId` is the profile's.
 6. Build the steps in order: `cancel?`, `approval?`, `permitTransaction?`, `swap`.
 7. Simulate the steps as a bundle and store the Pending Action.
+
+**Building a swap without a key** (the direct route, Req 11.7). The Trading API is used when a key is set and the profile's `uniswap.tradingApi` is true; otherwise the Daemon routes the swap itself:
+1. Resolve the tokens and the slippage as above. Native ETH swaps through the wrapped native token.
+2. `quoteDirect` picks the path with the most output (exact input) or the least input (exact output). QuoterV2 does not revert when an exact-input swap runs out of liquidity; it quotes the part that fills, and a minimum set from that part would let the swap leave the rest unswapped. So a route where any hop's price ends at the swap's price limit (TickMath's bound, one step in) is dropped. The quoter calls go to Multicall3's `aggregate3` in one `eth_call`, not through viem's multicall, which reads some RPC errors as reverts. If every path reverts, no v3 route can fill the amount (`UnavailableOnChain`). If the call itself fails, the error says the RPC did not answer (`UpstreamError`) and leaves out the RPC's own error text, which can carry its URL. A fork profile's RPC timeout is 60 seconds instead of 10, since a fresh fork loads the state a large quote touches from its upstream. `minimumOut` is `amountOut × (1 − slippage)`, rounded up; `maximumIn` is `amountIn × (1 + slippage)`, rounded down.
+3. Value both sides at the 30-minute TWAP. If the output is worth more than 5% less than the input, refuse (Req 11.8). If either side cannot be valued (no TWAP, or the read failed), refuse too: the Policy values only the input, so a missing output value would leave the output unchecked.
+4. For ERC-20 input, `directApprovals` returns, as needed:
+   - `approve(Permit2, 0)` when an allowance is set but too small, for tokens like USDT that refuse to change a non-zero allowance;
+   - `approve(Permit2, max)`, as the Trading API's `check_approval` does;
+   - `Permit2.approve(token, router, amount, now + 30 days)` for exactly the amount the swap may take, when the current Permit2 allowance is smaller or expires before the router deadline.
+5. `buildDirectSwap` encodes one `execute(commands, inputs, deadline)` with a deadline 30 minutes ahead. Recipients use the router's `MSG_SENDER` (1) and `ADDRESS_THIS` (2) constants:
+
+   | Swap | Commands | Value |
+   |---|---|---|
+   | ERC-20 → ERC-20, exact in | `V3_SWAP_EXACT_IN(MSG_SENDER, amountIn, minimumOut, path, payerIsUser)` | 0 |
+   | ETH → ERC-20, exact in | `WRAP_ETH(ADDRESS_THIS, amountIn)`, `V3_SWAP_EXACT_IN(MSG_SENDER, …, router pays)`, `UNWRAP_WETH(MSG_SENDER, 0)` to return any WETH left | amountIn |
+   | ERC-20 → ETH, exact in | `V3_SWAP_EXACT_IN(ADDRESS_THIS, …, payerIsUser)`, `UNWRAP_WETH(MSG_SENDER, minimumOut)` | 0 |
+   | ERC-20 → ERC-20, exact out | `V3_SWAP_EXACT_OUT(MSG_SENDER, amountOut, maximumIn, reversed path, payerIsUser)` | 0 |
+   | ETH → ERC-20, exact out | `WRAP_ETH(ADDRESS_THIS, maximumIn)`, `V3_SWAP_EXACT_OUT(MSG_SENDER, …, router pays)`, `UNWRAP_WETH(MSG_SENDER, 0)` to refund what was not used | maximumIn |
+   | ERC-20 → ETH, exact out | `V3_SWAP_EXACT_OUT(ADDRESS_THIS, …, payerIsUser)`, `UNWRAP_WETH(MSG_SENDER, amountOut)` | 0 |
+
+   An ERC-20 → ERC-20 exact-input swap routed through WETH also ends with `UNWRAP_WETH(MSG_SENDER, 0)`. The router's v3 exact-input swap does not require the whole input to be used, so a hop that fills only partly (within the slippage allowed) would otherwise leave WETH in the router, where anyone could take it. The quote already drops partly filled routes (step 2); this covers a pool that changes before the swap lands.
+
+   Since Universal Router 2.1, each v3 swap input also ends with `uint256[] minHopPriceX36`, per-hop price floors. It is sent empty, as the Trading API sends it; the swap's own limit and the simulation bound the result. A unit test checks the layout against a recorded Trading API swap.
+
+6. From here the steps go through the same checks as a Trading API swap: target, sender and chain, decoding, bundle simulation and the Policy. The Pending Action's summary carries `source: "direct"`, and its route string names the pools.
 
 ### Simulation (`apps/daemon/src/actions/simulate.ts`)
 
@@ -520,7 +563,7 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `get_portfolio` | read | `{ chain? }` | balances, spot USD, total, block, price source | 10.1–10.2 |
 | `find_token` | read | `{ query, chain? }` | matches from profile tokens, or `symbol()` and `decimals()` for an address | 10.5 |
 | `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity | 10.5 |
-| `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | ClassicQuote summary | 10.3–10.4 |
+| `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key | 10.3–10.4, 11.9 |
 | `get_price_history` | read | `{ base, quote?, window: "1h"\|"24h"\|"7d"\|"30d" }` | 48 samples `{ block, timestamp, price }`, pool, source | 10.6 |
 | `get_positions` | read | `{ chain? }` | v3 positions: range, in-range, amounts, value | 10.7 (Should) |
 | `show_chart` | read | `{ kind: "allocation"\|"price_history"\|"quote_breakdown"\|"position_range", params }` | ChartSpec computed by the Daemon | 15 |
@@ -897,6 +940,7 @@ The test runner is `bun test`. Property tests use `fast-check`.
 | Relay | `apps/daemon/test/relay.test.ts` | stub upstream | P12 |
 | Sign gate | `apps/daemon/test/execute.test.ts` | state matrix | P4, P9, P10 |
 | End-to-end swap | `apps/daemon/test/swap.fork.test.ts` | Anvil fork + Trading API key: ETH→USDC and USDC→ETH (approval steps) | 11, 12 |
+| Direct route | `packages/uniswap/test/direct.test.ts`, `apps/daemon/test/direct.fork.test.ts` | path and command encoding for every swap shape, each accepted by the decoder; on an Anvil fork without a key, exact-in and exact-out swaps both ways confirm onchain, and an off-price quote is refused | 10.4, 11.7–11.9 |
 | Harness adapters | `apps/daemon/test/harness/*.test.ts` | fake binaries replay recorded JSONL | 6, 7 |
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts` (Claude Code), `harness/conversations.e2e.test.ts` (OMP), `harness/codex.test.ts` (Codex, plus the runtime check) | runs each installed Harness with the real launch settings against a capture stub; asserts the tool list is exactly the `epu` tools plus the known extras, and that no canary text from the user's real instruction files appears; skipped when a Harness is missing | 7.4–7.6, 14.5, P1 |
 | UI | `apps/web/e2e/smoke.spec.ts` | Playwright: sign in, chat with a fake harness, approve | 9, P13 |

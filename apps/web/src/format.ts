@@ -84,6 +84,13 @@ export const VIOLATIONS: Record<string, string> = {
 /** Violations nobody can override (the daemon refuses these outright). */
 export const SAFETY: ReadonlySet<string> = SAFETY_VIOLATIONS;
 
+/** Who routed a swap, for the approval card. Actions stored before the field existed came from the API. */
+export function quotedBy(source: "tradingApi" | "direct" | undefined): string {
+  return source === "direct"
+    ? "This app, from Uniswap v3 pools onchain (no Trading API key)"
+    : "Uniswap Trading API";
+}
+
 /**
  * A Trading API route string in plain words, for example
  * "[v2] 35.00% = 0xB4e1…, [v3] 65.00% = [0.05%] 0x88e6…" becomes

@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { routeText } from "../src/format.ts";
+import { quotedBy, routeText } from "../src/format.ts";
+
+describe("quotedBy", () => {
+  test("names the direct route, and the Trading API for older actions without a source", () => {
+    expect(quotedBy("direct")).toContain("Uniswap v3 pools onchain");
+    expect(quotedBy("tradingApi")).toBe("Uniswap Trading API");
+    expect(quotedBy(undefined)).toBe("Uniswap Trading API");
+  });
+});
 
 describe("routeText", () => {
   test("splits a route and names each part's pools and fees", () => {
