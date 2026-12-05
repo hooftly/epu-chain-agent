@@ -8,6 +8,7 @@ import {
 } from "@epu-chain/policy";
 import {
   type ActionOf,
+  type Address,
   AppError,
   type ChainProfile,
   type DecodedStep,
@@ -27,8 +28,9 @@ import {
   type QuoteInput,
   quoteDirect,
   routerCommandNames,
+  type TradingApi,
 } from "@epu-chain/uniswap";
-import { type PublicClient, parseUnits } from "viem";
+import { formatUnits, type PublicClient, parseAbi, parseUnits } from "viem";
 import type { App } from "../app.ts";
 import { type ExpectedSpenders, simulateBundle } from "./simulate.ts";
 import { nativeToken, resolveToken } from "./tokens.ts";
@@ -66,11 +68,37 @@ export type Draft = PendingAction extends infer A
   : never;
 
 /**
- * The spenders each kind may approve. Only a swap approves anything: Permit2 for the token and
- * the router through Permit2. Any approval from another kind is foreign (Req 23.7).
+ * The spenders each kind may approve. A swap approves Permit2 for the token and the router
+ * through Permit2. A liquidity action approves the v3 position manager, or Permit2 and then the
+ * v4 PositionManager through it. Any approval from another kind is foreign (Req 23.7).
  */
-export function spendersFor(kind: PendingAction["kind"]): ExpectedSpenders {
-  return kind === "swap" ? {} : { erc20: [], permit2: [] };
+export function spendersFor(a: Pick<PendingAction, "kind" | "summary">): ExpectedSpenders {
+  if (a.kind === "swap") return {};
+  if (a.kind === "liquidity") {
+    const s = a.summary as Extract<PendingAction, { kind: "liquidity" }>["summary"];
+    return s.version === "v3" ? { erc20: [s.manager], permit2: [] } : { permit2: [s.manager] };
+  }
+  return { erc20: [], permit2: [] };
+}
+
+/** ERC-721 `ownerOf`, which both position managers have. */
+export const OWNER_OF_ABI = parseAbi(["function ownerOf(uint256) view returns (address)"]);
+
+/**
+ * The current owner of the position a liquidity action changes, for the Policy: anyone may add
+ * to a v3 position, so the account must own it. Null when it cannot be read.
+ */
+async function positionOwner(app: App, a: Draft): Promise<Address | null | undefined> {
+  if (a.kind !== "liquidity" || a.summary.tokenId === null) return undefined;
+  const { client } = await app.activeChain();
+  return client
+    .readContract({
+      address: a.summary.manager,
+      abi: OWNER_OF_ABI,
+      functionName: "ownerOf",
+      args: [a.summary.tokenId],
+    })
+    .catch(() => null);
 }
 
 async function tokenFor(app: App, profile: ChainProfile, address: string): Promise<TokenInfo> {
@@ -128,14 +156,65 @@ export async function capValueUsd(
   }
 }
 
+/**
+ * USD value of an amount of a token, quoted into the profile's reference stablecoin (taken as one
+ * dollar) from the source a swap would use. Null when it cannot be quoted.
+ */
+export async function quoteValueUsd(
+  app: App,
+  swapper: Address,
+  token: Address,
+  decimals: number,
+  amount: bigint,
+): Promise<number | null> {
+  if (amount <= 0n) return 0;
+  const { client, profile } = await app.activeChain();
+  const stable = profile.tokens.find(
+    (t) => t.address.toLowerCase() === profile.referenceStable.toLowerCase(),
+  );
+  if (!stable) return null;
+  if (token.toLowerCase() === stable.address.toLowerCase())
+    return Number(formatUnits(amount, decimals));
+  try {
+    const q = await marketQuote(app, client, profile, swapper, token, stable.address, amount);
+    return Number(formatUnits(q.amountOut, stable.decimals));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * For a deposit into a liquidity position, the USD value of the most it may take, for the
+ * Autopilot deposit limit; null when it cannot be valued, and zero for any other action.
+ */
+export async function depositValueUsd(
+  app: App,
+  a: Pick<PendingAction, "kind" | "summary" | "account">,
+): Promise<number | null> {
+  if (a.kind !== "liquidity") return 0;
+  const s = a.summary as Extract<PendingAction, { kind: "liquidity" }>["summary"];
+  if (s.op !== "open" && s.op !== "add") return 0;
+  const [v0, v1] = await Promise.all([
+    quoteValueUsd(app, a.account, s.token0, s.decimals0, BigInt(s.amount0Max)),
+    quoteValueUsd(app, a.account, s.token1, s.decimals1, BigInt(s.amount1Max)),
+  ]);
+  return v0 === null || v1 === null ? null : v0 + v1;
+}
+
 /** Run the Policy on an action, as prepared or just before signing, with the value it counts. */
 export async function policyCheck(
   app: App,
   a: Draft,
   sim: SimResult,
-): Promise<{ result: PolicyResult; capUsd: number | null; spentUsd: number }> {
+): Promise<{
+  result: PolicyResult;
+  capUsd: number | null;
+  spentUsd: number;
+  depositUsd: number | null;
+}> {
   const { profile } = await app.activeChain();
   const { usd: capUsd, known: spentUsd } = await capValueUsd(app, a, sim);
+  const depositUsd = await depositValueUsd(app, a as PendingAction);
   const input: PolicyInput = {
     policy: app.policy(),
     profile,
@@ -149,8 +228,11 @@ export async function policyCheck(
     sim,
     outflowUsdTwap: capUsd,
     spentLast24hUsd: app.store.spentSince(Date.now() - DAY_MS),
+    depositUsd,
+    depositedLast24hUsd: app.store.depositedSince(Date.now() - DAY_MS),
+    positionOwner: await positionOwner(app, a),
   };
-  return { result: evaluate(input), capUsd, spentUsd };
+  return { result: evaluate(input), capUsd, spentUsd, depositUsd };
 }
 
 /** Symbol and decimals for every token an action names or its simulation moves. */
@@ -183,6 +265,9 @@ function namedTokens(d: Draft): string[] {
     case "unwrap":
       out.push(NATIVE_TOKEN);
       break;
+    case "liquidity":
+      out.push(d.summary.token0, d.summary.token1);
+      break;
     default:
       break;
   }
@@ -208,13 +293,7 @@ export async function finishAction<D extends Draft>(
     if (s.chainId !== profile.chainId)
       throw new AppError("ChainIdMismatch", "a step is for another chain");
   }
-  const sim = await simulateBundle(
-    client,
-    profile,
-    draft.account,
-    draft.steps,
-    spendersFor(draft.kind),
-  );
+  const sim = await simulateBundle(client, profile, draft.account, draft.steps, spendersFor(draft));
   const tokens = await labelTokens(app, [...namedTokens(draft), ...Object.keys(sim.deltas)]);
   const { result } = await policyCheck(app, draft, sim);
   return { ...draft, sim, tokens, policy: result, status: "prepared" } as unknown as ActionOf<
@@ -299,9 +378,47 @@ async function refuseOffPrice(
 }
 
 /**
+ * The Trading API client to quote with, or null for the direct route: when no key is set, when the
+ * API does not serve the chain, and always on a fork (see quoteSwap).
+ */
+export function tradingApiFor(app: App, profile: ChainProfile): TradingApi | null {
+  return profile.uniswap.tradingApi && !profile.fork ? app.tradingApi() : null;
+}
+
+/**
+ * What the market gives for `amountIn` of `tokenIn`, from the source a swap would use: the best
+ * route the Trading API or the direct route finds. Used as the market price a liquidity deposit's
+ * pool is checked against (Req 24.7).
+ */
+export async function marketQuote(
+  app: App,
+  client: PublicClient,
+  profile: ChainProfile,
+  swapper: Address,
+  tokenIn: Address,
+  tokenOut: Address,
+  amountIn: bigint,
+): Promise<{ amountOut: bigint; source: "tradingApi" | "direct" }> {
+  const input: QuoteInput = {
+    type: "EXACT_INPUT",
+    amount: amountIn,
+    tokenIn,
+    tokenOut,
+    chainId: profile.chainId,
+    swapper,
+    slippageBps: app.policy().maxSlippageBps,
+  };
+  const api = tradingApiFor(app, profile);
+  const q = api ? await api.quote(input) : await quoteDirect(client, profile, input);
+  return { amountOut: q.amountOut, source: q.source };
+}
+
+/**
  * A quote for a swap request, with the resolved tokens and the slippage actually used. It comes
  * from the Trading API when the owner has set a key and the API serves the chain, and from the
- * direct route (Uniswap v3 pools, quoted onchain) otherwise.
+ * direct route (Uniswap v3 pools, quoted onchain) otherwise. A fork always uses the direct route:
+ * the Trading API routes against live mainnet, which a fork drifts from as soon as anything
+ * trades on it, so its routes can revert there.
  */
 export async function quoteSwap(app: App, req: SwapRequest) {
   const account = app.wallet.account();
@@ -334,7 +451,7 @@ export async function quoteSwap(app: App, req: SwapRequest) {
     swapper: account,
     slippageBps,
   };
-  const api = profile.uniswap.tradingApi ? app.tradingApi() : null;
+  const api = tradingApiFor(app, profile);
   let quote: SwapQuote;
   if (api) {
     quote = await api.quote(input);

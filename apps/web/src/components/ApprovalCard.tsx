@@ -12,6 +12,7 @@ import { api, type ChainView, type PendingAction } from "../api.ts";
 import {
   countdown,
   MAX_UINT160,
+  num,
   quotedBy,
   routeText,
   SAFETY,
@@ -22,6 +23,7 @@ import {
   VIOLATIONS,
 } from "../format.ts";
 import { useApp } from "../state.tsx";
+import { RangeBar } from "./Positions.tsx";
 import { Badge, Button, ErrorText, PasswordForm, useTick } from "./ui.tsx";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
@@ -73,6 +75,13 @@ function allowance(amount: unknown, decimals: number, symbol: string): string {
   return `${units(n, decimals)} ${symbol}`;
 }
 
+/** A contract the chain profile names, as "the Uniswap v3 position manager (0xC364…FE88)". */
+function contractName(chain: ChainView | undefined, address: string): string {
+  const k = chain?.contracts?.find((c) => c.address.toLowerCase() === address.toLowerCase());
+  if (!k) return short(address);
+  return `${k.name.startsWith("Uniswap") ? "the " : ""}${k.name} (${short(address)})`;
+}
+
 /** One decoded transaction step, in plain words. */
 export function describeStep(
   d: DecodedStep,
@@ -84,15 +93,15 @@ export function describeStep(
     case "erc20Approve": {
       const t = tokenInfo(a, chain, d.token);
       if (toBig(d.amount) === 0n)
-        return `Remove ${short(d.spender)}'s allowance to move your ${t.symbol}.`;
-      return `Allow ${short(d.spender)} to move ${allowance(d.amount, t.decimals, t.symbol)} from your account.`;
+        return `Remove ${contractName(chain, d.spender)}'s allowance to move your ${t.symbol}.`;
+      return `Allow ${contractName(chain, d.spender)} to move ${allowance(d.amount, t.decimals, t.symbol)} from your account.`;
     }
     case "permit2Approve": {
       const t = tokenInfo(a, chain, d.token);
       if (toBig(d.amount) === 0n)
-        return `In Permit2, remove ${short(d.spender)}'s allowance to spend your ${t.symbol}.`;
+        return `In Permit2, remove ${contractName(chain, d.spender)}'s allowance to spend your ${t.symbol}.`;
       const until = new Date(d.expiration * 1000).toLocaleString();
-      return `Through Permit2, let the Uniswap router ${short(d.spender)} spend ${allowance(d.amount, t.decimals, t.symbol)} until ${until}.`;
+      return `Through Permit2, let ${contractName(chain, d.spender)} spend ${allowance(d.amount, t.decimals, t.symbol)} until ${until}.`;
     }
     case "routerExecute": {
       const value = toBig(d.value);
@@ -114,6 +123,32 @@ export function describeStep(
       const fn = d.signature ?? `the function with selector ${d.selector}`;
       const args = d.args?.length ? ` with ${d.args.join(", ")}` : "";
       return `Call ${fn}${args} on ${d.to}${value > 0n ? `, sending ${units(value, 18)} ${native}` : ""}.`;
+    }
+    case "liquidity": {
+      const id = d.tokenId === null ? "" : ` #${toBig(d.tokenId)}`;
+      const who = [
+        ...new Set(
+          d.recipients.map((r) =>
+            r.toLowerCase() === a.account.toLowerCase() ? "your account" : short(r),
+          ),
+        ),
+      ].join(" and ");
+      const value = toBig(d.value);
+      const eth =
+        value > 0n
+          ? `, sending up to ${units(value, 18)} ${native} and taking back what is not used`
+          : "";
+      const where = `Uniswap ${d.version} position${id}`;
+      switch (d.op) {
+        case "open":
+          return `Open a ${d.version} position through ${contractName(chain, d.manager)}, owned by ${who}${eth}.`;
+        case "add":
+          return `Add liquidity to ${where}${eth}.`;
+        case "remove":
+          return `Remove liquidity from ${where} and collect its fees, paid to ${who}.`;
+        case "collect":
+          return `Collect the fees of ${where}, paid to ${who}.`;
+      }
     }
   }
 }
@@ -185,7 +220,66 @@ function Title({ a, chain }: { a: PendingAction; chain: ChainView | undefined })
           </span>
         </>
       );
+    case "liquidity": {
+      const s = a.summary;
+      const pool = `${s.base}/${s.quote} ${s.fee / 10_000}%`;
+      const id = `${s.version} #${s.tokenId}`;
+      switch (s.op) {
+        case "open":
+          return (
+            <>
+              <span>Open</span>
+              <strong>{pool}</strong>
+              <span className="muted">{s.version} position</span>
+            </>
+          );
+        case "add":
+          return (
+            <>
+              <span>Add to</span>
+              <strong>{id}</strong>
+              <span className="muted">{pool}</span>
+            </>
+          );
+        case "remove":
+          return (
+            <>
+              <span>Remove</span>
+              <strong>{s.percent}%</strong>
+              <span className="muted">
+                of {id} {pool}
+              </span>
+            </>
+          );
+        case "collect":
+          return (
+            <>
+              <span>Collect fees</span>
+              <strong>{id}</strong>
+              <span className="muted">{pool}</span>
+            </>
+          );
+      }
+    }
   }
+}
+
+/**
+ * Two token amounts, base token first as in the pair's name ("0.5 WETH + 750 USDC"), leaving out
+ * a zero side.
+ */
+function pairAmounts(
+  s: { symbol0: string; symbol1: string; decimals0: number; decimals1: number; base: string },
+  a0: unknown,
+  a1: unknown,
+): string {
+  const parts = [
+    toBig(a0) > 0n ? `${units(a0, s.decimals0)} ${s.symbol0}` : null,
+    toBig(a1) > 0n ? `${units(a1, s.decimals1)} ${s.symbol1}` : null,
+  ];
+  if (s.base === s.symbol1 && s.base !== s.symbol0) parts.reverse();
+  const shown = parts.filter(Boolean);
+  return shown.length ? shown.join(" + ") : "nothing";
 }
 
 /** Rows that explain what this kind of action does. */
@@ -325,6 +419,90 @@ function Details({
             {allowance(s.previous, s.decimals, s.symbol)}
             {s.via === "permit2" ? " through Permit2" : ""}
           </dd>
+        </>
+      );
+    }
+    case "liquidity": {
+      const s = a.summary;
+      const adds = s.op === "open" || s.op === "add";
+      return (
+        <>
+          <dt>Range</dt>
+          <dd>
+            <RangeBar p={{ ...s, inRange: s.tickLower <= s.tick && s.tick < s.tickUpper }} />
+          </dd>
+          {adds ? (
+            <>
+              <dt>Deposit</dt>
+              <dd>{pairAmounts(s, s.amount0, s.amount1)} at the current price</dd>
+              <dt>At most</dt>
+              <dd>{pairAmounts(s, s.amount0Max, s.amount1Max)}</dd>
+              {s.version === "v3" ? (
+                <>
+                  <dt>At least</dt>
+                  <dd>{pairAmounts(s, s.amount0Min, s.amount1Min)}, or it reverts</dd>
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {s.op === "remove" ? (
+            <>
+              <dt>Withdraw</dt>
+              <dd>{pairAmounts(s, s.amount0, s.amount1)} at the current price</dd>
+              <dt>At least</dt>
+              <dd>{pairAmounts(s, s.amount0Min, s.amount1Min)}, or it reverts</dd>
+            </>
+          ) : null}
+          {s.op !== "open" && (toBig(s.fees0) > 0n || toBig(s.fees1) > 0n) ? (
+            <>
+              <dt>Fees collected</dt>
+              <dd>{pairAmounts(s, s.fees0, s.fees1)}</dd>
+            </>
+          ) : null}
+          {s.market ? (
+            <>
+              <dt>Market price</dt>
+              <dd>
+                {num(s.market.price)} {s.quote} per {s.base}. The pool's {num(s.price)} is within
+                its {s.fee / 10_000}% fee and your slippage limit of it ({num(s.market.low)} to{" "}
+                {num(s.market.high)}).{" "}
+                <span className="muted">
+                  {s.market.source === "direct" ? "Quoted onchain." : "Quoted by the Trading API."}
+                </span>
+              </dd>
+            </>
+          ) : null}
+          {s.poolShare !== null ? (
+            <>
+              <dt>Pool share</dt>
+              <dd>{s.poolShare}% of the pool's liquidity at this price</dd>
+            </>
+          ) : null}
+          <dt>Pays</dt>
+          <dd>this account only{s.op === "open" ? ", which receives the position NFT" : ""}</dd>
+          {!compact ? (
+            <>
+              <dt>Position manager</dt>
+              <dd className="mono small">
+                {s.manager} <span className="muted">({s.version})</span>
+              </dd>
+            </>
+          ) : null}
+          <dt>Spending caps</dt>
+          <dd className="muted">
+            Not counted: the liquidity stays yours.
+            {s.op === "open" || s.op === "add"
+              ? " The deposit counts toward what Autopilot may deposit in a day."
+              : null}
+          </dd>
+          {s.version === "v3" && (s.symbol0 === `W${native}` || s.symbol1 === `W${native}`) ? (
+            <>
+              <dt>Note</dt>
+              <dd className="muted">
+                The v3 position manager is paid in W{native}, and pays W{native} back.
+              </dd>
+            </>
+          ) : null}
         </>
       );
     }

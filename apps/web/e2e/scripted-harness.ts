@@ -20,6 +20,21 @@ function plan(text: string): { tool: string; args: Record<string, unknown>; repl
       args: { amount: send[1], token: send[2], to: send[3] },
       reply: "I prepared the send. Approve or reject it in the app.",
     };
+  const lp = /provide ([\d.]+) (\w+) and (\w+) liquidity/i.exec(text);
+  if (lp)
+    return {
+      tool: "prepare_open_position",
+      args: {
+        tokenA: lp[2],
+        tokenB: lp[3],
+        version: "v3",
+        feePct: 0.05,
+        range: { percent: 5 },
+        amountA: lp[1],
+      },
+      reply:
+        "I prepared a v3 position 5% either side of the price. Approve or reject it in the app.",
+    };
   if (t.includes("swap"))
     return {
       tool: "prepare_swap",

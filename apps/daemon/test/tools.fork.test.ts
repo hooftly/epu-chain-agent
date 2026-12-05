@@ -4,13 +4,14 @@ import { callTool } from "../src/mcp/registry.ts";
 import { TOOLS } from "../src/mcp/tools.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
 
-// Local only, like swap.fork.test.ts: needs ETH_MAINNET, UNISWAP_API_KEY and anvil.
+// Local only, like swap.fork.test.ts: needs ETH_MAINNET and anvil. The saved Trading API key is
+// a marker: a fork never uses it.
 const upstream = process.env.ETH_MAINNET;
-const apiKey = process.env.UNISWAP_API_KEY;
+const apiKey = "trading-api-key-marker-not-used-on-forks";
 const anvil = Bun.which("anvil");
 const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" as Address;
 
-describe.skipIf(!upstream || !apiKey || !anvil)("every tool against an anvil fork", () => {
+describe.skipIf(!upstream || !anvil)("every tool against an anvil fork", () => {
   const port = 20_000 + Math.floor(Math.random() * 20_000);
   const url = `http://127.0.0.1:${port}`;
   let proc: ReturnType<typeof Bun.spawn> | undefined;

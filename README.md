@@ -11,7 +11,7 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
   - "Chart ETH over the last week" plots price history read from a Uniswap pool.
   - "Which pools trade PEPE?" finds the token's pools.
 - **Trade by asking.** "Swap 0.5 ETH for USDC" gets a quote from the Uniswap Trading API.
-  - No Trading API key? The app quotes Uniswap v3 pools onchain and builds the swap itself (the direct route).
+  - No Trading API key? The app quotes Uniswap v3 pools onchain and builds the swap itself (the direct route). A local fork always uses the direct route, since the Trading API routes against live mainnet.
   - The app builds every transaction the swap needs, decodes each one and simulates them together.
   - It checks the result against your limits, then shows you an approval card.
 - **Use your wallet by asking.** The agent has the everyday parts of Foundry's `cast`, as tools rather than a shell:
@@ -22,9 +22,14 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
 - **See your Uniswap liquidity.** "Show my LP positions" lists your v3 and v4 positions with their price range, whether the price is inside it, the amounts, uncollected fees and value.
   - The Portfolio page draws each range against the current price, and the total counts the positions.
   - v3 positions are found onchain. The v4 position manager cannot list an owner's positions, so the app lists the v4 positions it minted and the IDs you save.
+- **Manage your liquidity by asking.** "Provide 0.5 ETH and USDC liquidity, 5% either side of the price" opens a position. The agent can also add to a position, remove part or all of it, or collect its fees. This works on v3 pools and on v4 pools without hooks.
+  - The app builds the calls itself. It sizes the deposit, approves only what it needs, and sets minimums from your slippage limit.
+  - Before a deposit it quotes the pair both ways for the deposit's value, and refuses when the pool's price is further from the market than the pool's fee plus your slippage limit. A stale or pushed pool would otherwise sell your deposit at the wrong price. "Is the 0.05% ETH/USDC pool on price for 1 ETH?" runs the same check without preparing anything.
+  - Every action pays only your account. Anyone may add to a v3 position, so the app checks that you own the position before preparing and again before signing.
+  - Liquidity counts nothing toward the spending caps, since it stays yours. Autopilot deposits up to $1,000 a day by default; past that, deposits wait for you. Settings lets you change that limit and remove the position managers from the allowed contracts.
 - **Choose how much the agent may do.**
   - **Ask every time:** nothing is signed without your click and, if the wallet is locked, your password.
-  - **Autopilot:** swaps and sends within your per-transaction and daily USD caps are signed without asking, while the wallet is unlocked. Autopilot sends only to addresses saved in your address book.
+  - **Autopilot:** swaps and sends within your per-transaction and daily USD caps, and liquidity actions within your daily deposit limit and the rest of your policy, are signed without asking, while the wallet is unlocked. Autopilot sends only to addresses saved in your address book.
   - An agent can pause Autopilot, but it cannot resume it or change your limits.
 - **Pick your inference.** The app has no agent loop of its own. Each conversation runs through an unmodified agent CLI, restricted to this app's tools:
 
@@ -126,7 +131,7 @@ You need:
 - [Bun](https://bun.sh) 1.4.4 or later
 - [Foundry](https://getfoundry.sh) (`anvil`, for the fork demo and fork tests)
 - At least one Harness from the table above
-- A Uniswap Trading API key (optional). With one, swaps route across Uniswap v2, v3 and v4. Without one, they route through Uniswap v3 pools only, quoted onchain.
+- A Uniswap Trading API key (optional). With one, mainnet swaps route across Uniswap v2, v3 and v4. Without one, and always on a local fork, they route through Uniswap v3 pools only, quoted onchain.
 - An Ethereum mainnet RPC URL
 
 ```sh
@@ -179,7 +184,7 @@ Each connection is added in **Settings → Connections**. The status line there 
    ```sh
    EPU_FORK_RPC_URL=<your mainnet RPC URL> bun run demo-fork
    ```
-   This starts Anvil on a fork of mainnet and makes a fork-only keystore active. If the app is new, it creates one. Otherwise it asks before switching. It also offers to store your Trading API key (optional), funds the account with 10 ETH (`--eth N`), and switches the app to `mainnet-fork`. The RPC URL stays out of Anvil's command line and out of the output.
+   This starts Anvil on a fork of mainnet and makes a fork-only keystore active. If the app is new, it creates one. Otherwise it asks before switching. It also offers to store your Trading API key (optional; mainnet swaps use it, while the fork always uses the direct route), funds the account with 10 ETH (`--eth N`), and switches the app to `mainnet-fork`. The RPC URL stays out of Anvil's command line and out of the output.
 3. In the UI, start a chat and try:
    - "What's in my wallet?"
    - "Chart ETH against USDC for the last day"
@@ -223,10 +228,10 @@ The line ranges below are for this commit.
 
 **Onchain reads** ([`packages/uniswap/src/onchain.ts`](packages/uniswap/src/onchain.ts))
 
-- [L77–L123](packages/uniswap/src/onchain.ts#L77-L123): V3 pool discovery across fee tiers through the factory.
-- [L157–L218](packages/uniswap/src/onchain.ts#L157-L218): spot price from `slot0`, and a 30-minute TWAP from `observe`.
-- [L235–L266](packages/uniswap/src/onchain.ts#L235-L266): USD price, taking the reference stablecoin as one dollar. It uses the deepest direct pool, or else a route through WETH. Caps and the portfolio use it.
-- [L274–L326](packages/uniswap/src/onchain.ts#L274-L326): price history for charts. It takes 48 `slot0` samples across the window, read at past blocks in one JSON-RPC batch.
+- [L80–L126](packages/uniswap/src/onchain.ts#L80-L126): V3 pool discovery across fee tiers through the factory. [L128–L160](packages/uniswap/src/onchain.ts#L128-L160): the pool holding the most of both tokens, for a new position.
+- [L194–L255](packages/uniswap/src/onchain.ts#L194-L255): spot price from `slot0`, and a 30-minute TWAP from `observe`.
+- [L272–L303](packages/uniswap/src/onchain.ts#L272-L303): USD price, taking the reference stablecoin as one dollar. It uses the deepest direct pool, or else a route through WETH. Caps and the portfolio use it.
+- [L311–L363](packages/uniswap/src/onchain.ts#L311-L363): price history for charts. It takes 48 `slot0` samples across the window, read at past blocks in one JSON-RPC batch.
 
 **Liquidity positions** ([`packages/uniswap/src/liquidity.ts`](packages/uniswap/src/liquidity.ts), [`positions.ts`](packages/uniswap/src/positions.ts))
 
@@ -236,23 +241,31 @@ The line ranges below are for this commit.
 - [`positions.ts` L341–L445](packages/uniswap/src/positions.ts#L341-L445): `v4Positions`, by ID through the PositionManager and StateView, with fees from the fee growth inside the range.
 - [`apps/daemon/src/mcp/positions.ts` L160–L207](apps/daemon/src/mcp/positions.ts#L160-L207): the view that `get_positions`, the portfolio total and the Portfolio page share, valued at spot like holdings.
 
+**Liquidity actions** ([`packages/uniswap/src/lp.ts`](packages/uniswap/src/lp.ts), [`apps/daemon/src/actions/liquidity.ts`](apps/daemon/src/actions/liquidity.ts))
+
+- [`lp.ts` L35–L106](packages/uniswap/src/lp.ts#L35-L106) and [L157–L288](packages/uniswap/src/lp.ts#L157-L288): calls to the v3 position manager and the v4 PositionManager. Each pays only the account; on v4, unused ETH is swept back to it.
+- [`decode.ts` L167–L348](packages/uniswap/src/decode.ts#L167-L348): the decoder accepts only those shapes, with empty hook data. Anything else is an unknown call.
+- [`packages/policy/src/evaluate.ts` L311–L399](packages/policy/src/evaluate.ts#L311-L399): the Policy for liquidity. It checks the manager, approvals to the expected spender only and for no more than the deposit, recipients and the position's owner, allowed tokens, and outflows up to the maximums. The Autopilot deposit limit is checked with the caps.
+- [`liquidity.ts` L190–L235](apps/daemon/src/actions/liquidity.ts#L190-L235): the range in ticks. [L253–L342](apps/daemon/src/actions/liquidity.ts#L253-L342): the market check, quoting the pair both ways for the deposit's value. [L385–L459](apps/daemon/src/actions/liquidity.ts#L385-L459): sizing the deposit, with maximums and minimums from the slippage limit. [L697–L769](apps/daemon/src/actions/liquidity.ts#L697-L769): `check_pool`. [L771–L808](apps/daemon/src/actions/liquidity.ts#L771-L808): the positions an action may change.
+- [`apps/daemon/src/actions/execute.ts` L19–L39](apps/daemon/src/actions/execute.ts#L19-L39): the ID of a minted v4 position, read from the receipt and saved.
+
 **Pinned contracts:** [`chains/mainnet.json` L12–L26](chains/mainnet.json#L12-L26). These are the Universal Router 2.1.2, Permit2, and the V3 and V4 factory, quoter, state-view and position-manager addresses.
 
 **Swap pipeline** (`apps/daemon/src/actions`)
 
-- [`prepare.ts` L301–L346](apps/daemon/src/actions/prepare.ts#L301-L346): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP, or that cannot be valued on both sides, is refused ([L239–L299](apps/daemon/src/actions/prepare.ts#L239-L299)).
-- [`prepare.ts` L348–L447](apps/daemon/src/actions/prepare.ts#L348-L447): builds the steps in order: allowance reset, approval, permit, swap ([L360–L389](apps/daemon/src/actions/prepare.ts#L360-L389) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and decodes each step. `finishAction` ([L196–L223](apps/daemon/src/actions/prepare.ts#L196-L223)) checks that every step comes from this account, simulates the bundle and evaluates the policy. Both routes, and every other kind of action, go through the same checks.
-- [`prepare.ts` L82–L154](apps/daemon/src/actions/prepare.ts#L82-L154): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, the decoded steps and the action's intent.
+- [`prepare.ts` L416–L463](apps/daemon/src/actions/prepare.ts#L416-L463): resolves tokens and gets the quote, from the Trading API when a key is set and from the direct route otherwise. A direct quote worth more than 5% less than its input at the 30-minute TWAP, or that cannot be valued on both sides, is refused ([L318–L378](apps/daemon/src/actions/prepare.ts#L318-L378)).
+- [`prepare.ts` L465–L564](apps/daemon/src/actions/prepare.ts#L465-L564): builds the steps in order: allowance reset, approval, permit, swap ([L478–L506](apps/daemon/src/actions/prepare.ts#L478-L506) picks the Trading API's or the direct route's). Then it checks that the swap targets the pinned router and decodes each step. `finishAction` ([L281–L302](apps/daemon/src/actions/prepare.ts#L281-L302)) checks that every step comes from this account, simulates the bundle and evaluates the policy. Both routes, and every other kind of action, go through the same checks.
+- [`prepare.ts` L110–L236](apps/daemon/src/actions/prepare.ts#L110-L236): the policy inputs. These are the simulated outflow valued in USD at the TWAP, the last 24 hours' spending, a deposit's value quoted into the reference stablecoin and the last 24 hours' deposits, the decoded steps and the action's intent.
 - [`simulate.ts` L69–L211](apps/daemon/src/actions/simulate.ts#L69-L211): simulates every step together with `eth_simulateV1` and reads the balance changes from Transfer, Deposit and Withdrawal logs, ERC-721 and ERC-1155 transfers, and any approval the steps grant.
-- [`execute.ts` L30–L168](apps/daemon/src/actions/execute.ts#L30-L168): re-decodes ([L17–L33](apps/daemon/src/actions/execute.ts#L17-L33)), re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
+- [`execute.ts` L60–L207](apps/daemon/src/actions/execute.ts#L60-L207): re-decodes ([L41–L58](apps/daemon/src/actions/execute.ts#L41-L58)), re-simulates and re-checks, runs the sign gate ([`gate.ts` L27–L50](apps/daemon/src/actions/gate.ts#L27-L50)), then signs and sends each step and waits for receipts.
 
 **Agent tools** ([`apps/daemon/src/mcp/tools.ts`](apps/daemon/src/mcp/tools.ts))
 
-- [`find_pools` L141–L195](apps/daemon/src/mcp/tools.ts#L141-L195)
-- [`get_quote` L197–L212](apps/daemon/src/mcp/tools.ts#L197-L212)
-- [`get_price_history` L214–L242](apps/daemon/src/mcp/tools.ts#L214-L242)
-- [`prepare_swap` L337–L361](apps/daemon/src/mcp/tools.ts#L337-L361)
-- [`get_positions`](apps/daemon/src/mcp/lp-tools.ts)
+- [`find_pools` L143–L197](apps/daemon/src/mcp/tools.ts#L143-L197)
+- [`get_quote` L199–L214](apps/daemon/src/mcp/tools.ts#L199-L214)
+- [`get_price_history` L216–L244](apps/daemon/src/mcp/tools.ts#L216-L244)
+- [`prepare_swap` L339–L363](apps/daemon/src/mcp/tools.ts#L339-L363)
+- [`get_positions`, `check_pool` and the liquidity prepare tools](apps/daemon/src/mcp/lp-tools.ts)
 - The wallet tools: [`apps/daemon/src/mcp/wallet-tools.ts`](apps/daemon/src/mcp/wallet-tools.ts), built by [`apps/daemon/src/actions/wallet.ts`](apps/daemon/src/actions/wallet.ts)
 
 ## Tests
@@ -264,7 +277,7 @@ bun run check && bun run typecheck && bun run test
 Tests that need the network or local tools are skipped unless their inputs are set:
 
 - `ETH_MAINNET` (a mainnet RPC URL) and `anvil` turn on the fork tests: swaps through the direct route, the wallet tools, liquidity positions, the demo script, and the canary test on a fork.
-- `UNISWAP_API_KEY` turns on the live Trading API tests and, with the above, the Trading API fork swaps.
+- `UNISWAP_API_KEY` turns on the live Trading API tests (quotes only). The fork tests do not need it: a fork always swaps through the direct route.
 - The Harness lockdown tests run for each installed CLI. `EPU_INKLING_URL` adds a real local model run through OMP.
 
 The desktop shell has its own Rust tests. They need the build tools above and the asset bundle:

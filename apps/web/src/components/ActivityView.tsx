@@ -40,6 +40,7 @@ function detailText(e: ActivityEntry): string {
     parts.push(`${typeof d.kind === "string" ? d.kind : "swap"} ${d.symbolIn} → ${d.symbolOut}`);
   if (typeof d.step === "number" && typeof d.of === "number")
     parts.push(`step ${d.step} of ${d.of}`);
+  if (typeof d.depositUsd === "number") parts.push(`deposit ${usd(d.depositUsd)}`);
   if (Array.isArray(d.violations) && d.violations.length)
     parts.push(`violations: ${d.violations.join(", ")}`);
   if (Array.isArray(d.fields)) parts.push(`changed: ${d.fields.join(", ")}`);

@@ -1,6 +1,9 @@
 import { z } from "zod";
+import { checkPool, prepareAdd, prepareOpen, prepareRemove } from "../actions/liquidity.ts";
+import { submitPrepared } from "../actions/runner.ts";
 import { positionsView } from "./positions.ts";
 import { defineTool, summary, type Tool } from "./registry.ts";
+import { actionView } from "./views.ts";
 
 const chainArg = z
   .string()
@@ -26,4 +29,123 @@ const getPositions = defineTool({
   },
 });
 
-export const LP_TOOLS: readonly Tool[] = [getPositions];
+const amountArg = z
+  .string()
+  .regex(/^\d+(\.\d+)?$/, { message: 'use a decimal string such as "0.5"' });
+const versionArg = z
+  .enum(["v3", "v4"])
+  .describe(
+    "Uniswap version. On v3, ETH is used as WETH. On v4, ETH and WETH pools are different pools.",
+  );
+const positionArg = z
+  .string()
+  .regex(/^\d{1,78}$/, { message: "a position ID is a decimal number" })
+  .describe("The position's ID, from get_positions");
+const LP_NOTE =
+  "Liquidity actions pay only this account and do not count toward the spending caps. Autopilot may sign them within the owner's policy, which limits what it deposits in a day; past that, deposits wait for the owner.";
+
+const rangeArg = z.union([
+  z
+    .object({ min: z.number().positive(), max: z.number().positive() })
+    .describe("Prices of tokenA in tokenB"),
+  z
+    .object({ percent: z.number().positive().lt(100) })
+    .describe("A percent either side of the current price"),
+  z.literal("full"),
+]);
+const openInput = z.object({
+  tokenA: z.string().min(1).max(64).describe("Token symbol or address"),
+  tokenB: z.string().min(1).max(64).describe("Token symbol or address"),
+  version: versionArg,
+  feePct: z
+    .union([z.literal(0.01), z.literal(0.05), z.literal(0.3), z.literal(1)])
+    .optional()
+    .describe("Fee tier in percent. Defaults to the pool holding the most of both tokens."),
+  range: rangeArg,
+  amountA: amountArg.optional().describe("Amount of tokenA, in human units"),
+  amountB: amountArg.optional().describe("Amount of tokenB, in human units"),
+});
+
+const checkPoolTool = defineTool({
+  name: "check_pool",
+  tier: "read",
+  description:
+    "Check a Uniswap pool before proposing a deposit, as prepare_open_position would, without preparing anything. Give the pair, version, optional fee tier, the amount you mean to deposit and optionally a range (default 5% either side of the price). Returns the pool's price, the market price quoted both ways for that amount, the band the pool's price must be in (its fee plus the owner's slippage limit) and whether it is, the pool's reserves (v3) and liquidity, and the deposit's range, amounts and share of the pool. Use it to choose a fee tier or explain a refusal. For price history, use get_price_history.",
+  input: openInput.extend({
+    range: rangeArg.optional().describe("Defaults to 5% either side of the current price"),
+  }),
+  handler: async ({ app }, input) => {
+    const data = await checkPool(app, { ...input, range: input.range ?? { percent: 5 } });
+    return { text: summary(data), data };
+  },
+});
+
+const prepareOpenPosition = defineTool({
+  name: "prepare_open_position",
+  tier: "prepare",
+  description: `Propose opening a Uniswap liquidity position in a pool without hooks. The range is given as min and max prices of tokenA in tokenB, as a percent either side of the current price, or "full". Give amountA, amountB or both; the other is worked out from the range, and nothing more than an amount given is taken. The app picks the pool holding the most of both tokens unless feePct is given, refuses when the pool's price is further from the market (quoted both ways for the deposit's value) than the pool's fee plus the owner's slippage limit (check_pool shows this beforehand), and sets the minimums from that slippage limit. ${LP_NOTE}`,
+  input: openInput,
+  handler: async ({ app, sessionId }, input) => {
+    const action = submitPrepared(app, await prepareOpen(app, input, sessionId), "agent");
+    const data = actionView(action, app.profiles.get(action.profileId));
+    return { text: summary(data), data };
+  },
+});
+
+const prepareAddLiquidity = defineTool({
+  name: "prepare_add_liquidity",
+  tier: "prepare",
+  description: `Propose adding to one of the account's liquidity positions. Give an amount of one of its tokens; the other is worked out from the position's range at the current price. Refused when the pool's price is further from the market than the pool's fee plus the owner's slippage limit. On v4, adding also collects the position's fees. ${LP_NOTE}`,
+  input: z.object({
+    version: versionArg,
+    positionId: positionArg,
+    token: z.string().min(1).max(64).describe("Which of the position's tokens the amount is in"),
+    amount: amountArg.describe("Amount in human units"),
+  }),
+  handler: async ({ app, sessionId }, input) => {
+    const action = submitPrepared(app, await prepareAdd(app, input, sessionId), "agent");
+    const data = actionView(action, app.profiles.get(action.profileId));
+    return { text: summary(data), data };
+  },
+});
+
+const prepareRemoveLiquidity = defineTool({
+  name: "prepare_remove_liquidity",
+  tier: "prepare",
+  description: `Propose removing a share of one of the account's liquidity positions and collecting its fees. 100 removes it all, which closes the position; its NFT stays with the account. ${LP_NOTE}`,
+  input: z.object({
+    version: versionArg,
+    positionId: positionArg,
+    percent: z.number().positive().max(100).describe("Share of the position to remove, in percent"),
+  }),
+  handler: async ({ app, sessionId }, input) => {
+    const action = submitPrepared(app, await prepareRemove(app, input, sessionId), "agent");
+    const data = actionView(action, app.profiles.get(action.profileId));
+    return { text: summary(data), data };
+  },
+});
+
+const prepareCollectFees = defineTool({
+  name: "prepare_collect_fees",
+  tier: "prepare",
+  description: `Propose collecting the uncollected fees of one of the account's liquidity positions, leaving its liquidity in place. ${LP_NOTE}`,
+  input: z.object({ version: versionArg, positionId: positionArg }),
+  handler: async ({ app, sessionId }, input) => {
+    const action = submitPrepared(
+      app,
+      await prepareRemove(app, { ...input, percent: null }, sessionId),
+      "agent",
+    );
+    const data = actionView(action, app.profiles.get(action.profileId));
+    return { text: summary(data), data };
+  },
+});
+
+export const LP_TOOLS: readonly Tool[] = [
+  getPositions,
+  checkPoolTool,
+  prepareOpenPosition,
+  prepareAddLiquidity,
+  prepareRemoveLiquidity,
+  prepareCollectFees,
+];

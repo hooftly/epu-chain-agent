@@ -271,6 +271,37 @@ function actionDetail(a: PendingAction): Record<string, unknown> {
         },
       };
     }
+    case "liquidity": {
+      const s = a.summary;
+      const f0 = (x: bigint) => formatUnits(x, s.decimals0);
+      const f1 = (x: bigint) => formatUnits(x, s.decimals1);
+      return {
+        liquidity: {
+          op: s.op,
+          version: s.version,
+          position: s.tokenId === null ? null : String(s.tokenId),
+          pool: `${s.base}/${s.quote} ${s.fee / 10_000}%`,
+          range: `${s.priceLower} to ${s.priceUpper} ${s.quote} per ${s.base}`,
+          price: `${s.price} ${s.quote} per ${s.base}`,
+          inRange: s.tickLower <= s.tick && s.tick < s.tickUpper,
+          [s.symbol0]: {
+            expected: f0(s.amount0),
+            max: f0(s.amount0Max),
+            min: f0(s.amount0Min),
+            fees: f0(s.fees0),
+          },
+          [s.symbol1]: {
+            expected: f1(s.amount1),
+            max: f1(s.amount1Max),
+            min: f1(s.amount1Min),
+            fees: f1(s.fees1),
+          },
+          percentRemoved: s.percent,
+          market: s.market,
+          poolShare: s.poolShare,
+        },
+      };
+    }
   }
 }
 

@@ -1,5 +1,16 @@
 import { AppError, type ChainProfile, type DecodedStep, type TxRequest } from "@epu-chain/shared";
-import { decodeFunctionData, encodeFunctionData, getAddress, type Hex, parseAbi } from "viem";
+import {
+  type Address,
+  decodeAbiParameters,
+  decodeFunctionData,
+  encodeAbiParameters,
+  encodeFunctionData,
+  getAddress,
+  type Hex,
+  parseAbi,
+  zeroAddress,
+} from "viem";
+import { V3_NPM_WRITE_ABI, V4_PARAMS, V4_POSM_WRITE_ABI, V4_UNLOCK } from "./lp.ts";
 import { displayArgs, functionText, parseSignature } from "./signature.ts";
 
 export const ERC20_APPROVE_ABI = parseAbi([
@@ -81,6 +92,10 @@ export function decodeStep(profile: ChainProfile, tx: TxRequest): DecodedStep {
   const permit2 = profile.uniswap.permit2;
   const weth = profile.wrappedNative;
 
+  const { v3PositionManager, v4PositionManager } = profile.uniswap;
+  if (eq(tx.to, v3PositionManager)) return decodeV3Position(tx);
+  if (v4PositionManager && eq(tx.to, v4PositionManager)) return decodeV4Position(tx);
+
   if (eq(tx.to, router)) {
     if (selector !== SELECTOR.routerExecute)
       throw unknown(tx, "only execute(bytes,bytes[],uint256) is allowed on the router");
@@ -141,6 +156,199 @@ export function decodeStep(profile: ChainProfile, tx: TxRequest): DecodedStep {
 
   throw unknown(tx, "unrecognized function");
 }
+
+type Liquidity = Extract<DecodedStep, { kind: "liquidity" }>;
+
+/**
+ * A call to the v3 position manager: `mint`, `increaseLiquidity`, `collect`, or a `multicall` of
+ * `decreaseLiquidity` then `collect` on the same position. Nothing else, and never with value:
+ * the App pays the native asset as WETH there.
+ */
+function decodeV3Position(tx: TxRequest): Liquidity {
+  if (tx.value !== 0n) throw unknown(tx, "the v3 position manager is paid in WETH, not ETH");
+  const base = {
+    kind: "liquidity" as const,
+    manager: getAddress(tx.to),
+    version: "v3" as const,
+    token0: null,
+    token1: null,
+    hooks: null,
+    liquidity: null,
+    value: 0n,
+  };
+  const { functionName, args } = strictDecode(V3_NPM_WRITE_ABI, tx);
+  type Mint = { token0: Hex; token1: Hex; recipient: Hex };
+  type ById = { tokenId: bigint };
+  type Collect = ById & { recipient: Hex };
+  type Decrease = ById & { liquidity: bigint };
+  switch (functionName) {
+    case "mint": {
+      const p = args[0] as Mint;
+      return {
+        ...base,
+        op: "open",
+        tokenId: null,
+        token0: getAddress(p.token0),
+        token1: getAddress(p.token1),
+        recipients: [getAddress(p.recipient)],
+      };
+    }
+    case "increaseLiquidity":
+      return { ...base, op: "add", tokenId: (args[0] as ById).tokenId, recipients: [] };
+    case "collect": {
+      const p = args[0] as Collect;
+      return { ...base, op: "collect", tokenId: p.tokenId, recipients: [getAddress(p.recipient)] };
+    }
+    case "multicall": {
+      const calls = args[0] as readonly Hex[];
+      if (calls.length !== 2) throw unknown(tx, "a multicall must be a decrease then a collect");
+      const inner = calls.map((data) => strictDecode(V3_NPM_WRITE_ABI, { ...tx, data }));
+      const [decrease, collect] = inner as [(typeof inner)[0], (typeof inner)[0]];
+      if (decrease.functionName !== "decreaseLiquidity" || collect.functionName !== "collect")
+        throw unknown(tx, "a multicall must be a decrease then a collect");
+      const d = decrease.args[0] as Decrease;
+      const c = collect.args[0] as Collect;
+      if (d.tokenId !== c.tokenId)
+        throw unknown(tx, "the decrease and collect name different positions");
+      return {
+        ...base,
+        op: d.liquidity === 0n ? "collect" : "remove",
+        tokenId: d.tokenId,
+        liquidity: d.liquidity,
+        recipients: [getAddress(c.recipient)],
+      };
+    }
+    default:
+      throw unknown(tx, `${functionName} is not allowed on the v3 position manager`);
+  }
+}
+
+/**
+ * A v4 `modifyLiquidities` call in one of the shapes the App builds: mint then settle the pair;
+ * increase then close each currency; or decrease then take the pair. A sweep of native ETH back
+ * to the sender follows a mint or increase that pays ETH, and only then. Every nested encoding
+ * must be canonical, and hook data must be empty.
+ */
+function decodeV4Position(tx: TxRequest): Liquidity {
+  const { args } = strictDecode(V4_POSM_WRITE_ABI, tx);
+  const unlock = args[0] as Hex;
+  let actions: Hex;
+  let params: readonly Hex[];
+  try {
+    [actions, params] = decodeAbiParameters(V4_UNLOCK, unlock);
+  } catch {
+    throw unknown(tx, "the unlock data does not decode");
+  }
+  if (!eq(encodeAbiParameters(V4_UNLOCK, [actions, params]), unlock))
+    throw unknown(tx, "the unlock data is not canonically encoded");
+  const codes = actions.length > 2 ? [...Buffer.from(actions.slice(2), "hex")] : [];
+  if (codes.length !== params.length) throw unknown(tx, "actions and parameters differ in count");
+  const decoded = codes.map((code, i) => {
+    const types = (V4_PARAMS as Record<number, (typeof V4_PARAMS)[keyof typeof V4_PARAMS]>)[code];
+    if (!types) throw unknown(tx, `v4 action 0x${code.toString(16)} is not allowed`);
+    const raw = params[i] as Hex;
+    let values: readonly unknown[];
+    try {
+      values = decodeAbiParameters(types, raw);
+    } catch {
+      throw unknown(tx, `v4 action 0x${code.toString(16)} does not decode`);
+    }
+    if (!eq(encodeAbiParameters(types, values as never), raw))
+      throw unknown(tx, `v4 action 0x${code.toString(16)} is not canonically encoded`);
+    return { code, values };
+  });
+  const shape = codes.map((c) => c.toString(16).padStart(2, "0")).join(",");
+  const at = (i: number) => decoded[i]?.values as readonly unknown[];
+  const noHookData = (data: unknown) => {
+    if (data !== "0x") throw unknown(tx, "hook data must be empty");
+  };
+  const native = (c: Hex) => BigInt(c) === 0n;
+  /** The trailing SWEEP a call paying ETH must end with, returning what is left; its recipient. */
+  const sweep = (paysEth: boolean, from: number): Address[] => {
+    const has = codes.length === from + 1;
+    if (!paysEth) {
+      if (has || tx.value !== 0n)
+        throw unknown(tx, "only a call paying ETH carries value or sweeps");
+      return [];
+    }
+    if (!has) throw unknown(tx, "a call paying ETH must sweep what is left back");
+    const [currency, to] = at(from) as [Hex, Hex];
+    if (!native(currency)) throw unknown(tx, "only native ETH is swept");
+    return [getAddress(to)];
+  };
+  const base = { kind: "liquidity" as const, manager: getAddress(tx.to), version: "v4" as const };
+
+  if (shape === "02,0d" || shape === "02,0d,14") {
+    const [key, , , liquidity, , , owner, hookData] = at(0) as [
+      { currency0: Hex; currency1: Hex; hooks: Hex },
+      number,
+      number,
+      bigint,
+      bigint,
+      bigint,
+      Hex,
+      Hex,
+    ];
+    noHookData(hookData);
+    const [s0, s1] = at(1) as [Hex, Hex];
+    if (!eq(s0, key.currency0) || !eq(s1, key.currency1))
+      throw unknown(tx, "the settled currencies are not the pool's");
+    const refunds = sweep(native(key.currency0), 2);
+    return {
+      ...base,
+      op: "open",
+      tokenId: null,
+      token0: getAddress(key.currency0),
+      token1: getAddress(key.currency1),
+      hooks: getAddress(key.hooks),
+      liquidity,
+      recipients: [getAddress(owner), ...refunds],
+      value: tx.value,
+    };
+  }
+  if (shape === "00,12,12" || shape === "00,12,12,14") {
+    const [tokenId, liquidity, , , hookData] = at(0) as [bigint, bigint, bigint, bigint, Hex];
+    noHookData(hookData);
+    const [c0] = at(1) as [Hex];
+    const [c1] = at(2) as [Hex];
+    if (BigInt(c0) >= BigInt(c1)) throw unknown(tx, "the closed currencies are not in pool order");
+    const refunds = sweep(native(c0), 3);
+    return {
+      ...base,
+      op: "add",
+      tokenId,
+      token0: getAddress(c0),
+      token1: getAddress(c1),
+      hooks: null,
+      liquidity,
+      // CLOSE_CURRENCY pays any credit, such as fees collected by the increase, to the sender.
+      recipients: [getAddress(tx.from), ...refunds],
+      value: tx.value,
+    };
+  }
+  if (shape === "01,11") {
+    if (tx.value !== 0n) throw unknown(tx, "a decrease carries no value");
+    const [tokenId, liquidity, , , hookData] = at(0) as [bigint, bigint, bigint, bigint, Hex];
+    noHookData(hookData);
+    const [c0, c1, recipient] = at(1) as [Hex, Hex, Hex];
+    if (BigInt(c0) >= BigInt(c1)) throw unknown(tx, "the taken currencies are not in pool order");
+    return {
+      ...base,
+      op: liquidity === 0n ? "collect" : "remove",
+      tokenId,
+      token0: getAddress(c0),
+      token1: getAddress(c1),
+      hooks: null,
+      liquidity,
+      recipients: [getAddress(recipient)],
+      value: 0n,
+    };
+  }
+  throw unknown(tx, `v4 actions ${shape || "(none)"} are not a shape the App builds`);
+}
+
+/** The zero address, for comparing a v4 pool's hooks. */
+export const NO_HOOKS = zeroAddress;
 
 /**
  * Decode a contract-call action's one transaction. With a signature, the calldata must be that

@@ -16,14 +16,13 @@ Some tests need the network, a local tool or a key. They are skipped unless thei
 
 | Input | Turns on |
 |---|---|
-| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script, end-to-end swaps without a Trading API key, the wallet tools end to end, liquidity position reads |
-| the above plus `UNISWAP_API_KEY` | end-to-end swaps through the Trading API on a fork, and the canary run through a real fork swap |
+| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script, end-to-end swaps (a fork always uses the direct route), the canary run through a real fork swap, the wallet tools end to end, liquidity positions and actions |
 | `UNISWAP_API_KEY` alone | live Trading API checks (quotes only, nothing is sent onchain) |
 | `cast` on `PATH` | the keystore cross-check against Foundry |
 | `claude`, `codex` or `omp` on `PATH` | that Harness's launch, lockdown and conversation tests, against a local capture stub (no real model is called) |
 | `EPU_INKLING_URL` (an OpenAI-compatible base URL) and `omp` | a real conversation with a local model through OMP |
 
-The browser smoke test is separate. It needs `ETH_MAINNET`, `UNISWAP_API_KEY`, `anvil` and Chrome:
+The browser smoke test is separate. It needs `ETH_MAINNET`, `anvil` and Chrome:
 
 ```sh
 cd apps/web && bun run build && bun run e2e
@@ -51,9 +50,10 @@ cd apps/desktop/src-tauri && cargo test
 | Token confinement | `apps/daemon/test/auth.test.ts`, `tokens.test.ts` | every route against every token kind; Host and Origin checks; token expiry |
 | Owner routes and wallet | `apps/daemon/test/routes.test.ts`, `wallet.test.ts`, `store.test.ts`, `token-lookup.test.ts` | setup, unlock and lock, keystore switching, policy loosening needs the password, a policy save never changes the pause; an action that does not parse is never stored, and a damaged row does not stop the action list; a token reporting more than 36 decimals is refused |
 | Sign gate and runner | `apps/daemon/test/execute.test.ts` | the sign gate against its property over every input combination; expiry; one signing per approval |
-| End-to-end swaps | `apps/daemon/test/swap.fork.test.ts`, `direct.fork.test.ts` | Through the Trading API: ETH→USDC and USDC→ETH on a fork, confirmed onchain; Autopilot within caps; an action is never signed by a different keystore than it was prepared for. Without a key: all six swap shapes confirmed (ETH→USDC exact in and exact out with the unused ETH refunded, USDC→ETH exact in and exact out, USDC→UNI exact out, UNI→USDC exact in), with only the approvals each needs; a 3,000 ETH quote refused at the TWAP check |
+| End-to-end swaps | `apps/daemon/test/swap.fork.test.ts`, `direct.fork.test.ts` | On a fork with a Trading API key saved, the direct route is used and the key never logged: ETH→USDC and USDC→ETH confirmed onchain; Autopilot within caps; an action is never signed by a different keystore than it was prepared for. Without a key: all six swap shapes confirmed (ETH→USDC exact in and exact out with the unused ETH refunded, USDC→ETH exact in and exact out, USDC→UNI exact out, UNI→USDC exact in), with only the approvals each needs; a 3,000 ETH quote refused at the TWAP check |
 | MCP tools | `apps/daemon/test/mcp.test.ts`, `tools.fork.test.ts`, `apps/shim/test/shim.test.ts` | every tool is a read, prepare or tighten tool, so none approves or signs; each tool on a fork; error text redacted; the stdio shim |
 | Simulation | `apps/daemon/test/simulate.test.ts` | log parsing against a stub RPC: token transfers, ERC-721 and ERC-1155 transfers with amounts, approvals of zero as revokes, foreign and expected spenders |
+| Liquidity actions | `packages/uniswap/test/lp.test.ts`, `packages/policy/test/kinds.test.ts`, `apps/daemon/test/liquidity.test.ts`, `apps/daemon/test/liquidity.fork.test.ts` | each v3 and v4 call built and decoded back, with a v4 call that pays someone else, carries hook data or has an extra action decoded as an unknown call; the Policy refuses another recipient, a position the account does not own, an approval to another spender or for more than the deposit, ETH sent beyond the deposit, a hooked pool and an outflow over the maximum, and counts nothing toward the caps; Autopilot deposits up to its daily limit, and past it or unvalued the owner decides; a percentage range always holds the current price, and an out-of-range v3 deposit offers only the token it takes; on a fork, Autopilot under the default caps opens a WETH/USDC v3 position worth more than $1,000, adds to it, collects the fees a swap earned and removes half, then opens, adds to and closes a v4 ETH/USDC position whose minted ID is saved; past the deposit limit a deposit waits and the owner signs it; `check_pool` finds the deep pool at the market and a pushed one off it; a position the account does not own and a pool pushed off the market price are refused, the market price coming from the direct route |
 | Wallet tools | `apps/daemon/test/wallet-tools.fork.test.ts` | on a fork: Autopilot sends ETH to a saved recipient; a USDC send to an unsaved address waits, is approved and shows in `get_transaction`; an ENS name resolves; Autopilot wraps, unwraps and revokes without counting toward the caps; a contract call waits and then runs; a call that spends ETH adds its value to the day's spending; a call that grants an approval is refused; balances and view calls of any address |
 | UI serving | `apps/daemon/test/static.test.ts` | strict content security policy; paths never leave the UI folder |
 | Model relay | `apps/daemon/test/relay.test.ts` | path allowlist; a token confined to its own provider; redirects refused; keys redacted from upstream errors; logs without bodies |
@@ -62,7 +62,7 @@ cd apps/desktop/src-tauri && cargo test
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts`, `conversations.e2e.test.ts`, `codex.test.ts` | each installed CLI with its real launch settings against a capture stub: the exact tool list, and none of the user's own instruction files. For Codex, the runtime check that subagents inherit the restrictions |
 | CLI | `apps/cli/test/cli.test.ts` | argument parsing, loopback-only daemon URL, password only from a terminal |
 | Demo script | `scripts/test/demo-fork.test.ts` | options, the RPC relay never echoes the upstream URL, a fresh app and an existing one on a real fork |
-| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting, including who quoted a swap, token amounts and portfolio shares; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork; the chain list follows RPC URLs saved or deleted in Secrets; saving an address book entry asks for the password, a send to it is labelled and confirmed, and a send to an unsaved address is marked and rejected; with ten holdings on the fork, the wallet panel lists six and a **View all 10 assets** button, which opens the Portfolio page with every row and the tracked-assets note; a v3 position minted on the fork is listed on the Portfolio page with its range, and a v4 ID the account does not own is refused |
+| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting, including who quoted a swap, token amounts and portfolio shares; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork; the chain list follows RPC URLs saved or deleted in Secrets; saving an address book entry asks for the password, a send to it is labelled and confirmed, and a send to an unsaved address is marked and rejected; with ten holdings on the fork, the wallet panel lists six and a **View all 10 assets** button, which opens the Portfolio page with every row and the tracked-assets note; a v3 position minted on the fork is listed on the Portfolio page with its range, and a v4 ID the account does not own is refused; a position opened from the chat is approved on its card and listed; removing an allowed contract in Settings saves at once and allowing it again asks for the password |
 | Desktop assets | `apps/daemon/test/assets.test.ts`, `scripts/test/desktop-bundle.test.ts` | the daemon run from a bundled assets folder, in an unrelated working folder: it serves the UI, loads the shipped chains and exits cleanly on SIGTERM; the bundled shim runs |
 | Desktop shell | `apps/desktop/src-tauri/src/*.rs` (`cargo test`) | listener owners read from `/proc/net/tcp` and `tcp6`, and another user's listener refused; the status probe and the daemon's status shape; an attached daemon dropped once it no longer holds the port; the login-shell `PATH`, including a shell that never finishes; AppImage variables removed; the navigation rules |
 
@@ -99,6 +99,12 @@ With liquidity position reads added, on 2026-12-04:
 - with none set: 349 pass, 73 skipped, 0 fail;
 - with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 402 pass, 3 skipped (the local-model tests), 0 fail;
 - the browser tests pass on a fork (5 of 5).
+
+With liquidity actions, the market check, the Autopilot deposit limit and `check_pool` added, on 2026-12-05:
+
+- with none set: 373 pass, 83 skipped, 0 fail;
+- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 434 pass, 3 skipped (the local-model tests), 0 fail. The fork tests use the direct route and no key; only the live Trading API test uses it;
+- the browser tests pass on a fork (7 of 7), with no key.
 
 CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.
 

@@ -461,7 +461,7 @@ function PolicyForm() {
 
   const numberField = (
     label: string,
-    key: "perTxCapUsd" | "dailyCapUsd" | "maxSlippageBps",
+    key: "perTxCapUsd" | "dailyCapUsd" | "autopilotDepositDailyUsd" | "maxSlippageBps",
     hint?: string,
   ) => (
     <Field label={label} hint={hint}>
@@ -487,6 +487,11 @@ function PolicyForm() {
       <div className="grid2">
         {numberField("Per-transaction limit (USD)", "perTxCapUsd")}
         {numberField("Daily limit (USD)", "dailyCapUsd")}
+        {numberField(
+          "Autopilot liquidity deposits a day (USD)",
+          "autopilotDepositDailyUsd",
+          "Deposits stay yours and count nothing toward the limits above; past this, they wait for you",
+        )}
         {numberField("Maximum slippage (basis points)", "maxSlippageBps", "100 = 1%")}
         <Field
           label="Lock after (minutes)"
@@ -528,17 +533,43 @@ function PolicyForm() {
           </label>
         ))}
       </div>
-      <h4>Allowlists</h4>
-      <ul className="rows small">
-        {Object.entries(draft.allowedContracts).map(([chain, list]) => (
-          <li key={chain}>
-            <span>{chain}</span>
-            <span className="muted">
-              {list.length} contracts · {(draft.allowedTokens[chain] ?? []).length} tokens
-            </span>
-          </li>
-        ))}
-      </ul>
+      <h4>Allowed contracts</h4>
+      <p className="muted small">
+        The app signs only calls to contracts allowed here. Allowing one loosens your policy.
+      </p>
+      {chains
+        .filter((c) => draft.allowedChains.includes(c.id) && c.contracts?.length)
+        .map((c) => {
+          const list = draft.allowedContracts[c.id] ?? [];
+          const has = (a: string) => list.some((x) => x.toLowerCase() === a.toLowerCase());
+          return (
+            <fieldset key={c.id} className="contracts">
+              <legend className="small">
+                {c.name} · {(draft.allowedTokens[c.id] ?? []).length} tokens allowed
+              </legend>
+              {c.contracts?.map((k) => (
+                <label key={k.address} className="check">
+                  <input
+                    type="checkbox"
+                    checked={has(k.address)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        allowedContracts: {
+                          ...draft.allowedContracts,
+                          [c.id]: e.target.checked
+                            ? [...list, k.address as `0x${string}`]
+                            : list.filter((x) => x.toLowerCase() !== k.address.toLowerCase()),
+                        },
+                      })
+                    }
+                  />
+                  {k.name} <span className="mono muted small">{k.address}</span>
+                </label>
+              ))}
+            </fieldset>
+          );
+        })}
       <AddressBook draft={draft} setDraft={setDraft} />
       {needPassword ? (
         <>

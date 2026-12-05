@@ -50,6 +50,8 @@ function input(
     sim: s,
     outflowUsdTwap: 10,
     spentLast24hUsd: 0,
+    depositUsd: 10,
+    depositedLast24hUsd: 0,
     ...over,
   };
 }
@@ -325,5 +327,241 @@ describe("wrap and unwrap", () => {
     expect(violations(input(wrap, [wrapStep], sim({}), { policy: noWeth }))).toEqual([
       "contractNotAllowed",
     ]);
+  });
+});
+
+describe("liquidity", () => {
+  const V3 = mainnet.uniswap.v3PositionManager;
+  const V4 = mainnet.uniswap.v4PositionManager as Address;
+  const STRANGER = "0x00000000000000000000000000000000000000e5" as Address;
+  type Step = Extract<PolicyStep["decoded"], { kind: "liquidity" }>;
+  const call = (over: Partial<Step> = {}): PolicyStep => {
+    const d: Step = {
+      kind: "liquidity",
+      manager: V3,
+      version: "v3",
+      op: "open",
+      tokenId: null,
+      token0: USDC,
+      token1: WETH,
+      hooks: null,
+      liquidity: null,
+      recipients: [ACCOUNT],
+      value: 0n,
+      ...over,
+    };
+    return { to: d.manager, decoded: d };
+  };
+  const open: Intent = {
+    kind: "liquidity",
+    op: "open",
+    version: "v3",
+    manager: V3,
+    tokenId: null,
+    token0: USDC,
+    token1: WETH,
+    amount0Max: 3_000_000n,
+    amount1Max: 10n ** 18n,
+  };
+  const approve = (token: Address, spender: Address): PolicyStep => ({
+    to: token,
+    decoded: { kind: "erc20Approve", token, spender, amount: 3_000_000n },
+  });
+  const spends = sim({ [USDC]: -2_000_000n, [WETH]: -(10n ** 18n) });
+  const ok = input(open, [approve(USDC, V3), call()], spends, { outflowUsdTwap: 0 });
+
+  test("opening a v3 position with approvals to the position manager passes on Autopilot", () => {
+    expect(evaluate(ok)).toEqual({ ok: true, violations: [] });
+    expect(autopilotMayApprove(policy, evaluate(ok))).toBe(true);
+  });
+
+  test("counts nothing toward the caps, however large", () => {
+    expect(violations({ ...ok, outflowUsdTwap: 1e9, spentLast24hUsd: 1e9 })).toEqual([]);
+  });
+
+  test("Autopilot deposits up to its daily limit; past it, or unvalued, the owner decides", () => {
+    const limit = policy.autopilotDepositDailyUsd;
+    expect(violations({ ...ok, depositUsd: limit - 400, depositedLast24hUsd: 400 })).toEqual([]);
+    const over = evaluate({ ...ok, depositUsd: limit - 400, depositedLast24hUsd: 400.01 });
+    expect(over.violations).toEqual(["depositLimitExceeded"]);
+    expect(autopilotMayApprove({ ...policy, approvalMode: "autopilot" }, over)).toBe(false);
+    expect(ownerMayApprove(over)).toBe(true);
+    for (const depositUsd of [null, undefined, Number.NaN, -1])
+      expect(violations({ ...ok, depositUsd })).toEqual(["valuationUnavailable"]);
+    // Withdrawals and collections are never limited.
+    const remove: Intent = { ...open, op: "remove", tokenId: 7n, amount0Max: 0n, amount1Max: 0n };
+    const step = call({ op: "remove", tokenId: 7n, liquidity: 5n });
+    expect(
+      violations(
+        input(remove, [step], sim({ [USDC]: 1n }), {
+          positionOwner: ACCOUNT,
+          depositUsd: null,
+          depositedLast24hUsd: 1e9,
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a deposit may take each token only up to its maximum; a withdrawal takes nothing", () => {
+    const over = sim({ [USDC]: -3_000_001n, [WETH]: -(10n ** 18n) });
+    expect(violations(input(open, [approve(USDC, V3), call()], over))).toContain(
+      "unexpectedOutflow",
+    );
+    const DAI = mainnet.tokens.find((t) => t.symbol === "DAI")?.address as Address;
+    const other = sim({ [USDC]: -1n, [DAI]: -1n });
+    expect(violations(input(open, [approve(USDC, V3), call()], other))).toContain(
+      "unexpectedOutflow",
+    );
+    const remove: Intent = { ...open, op: "remove", tokenId: 7n, amount0Max: 0n, amount1Max: 0n };
+    const step = call({ op: "remove", tokenId: 7n, liquidity: 5n });
+    expect(
+      violations(input(remove, [step], sim({ [USDC]: 5n }), { positionOwner: ACCOUNT })),
+    ).toEqual([]);
+    expect(
+      violations(input(remove, [step], sim({ [WETH]: -1n }), { positionOwner: ACCOUNT })),
+    ).toContain("unexpectedOutflow");
+  });
+
+  test("paying anyone but the account cannot be approved, even by the owner", () => {
+    for (const recipients of [[STRANGER], [ACCOUNT, STRANGER], [mainnet.uniswap.permit2]]) {
+      const r = evaluate(input(open, [call({ recipients })], spends));
+      expect(r.violations).toContain("unexpectedRecipient");
+      expect(ownerMayApprove(r)).toBe(false);
+    }
+  });
+
+  test("taking more than the maximum, or another token, is refused", () => {
+    const more = sim({ [USDC]: -3_000_001n, [WETH]: -1n });
+    expect(violations(input(open, [call()], more))).toContain("unexpectedOutflow");
+    const other = sim({ [USDC]: -1n, [NATIVE]: -1n });
+    expect(violations(input(open, [call()], other))).toContain("unexpectedOutflow");
+    const nft = sim({}, { nftTransfers: [{ contract: V3, tokenId: 1n, direction: "out" }] });
+    expect(violations(input(open, [call()], nft))).toContain("unexpectedOutflow");
+  });
+
+  test("removing and collecting take nothing, and approve nothing", () => {
+    const remove: Intent = { ...open, op: "remove", tokenId: 7n, amount0Max: 0n, amount1Max: 0n };
+    const step = call({ op: "remove", tokenId: 7n, token0: null, token1: null });
+    const paid = sim({ [USDC]: 5n, [WETH]: 5n });
+    expect(violations(input(remove, [step], paid, { positionOwner: ACCOUNT }))).toEqual([]);
+    expect(
+      violations(input(remove, [step], sim({ [USDC]: -1n }), { positionOwner: ACCOUNT })),
+    ).toContain("unexpectedOutflow");
+    expect(
+      violations(input(remove, [approve(USDC, V3), step], paid, { positionOwner: ACCOUNT })),
+    ).toContain("unexpectedSpender");
+  });
+
+  test("a position the account does not own is never changed", () => {
+    const add: Intent = { ...open, op: "add", tokenId: 7n };
+    const step = call({ op: "add", tokenId: 7n, token0: null, token1: null, recipients: [] });
+    expect(violations(input(add, [step], spends, { positionOwner: ACCOUNT }))).toEqual([]);
+    for (const positionOwner of [STRANGER, null, undefined]) {
+      expect(violations(input(add, [step], spends, { positionOwner }))).toContain(
+        "unexpectedRecipient",
+      );
+    }
+    // The call must change the position the action names.
+    expect(
+      violations(
+        input(add, [call({ op: "add", tokenId: 8n, recipients: [] })], spends, {
+          positionOwner: ACCOUNT,
+        }),
+      ),
+    ).toContain("contractNotAllowed");
+  });
+
+  test("v4 takes tokens through Permit2, and never touches a pool with hooks", () => {
+    const v4: Intent = { ...open, version: "v4", manager: V4, token0: NATIVE, token1: USDC };
+    const permit: PolicyStep = {
+      to: PERMIT2,
+      decoded: {
+        kind: "permit2Approve",
+        token: USDC,
+        spender: V4,
+        amount: 3_000_000n,
+        expiration: 9,
+      },
+    };
+    const step = call({ manager: V4, version: "v4", token0: NATIVE, token1: USDC, hooks: NATIVE });
+    const s = sim({ [NATIVE]: -1n, [USDC]: -1n });
+    expect(violations(input(v4, [approve(USDC, PERMIT2), permit, step], s))).toEqual([]);
+    // An ERC-20 approval of the PositionManager itself is not how v4 is paid.
+    expect(violations(input(v4, [approve(USDC, V4), step], s))).toContain("unexpectedSpender");
+    const hooked = call({ ...step.decoded, hooks: STRANGER } as Partial<Step>);
+    expect(violations(input(v4, [hooked], s))).toContain("contractNotAllowed");
+  });
+
+  test("approvals and the ETH a call sends are bounded by the deposit's maximums", () => {
+    const erc20 = (amount: bigint): PolicyStep => ({
+      to: USDC,
+      decoded: { kind: "erc20Approve", token: USDC, spender: V3, amount },
+    });
+    // v3: the position manager may be approved for the deposit, after a reset to zero.
+    expect(violations(input(open, [erc20(0n), erc20(3_000_000n), call()], spends))).toEqual([]);
+    expect(violations(input(open, [erc20(3_000_001n), call()], spends))).toContain(
+      "contractNotAllowed",
+    );
+    // v4: the Permit2 allowance and the ETH sent are bounded by each side's maximum.
+    const v4: Intent = {
+      ...open,
+      version: "v4",
+      manager: V4,
+      token0: NATIVE,
+      token1: USDC,
+      amount0Max: 10n ** 18n,
+      amount1Max: 3_000_000n,
+    };
+    const permit = (amount: bigint): PolicyStep => ({
+      to: PERMIT2,
+      decoded: { kind: "permit2Approve", token: USDC, spender: V4, amount, expiration: 9 },
+    });
+    const mint = (value: bigint) =>
+      call({ manager: V4, version: "v4", token0: NATIVE, token1: USDC, value });
+    const s = sim({ [NATIVE]: -1n, [USDC]: -1n });
+    expect(violations(input(v4, [permit(3_000_000n), mint(10n ** 18n)], s))).toEqual([]);
+    expect(violations(input(v4, [permit(3_000_001n), mint(0n)], s))).toContain(
+      "contractNotAllowed",
+    );
+    expect(violations(input(v4, [permit(1n), mint(10n ** 18n + 1n)], s))).toContain(
+      "contractNotAllowed",
+    );
+    // A withdrawal sends no ETH.
+    const remove: Intent = { ...open, op: "remove", tokenId: 7n, amount0Max: 0n, amount1Max: 0n };
+    const paying = call({ op: "remove", tokenId: 7n, liquidity: 5n, value: 1n });
+    expect(violations(input(remove, [paying], sim({}), { positionOwner: ACCOUNT }))).toContain(
+      "contractNotAllowed",
+    );
+  });
+
+  test("only the profile's position manager, allowed, in one call", () => {
+    const other: Intent = { ...open, manager: STRANGER };
+    expect(violations(input(other, [call({ manager: STRANGER })], spends))).toContain(
+      "contractNotAllowed",
+    );
+    expect(violations(input(open, [call(), call()], spends))).toContain("contractNotAllowed");
+    expect(violations(input(open, [approve(USDC, V3)], spends))).toContain("contractNotAllowed");
+    const send: PolicyStep = {
+      to: USDC,
+      decoded: { kind: "erc20Transfer", token: USDC, to: ACCOUNT, amount: 1n },
+    };
+    expect(violations(input(open, [send, call()], spends))).toContain("contractNotAllowed");
+    const removed: Policy = {
+      ...policy,
+      allowedContracts: {
+        mainnet: (policy.allowedContracts.mainnet ?? []).filter((c) => c !== V3),
+      },
+    };
+    expect(violations(input(open, [call()], spends, { policy: removed }))).toContain(
+      "contractNotAllowed",
+    );
+  });
+
+  test("both tokens must be allowed, or the owner decides", () => {
+    const pepe = "0x6982508145454Ce325dDbE47a25d4ec3d2311933" as Address;
+    const r = evaluate(input({ ...open, token1: pepe }, [call({ token1: pepe })], sim({})));
+    expect(r.violations).toEqual(["tokenNotAllowed"]);
+    expect(ownerMayApprove(r)).toBe(true);
+    expect(autopilotMayApprove(policy, r)).toBe(false);
   });
 });
