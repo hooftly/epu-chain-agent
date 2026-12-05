@@ -1,10 +1,9 @@
 //! The environment the Daemon runs in. A program started from a desktop menu does not get the
-//! `PATH` a terminal builds, and that is where Bun and the Harness CLIs usually live. So ask the
-//! user's login shell for it, as a terminal would.
+//! `PATH` a terminal builds, and that is where the Harness CLIs usually live. So ask the user's
+//! login shell for it, as a terminal would.
 
 use std::ffi::CStr;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -153,34 +152,10 @@ pub fn fallback_path(current: Option<&str>, home: Option<&Path>) -> String {
     dirs.join(":")
 }
 
-/// The first executable file named `name` in `path`.
-pub fn find_program(name: &str, path: &str) -> Option<PathBuf> {
-    path.split(':')
-        .filter(|d| d.starts_with('/'))
-        .find_map(|dir| {
-            let candidate = Path::new(dir).join(name);
-            let meta = std::fs::metadata(&candidate).ok()?;
-            (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(candidate)
-        })
-}
-
-/// `1.4.4`, `1.4.4-canary.3+abc` or `bun 1.4.4` as (major, minor, patch).
-pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
-    let word = text
-        .split_whitespace()
-        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))?;
-    let core = word.split(['-', '+']).next()?;
-    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
-    Some((
-        parts.next()??,
-        parts.next()??,
-        parts.next().flatten().unwrap_or(0),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
@@ -260,28 +235,5 @@ mod tests {
         // Outside an AppImage nothing is removed.
         let plain = env(&[("LD_LIBRARY_PATH", "/opt/lib"), ("HOME", "/home/u")]);
         assert_eq!(scrubbed_env(plain.clone()), plain);
-    }
-
-    #[test]
-    fn finds_executables_and_skips_relative_entries() {
-        let dir = std::env::temp_dir().join(format!("epu-find-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("bun");
-        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let path = format!(".:{}", dir.display());
-        assert_eq!(find_program("bun", &path), None, "not executable");
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(find_program("bun", &path), Some(exe));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn parses_bun_versions() {
-        assert_eq!(parse_version("1.4.4\n"), Some((1, 4, 4)));
-        assert_eq!(parse_version("1.5.0-canary.3+abc"), Some((1, 5, 0)));
-        assert_eq!(parse_version("bun 1.4"), Some((1, 4, 0)));
-        assert_eq!(parse_version("nonsense"), None);
-        assert!(parse_version("1.4.3").unwrap() < (1, 4, 4));
     }
 }
