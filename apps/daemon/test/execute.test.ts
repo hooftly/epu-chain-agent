@@ -143,6 +143,7 @@ describe("runner decisions", () => {
       deltas: {},
       foreignApprovals: [],
       nftTransfers: [],
+      stepDeltas: [],
     },
     policy: { ok: true, violations: [] },
     status: "prepared",
