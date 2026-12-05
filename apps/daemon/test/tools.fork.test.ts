@@ -79,6 +79,19 @@ describe.skipIf(!upstream || !apiKey || !anvil)("every tool against an anvil for
     expect(eth?.valueUsd).toBeGreaterThan(100);
     expect(p.totalUsd).toBeGreaterThan(100);
     expect(String(p.priceSource)).toContain("USDC");
+    // Every asset counted is named, held or not: ETH first, then the profile's tokens.
+    expect(p.tracked).toEqual([
+      "ETH",
+      "WETH",
+      "USDC",
+      "USDT",
+      "DAI",
+      "WBTC",
+      "UNI",
+      "LINK",
+      "wstETH",
+      "AAVE",
+    ]);
   }, 60_000);
 
   test("get_portfolio reads another chain without switching", async () => {

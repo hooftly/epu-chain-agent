@@ -1,9 +1,100 @@
 import { expect, test } from "@playwright/test";
+import { encodeAbiParameters, keccak256, numberToHex, parseUnits } from "viem";
 
 // Must match PASSWORD in the daemon's test helpers.
 const PASSWORD = "owner password";
 // Set EPU_E2E_SHOTS to a folder to save a screenshot at each step.
 const shots = process.env.EPU_E2E_SHOTS;
+// The fork serve.ts starts, one port above the app.
+const forkUrl = `http://127.0.0.1:${Number(process.env.EPU_E2E_PORT ?? 4987) + 1}`;
+
+/** The fork profile's tokens, with the storage slot of each token's balance mapping. */
+const FUNDS = [
+  {
+    symbol: "WETH",
+    address: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    slot: 3n,
+    decimals: 18,
+    amount: "2",
+  },
+  {
+    symbol: "USDC",
+    address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    slot: 9n,
+    decimals: 6,
+    amount: "5000",
+  },
+  {
+    symbol: "USDT",
+    address: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+    slot: 2n,
+    decimals: 6,
+    amount: "2500",
+  },
+  {
+    symbol: "DAI",
+    address: "0x6B175474E89094C44Da98b954EedeAC495271d0F",
+    slot: 2n,
+    decimals: 18,
+    amount: "1500",
+  },
+  {
+    symbol: "WBTC",
+    address: "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599",
+    slot: 0n,
+    decimals: 8,
+    amount: "0.05",
+  },
+  {
+    symbol: "UNI",
+    address: "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984",
+    slot: 4n,
+    decimals: 18,
+    amount: "250",
+  },
+  {
+    symbol: "LINK",
+    address: "0x514910771AF9Ca656af840dff83E8264EcF986CA",
+    slot: 1n,
+    decimals: 18,
+    amount: "150",
+  },
+  {
+    symbol: "wstETH",
+    address: "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0",
+    slot: 0n,
+    decimals: 18,
+    amount: "1.5",
+  },
+  {
+    symbol: "AAVE",
+    address: "0x7Fc66500c84A76Ad7e9c93437bFc5Ac33E2DDaE9",
+    slot: 0n,
+    decimals: 18,
+    amount: "12",
+  },
+] as const;
+
+/** Set `account`'s balance of each token on the fork by writing its balance slot. */
+async function fund(account: `0x${string}`) {
+  for (const t of FUNDS) {
+    const key = keccak256(
+      encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [account, t.slot]),
+    );
+    const value = numberToHex(parseUnits(t.amount, t.decimals), { size: 32 });
+    const res = await fetch(forkUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "anvil_setStorageAt",
+        params: [t.address, key, value],
+      }),
+    });
+    expect(((await res.json()) as { error?: unknown }).error).toBeUndefined();
+  }
+}
 
 test("sign in, chat, see a quote and a chart, approve a swap on the fork, see it in Activity", async ({
   page,
@@ -104,4 +195,60 @@ test("the chain list follows RPC URLs saved or deleted in Secrets", async ({ pag
   await page.getByRole("tab", { name: "Chains" }).click();
   await expect(ethereum).toContainText("RPC set");
   await expect(ethereum.getByRole("button", { name: "Use" })).toBeEnabled();
+});
+
+test("the wallet panel says when it lists only some holdings, and the Portfolio page lists them all", async ({
+  page,
+}) => {
+  const shot = (name: string) =>
+    shots ? page.screenshot({ path: `${shots}/${name}.png`, fullPage: true }) : undefined;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const panel = page.getByRole("complementary", { name: "Wallet" });
+  const listed = panel.locator(".holdings li");
+  await expect(listed.first()).toBeVisible({ timeout: 30_000 });
+  // ETH, and USDC after the first test's swap: everything fits, so there is no button.
+  await expect(panel.getByRole("button", { name: /View all/ })).toHaveCount(0);
+
+  const status = (await (await page.request.get("/api/status")).json()) as {
+    account: `0x${string}`;
+  };
+  await fund(status.account);
+  await panel.getByRole("button", { name: "Refresh portfolio" }).click();
+  const viewAll = panel.getByRole("button", { name: "View all 10 assets" });
+  await expect(viewAll).toBeVisible({ timeout: 30_000 });
+  await expect(listed).toHaveCount(6);
+  await shot("9-panel-view-all");
+
+  await viewAll.click();
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "Portfolio" })).toBeVisible();
+  const rows = main.locator("table.portfolio-table tbody tr");
+  await expect(rows).toHaveCount(10);
+  for (const symbol of ["ETH", ...FUNDS.map((t) => t.symbol)]) {
+    await expect(
+      rows.filter({ has: page.getByRole("cell", { name: symbol, exact: true }) }),
+    ).toHaveCount(1);
+  }
+  const usdc = rows.filter({ has: page.getByRole("cell", { name: "USDC", exact: true }) });
+  await expect(usdc.locator("td").nth(1)).toHaveText("5,000 USDC");
+  await expect(
+    main.getByText(
+      "Counts ETH and the 9 tokens this app tracks on Ethereum (local fork): WETH, USDC, USDT, DAI, WBTC, UNI, LINK, wstETH, AAVE. Other tokens in this wallet are not shown.",
+    ),
+  ).toBeVisible();
+  await expect(main.getByText(/^Prices: Uniswap v3 spot prices/)).toBeVisible();
+  await shot("10-portfolio-page");
+
+  await main.getByRole("button", { name: "Back" }).click();
+  await expect(main.getByRole("heading", { name: "Portfolio" })).toHaveCount(0);
+
+  // The left column's link opens the page whether or not the panel's list is cut.
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Portfolio", exact: true })
+    .click();
+  await expect(rows).toHaveCount(10);
 });
