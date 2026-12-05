@@ -1,4 +1,5 @@
 import type { ActiveChain } from "@epu-chain/chain";
+import { needsAdditions } from "@epu-chain/policy";
 import {
   type Address,
   AppError,
@@ -320,6 +321,10 @@ export function actionView(a: PendingAction, profile: ChainProfile | undefined) 
     refused_by_policy: "Refused by the owner's policy; nobody can approve it.",
     prepared: "Prepared.",
   };
+  if (a.status === "awaiting_approval" && needsAdditions(a.policy.additions))
+    next.awaiting_approval =
+      "Waiting for the owner in the app. It uses something the owner's policy does not list " +
+      "(see notInPolicy); the owner may approve it once, or allow it from now on.";
   return {
     id: a.id,
     status: a.status,
@@ -332,6 +337,7 @@ export function actionView(a: PendingAction, profile: ChainProfile | undefined) 
     steps: a.decoded.map((d) => d.kind),
     simulation: a.sim.ok ? "passed" : `failed: ${a.sim.revertReason ?? "reverted"}`,
     violations: a.policy.violations,
+    ...(needsAdditions(a.policy.additions) ? { notInPolicy: a.policy.additions } : {}),
     txHashes: a.txHashes,
     explorer: profile ? a.txHashes.map((h) => `${profile.explorer}/tx/${h}`) : [],
     expiresAt: new Date(a.expiresAt).toISOString(),

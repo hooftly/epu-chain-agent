@@ -226,7 +226,7 @@ The Daemon binds `127.0.0.1:4870` by default (configurable) (Req 1.1). It reject
 | `POST /api/pause` | none | no | pauses Autopilot | 13.3, 13.4 |
 | `POST /api/owner/resume` | owner token + password | yes | resumes Autopilot | 13.2 |
 | `PUT /api/owner/policy` | owner token (+ password if loosening) | if loosening | replaces the Policy | 13 |
-| `POST /api/owner/actions/:id/approve` | owner token (+ password if locked) | – | approves and signs one action | 12.2 |
+| `POST /api/owner/actions/:id/approve` | owner token (+ password if locked, or with `remember`) | – | approves and signs one action; with `remember`, first adds what it needs to the Policy | 12.2, 12.7 |
 | `POST /api/actions/:id/reject` | none | no | rejects one action | 12.2 |
 | `GET/PUT /api/owner/secrets/:name` | owner token | – | write-only; GET returns `{set: true, hint: "…a1f"}` | 3.4 |
 | `GET/POST /api/owner/keystores` | owner token | – | list, create, import key, import from the Foundry directory | 4 |
@@ -681,6 +681,14 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - `unexpectedRecipient`
 
 In Autopilot, any violation falls back to Ask (Req 12.3).
+
+**Approve once or always (Req 12.7).** An action whose only blockers are the owner's own lists waits for the owner instead of being refused. Its card names what the Policy leaves out, from `additions`, and offers two buttons:
+- **Approve once** approves it as any other action, and leaves the Policy unchanged.
+- **Always allow** asks for the password and calls the approve route with `remember: true`. A new recipient also needs a name for the Address Book.
+  - The daemon checks the password, or unlocks with it for this one signature, and reads the action again.
+  - It then adds the action's `additions` to the current Policy with `withAdditions`, records a `policy.change` with the action's ID, and approves.
+  - Nothing is added if the password is wrong or the action is no longer waiting. A cap or a deposit limit is a number rather than a list, so an action over one is approved once; the limit itself is changed in Settings.
+- The agent's view of a waiting action carries `notInPolicy`, so it can tell the user what the wait is for. It cannot approve or add anything itself.
 
 **Tighten or loosen.** `isTightening(prev, next)` is true only when every field of `next` is no more permissive than in `prev`:
 - `ask` is tighter than `autopilot`;
