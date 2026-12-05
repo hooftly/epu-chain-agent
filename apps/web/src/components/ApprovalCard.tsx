@@ -543,7 +543,18 @@ function Details({
               <dt>Deposit</dt>
               <dd>{pairAmounts(s, s.amount0, s.amount1)} at the current price</dd>
               <dt>At most</dt>
-              <dd>{pairAmounts(s, s.amount0Max, s.amount1Max)}</dd>
+              <dd>
+                {pairAmounts(s, s.amount0Max, s.amount1Max)}
+                {s.version === "v4" ? (
+                  <>
+                    .{" "}
+                    <span className="muted">
+                      If the price moves within your slippage limit before it lands. What the
+                      deposit does not use stays in your account.
+                    </span>
+                  </>
+                ) : null}
+              </dd>
               {s.version === "v3" ? (
                 <>
                   <dt>At least</dt>
