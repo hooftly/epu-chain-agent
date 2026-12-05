@@ -90,7 +90,7 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
   - [ ] 5.1 Implement `evaluate` in `packages/policy`
     - Details:
       - Pure function, as specified in the design. It returns every violation, not just the first.
-      - The safety-violation set (`contractNotAllowed`, `unexpectedSpender`, `simulationFailed`, `unexpectedOutflow`, `expired`, `foreignApproval`) is exported for the approve route.
+      - The safety-violation set (`unexpectedCall`, `unexpectedSpender`, `simulationFailed`, `unexpectedOutflow`, `expired`, `foreignApproval`, `unexpectedRecipient`) is exported for the approve route.
       - Slippage and caps use exact integer and decimal math, with no floats in the comparisons.
     - _Requirements: 11.3, 12.3, 12.4, 13.1_
   - [ ] 5.2 Implement `isTightening`

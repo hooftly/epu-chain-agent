@@ -55,6 +55,13 @@ export function isTightening(prev: Policy, next: Policy): boolean {
   );
 }
 
+/** The Policy fields that differ between `a` and `b`, for the Activity Log. */
+export function changedFields(a: Policy, b: Policy): string[] {
+  return (Object.keys(b) as (keyof Policy)[]).filter(
+    (k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]),
+  );
+}
+
 /** Equality as the tightening order sees it: lists compare as sets of lowercase strings. */
 export function samePolicy(a: Policy, b: Policy): boolean {
   return (

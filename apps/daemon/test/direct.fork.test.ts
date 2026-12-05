@@ -6,6 +6,13 @@ import { approve, submitPrepared } from "../src/actions/runner.ts";
 import { quoteView } from "../src/mcp/views.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
 
+/** A policy check with nothing to report. */
+const PASSES = {
+  ok: true,
+  violations: [],
+  additions: { chains: [], contracts: [], tokens: [], recipients: [] },
+};
+
 // Swaps without a Trading API key: quoted onchain and built by the Daemon. Local only. Load the
 // private RPC file in the same shell, e.g.
 //   set -a; . <rpc file>; set +a; bun test direct.fork
@@ -105,7 +112,7 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
     expect(prepared.decoded.map((d) => d.kind)).toEqual(["routerExecute"]);
     expect(prepared.sim.revertReason).toBeUndefined();
     expect(prepared.sim.ok).toBe(true);
-    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    expect(prepared.policy).toEqual(PASSES);
     expect((prepared.sim.deltas[USDC] ?? 0n) >= prepared.summary.minimumOut).toBe(true);
     const final = await run(prepared);
     expect(final.status).toBe("confirmed");
@@ -123,7 +130,7 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
     );
     expect(prepared.decoded.map((d) => d.kind)).toEqual(["routerExecute"]);
     expect(prepared.sim.revertReason).toBeUndefined();
-    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    expect(prepared.policy).toEqual(PASSES);
     const sent = prepared.steps[0]?.value ?? 0n;
     expect(sent).toBeGreaterThan(prepared.summary.amountIn);
     const final = await run(prepared);
@@ -154,7 +161,7 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
     ]);
     expect(prepared.sim.revertReason).toBeUndefined();
     expect(prepared.sim.ok).toBe(true);
-    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    expect(prepared.policy).toEqual(PASSES);
     expect(prepared.sim.foreignApprovals).toEqual([]);
     const final = await run(prepared);
     expect(final.status).toBe("confirmed");
@@ -171,7 +178,7 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
       null,
     );
     expect(prepared.decoded.map((d) => d.kind)).toEqual(["permit2Approve", "routerExecute"]);
-    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    expect(prepared.policy).toEqual(PASSES);
     const final = await run(prepared);
     expect(final.status).toBe("confirmed");
     expect((await balanceOf(UNI)) - before).toBe(parseUnits("1", 18));
@@ -188,7 +195,7 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
     // The last Permit2 allowance was for the previous swap's maximum, so a new one is needed.
     expect(prepared.decoded.map((d) => d.kind)).toEqual(["permit2Approve", "routerExecute"]);
     expect(prepared.sim.revertReason).toBeUndefined();
-    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    expect(prepared.policy).toEqual(PASSES);
     const final = await run(prepared);
     expect(final.status).toBe("confirmed");
     const { client } = await h.app.activeChain();
@@ -214,7 +221,7 @@ describe.skipIf(!upstream || !anvil)("swaps without a Trading API key on an anvi
       "routerExecute",
     ]);
     expect(prepared.sim.revertReason).toBeUndefined();
-    expect(prepared.policy).toEqual({ ok: true, violations: [] });
+    expect(prepared.policy).toEqual(PASSES);
     const final = await run(prepared);
     expect(final.status).toBe("confirmed");
     expect(await balanceOf(UNI)).toBe(0n);

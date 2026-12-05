@@ -240,6 +240,8 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 4. Before signing, THE Daemon SHALL decode the stored transaction itself, simulate it again against current state, and re-check the Policy. IF any check fails, THEN THE Daemon SHALL refuse to sign.
 5. THE Daemon SHALL refuse to sign while locked.
 6. After broadcast, THE Daemon SHALL track the transaction to a final status and record that status.
+7. WHEN a Pending Action needs only what the Policy's lists leave out (its chain, a contract, a token or a recipient), THE UI SHALL let the owner approve it once, or approve it and add what it needs to the Policy. Adding is a Loosening Change (Req 13.2), and THE Activity Log SHALL record it with the action.
+8. A step that does not match the action it belongs to SHALL block approval. Nobody SHALL be able to approve it.
 
 ### Requirement 13: Policy
 

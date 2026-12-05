@@ -1,4 +1,4 @@
-import { AppError, PendingActionStatus } from "@epu-chain/shared";
+import { AppError, PendingActionStatus, Recipient } from "@epu-chain/shared";
 import { z } from "zod";
 import { type App, sourceOf } from "../app.ts";
 import { json, type Route, readJson } from "../http.ts";
@@ -32,11 +32,15 @@ export function actionRoutes(app: App): Route[] {
       path: "/api/owner/actions/:id/approve",
       auth: "owner",
       handler: async ({ req, params }) => {
-        const { password } = await readJson(
+        const { password, ...opts } = await readJson(
           req,
-          z.object({ password: z.string().min(1).optional() }),
+          z.object({
+            password: z.string().min(1).optional(),
+            remember: z.boolean().optional(),
+            recipientLabel: Recipient.shape.label.optional(),
+          }),
         );
-        const { action, done } = await approve(app, params.id ?? "", password, sourceOf(req));
+        const { action, done } = await approve(app, params.id ?? "", password, sourceOf(req), opts);
         done.catch(() => undefined);
         return json(action, 202);
       },

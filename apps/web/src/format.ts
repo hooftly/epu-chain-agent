@@ -85,7 +85,8 @@ export function ago(ms: number): string {
 /** Plain-language names for policy violations. */
 export const VIOLATIONS: Record<string, string> = {
   chainNotAllowed: "This chain is not in your allowed chains.",
-  contractNotAllowed: "A step calls a contract outside your allowlist.",
+  contractNotAllowed: "A step calls a contract that is not in your allowed contracts.",
+  unexpectedCall: "A step does not match what this action says it does.",
   tokenNotAllowed: "A token is outside your allowed tokens.",
   unexpectedSpender: "An approval goes to an unexpected spender.",
   simulationFailed: "The simulation failed.",
