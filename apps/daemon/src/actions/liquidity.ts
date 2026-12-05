@@ -348,6 +348,18 @@ function poolShare(pool: PoolState, tickLower: number, tickUpper: number, liquid
   return Number(share.toPrecision(3));
 }
 
+/** What the account holds of a pool currency: the native asset or an ERC-20. */
+function holding(client: PublicClient, account: Address, currency: Address): Promise<bigint> {
+  return sameAddress(currency, NATIVE_TOKEN)
+    ? client.getBalance({ address: account })
+    : client.readContract({
+        address: currency,
+        abi: ERC20_BALANCE_ABI,
+        functionName: "balanceOf",
+        args: [account],
+      });
+}
+
 /** Refuse when the account holds less than `need` of a token. */
 async function requireBalance(
   client: PublicClient,
@@ -357,14 +369,7 @@ async function requireBalance(
   need: bigint,
 ) {
   if (need === 0n) return;
-  const held = sameAddress(t.address, NATIVE_TOKEN)
-    ? await client.getBalance({ address: account })
-    : await client.readContract({
-        address: t.address,
-        abi: ERC20_BALANCE_ABI,
-        functionName: "balanceOf",
-        args: [account],
-      });
+  const held = await holding(client, account, t.address);
   if (held >= need) return;
   const wrap = sameAddress(t.address, profile.wrappedNative)
     ? " The v3 position manager takes WETH, not ETH: wrap some first with prepare_wrap."
@@ -444,8 +449,10 @@ function mintStep(
 
 /**
  * Size a deposit into a range from the amounts given (null for one worked out from the range).
- * v3 is given desired amounts and minimums; v4 a liquidity and maximums that hold within the
- * Policy's slippage, and no more than the amounts given.
+ * v3 is given desired amounts and minimums, and deposits what they buy at the price it lands at.
+ * v4 fixes the liquidity in advance, with maximums that hold anywhere in the Policy's slippage
+ * band. By default that liquidity is what the amounts buy at the current price, so the maximums
+ * can be above them; `within` instead keeps the maximums within the amounts given.
  */
 export function sizeDeposit(
   pool: PoolState,
@@ -455,6 +462,7 @@ export function sizeDeposit(
   given1: bigint | null,
   bps: number,
   symbols: [string, string],
+  within = false,
 ) {
   const [sa, sb] = [sqrtRatioAtTick(tickLower), sqrtRatioAtTick(tickUpper)];
   const P = pool.sqrtPriceX96;
@@ -462,7 +470,7 @@ export function sizeDeposit(
   const g0 = given0 ?? HUGE;
   const g1 = given1 ?? HUGE;
   let liquidity: bigint;
-  if (pool.version === "v4") {
+  if (pool.version === "v4" && within) {
     // The most liquidity whose maximums at either slippage bound stay within the amounts given.
     const { low, high } = sqrtPriceBounds(P, bps);
     const less = (x: bigint, given: bigint | null) => (given === null ? x : x > 1n ? x - 1n : 0n);
@@ -516,6 +524,32 @@ export function sizeDeposit(
     max: desired,
     min: minAmountsForDesired(P, sa, sb, desired.amount0, desired.amount1, bps),
   };
+}
+
+/**
+ * Size an opening or addition for what the account holds. On v4 the deposit takes the amounts
+ * given at the current price, as on v3, when the account can also pay the maximums the slippage
+ * band adds. When it cannot, the maximums stay within the amounts given instead.
+ */
+async function sizeForAccount(
+  client: PublicClient,
+  account: Address,
+  pool: PoolState,
+  tickLower: number,
+  tickUpper: number,
+  given0: bigint | null,
+  given1: bigint | null,
+  bps: number,
+  symbols: [string, string],
+) {
+  const size = sizeDeposit(pool, tickLower, tickUpper, given0, given1, bps, symbols);
+  if (pool.version !== "v4") return size;
+  const [held0, held1] = await Promise.all([
+    holding(client, account, pool.key.currency0),
+    holding(client, account, pool.key.currency1),
+  ]);
+  if (size.max.amount0 <= held0 && size.max.amount1 <= held1) return size;
+  return sizeDeposit(pool, tickLower, tickUpper, given0, given1, bps, symbols, true);
 }
 
 /** The approvals a deposit needs: ERC-20 to the v3 position manager, or through Permit2 on v4. */
@@ -654,7 +688,9 @@ async function planOpen(app: App, req: OpenRequest) {
   const names = await labels(client, profile, pool);
   const symbols: [string, string] = [names.t0.symbol, names.t1.symbol];
   const bps = app.policy().maxSlippageBps;
-  const size = sizeDeposit(
+  const size = await sizeForAccount(
+    client,
+    account,
     pool,
     tickLower,
     tickUpper,
@@ -891,7 +927,9 @@ export async function prepareAdd(
     );
   const amount = parseAmount(req.amount, side === 0 ? pool.decimals0 : pool.decimals1);
   const bps = app.policy().maxSlippageBps;
-  const size = sizeDeposit(
+  const size = await sizeForAccount(
+    client,
+    account,
     pool,
     p.tickLower,
     p.tickUpper,
@@ -1176,7 +1214,8 @@ export async function prepareRebalance(
 
   // 3. Open the new range with what the account then holds from the position, at the price the
   // pool is left at.
-  const size = sizeDeposit(postPool, tickLower, tickUpper, h0, h1, bps, symbols);
+  // Only what the removal and the swap pay, so the maximums stay within it.
+  const size = sizeDeposit(postPool, tickLower, tickUpper, h0, h1, bps, symbols, true);
   const market = await quoteMarket(app, client, profile, account, postPool, size.expected, names);
   if (!market.ok) {
     const shown = orient(market, !baseIs0);
