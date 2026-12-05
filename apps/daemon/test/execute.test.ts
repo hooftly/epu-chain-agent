@@ -7,6 +7,7 @@ import {
 } from "@epu-chain/shared";
 import { type GateInput, signGate } from "../src/actions/gate.ts";
 import { approve, reject, submitPrepared, sweepExpired } from "../src/actions/runner.ts";
+import { actionView } from "../src/mcp/views.ts";
 import { type Harness, PASSWORD, startDaemon } from "./helpers.ts";
 
 describe("Property 4: sign gate truth table", () => {
@@ -101,6 +102,8 @@ describe("Property 4: sign gate truth table", () => {
 });
 
 describe("runner decisions", () => {
+  const MANAGER = "0x00000000000000000000000000000000000000c3" as const;
+  const TOKEN = "0x00000000000000000000000000000000000000b7" as const;
   let h: Harness;
   let n = 0;
   const action = (over: Partial<ActionOf<"swap">> = {}): ActionOf<"swap"> => ({
@@ -236,6 +239,111 @@ describe("runner decisions", () => {
     expect(h.app.wallet.state).toBe("locked");
     const failed = h.app.store.listActivity({ types: ["action.failed"] })[0];
     expect(String(failed?.detail.reason)).toContain("rpc.mainnet");
+  });
+
+  test("a contract outside the allowlist waits for the owner instead of being refused", () => {
+    const a = submitPrepared(
+      h.app,
+      action({
+        policy: {
+          ok: false,
+          violations: ["contractNotAllowed"],
+          additions: { chains: [], contracts: [MANAGER], tokens: [], recipients: [] },
+        },
+      }),
+    );
+    expect(a.status).toBe("awaiting_approval");
+    // The agent is told what is missing, so it can explain the wait.
+    const view = actionView(a, undefined);
+    expect(view.notInPolicy?.contracts).toEqual([MANAGER]);
+    expect(view.next).toContain("approve it once, or allow it from now on");
+    const mismatched = submitPrepared(
+      h.app,
+      action({ policy: { ok: false, violations: ["unexpectedCall"] } }),
+    );
+    expect(mismatched.status).toBe("refused_by_policy");
+  });
+
+  test("approving and always allowing adds what the action needs, with the password", async () => {
+    const needs = { chains: [], contracts: [MANAGER], tokens: [TOKEN], recipients: [] };
+    const waiting = () =>
+      submitPrepared(
+        h.app,
+        action({
+          policy: {
+            ok: false,
+            violations: ["contractNotAllowed", "tokenNotAllowed"],
+            additions: needs,
+          },
+        }),
+      );
+    const before = h.app.policy();
+    const has = (list: readonly string[] | undefined, a: string) =>
+      (list ?? []).some((x) => x.toLowerCase() === a.toLowerCase());
+
+    // Without the password, or with a wrong one, nothing is added and nothing approved.
+    await h.app.wallet.unlock(PASSWORD, null);
+    const a = waiting();
+    await expect(approve(h.app, a.id, undefined, "ui", { remember: true })).rejects.toThrow(
+      "needs the password",
+    );
+    await expect(approve(h.app, a.id, "wrong password", "ui", { remember: true })).rejects.toThrow(
+      "wrong password",
+    );
+    expect(h.app.policy()).toEqual(before);
+    expect(h.app.store.getAction(a.id)?.status).toBe("awaiting_approval");
+
+    const { action: approved, done } = await approve(h.app, a.id, PASSWORD, "ui", {
+      remember: true,
+    });
+    expect(approved.status).toBe("approved");
+    await done;
+    const after = h.app.policy();
+    expect(has(after.allowedContracts.mainnet, MANAGER)).toBe(true);
+    expect(has(after.allowedTokens.mainnet, TOKEN)).toBe(true);
+    const change = h.app.store.listActivity({ types: ["policy.change"] })[0];
+    expect(change?.actionId).toBe(a.id);
+    expect(change?.detail).toEqual({
+      loosening: true,
+      fields: ["allowedTokens", "allowedContracts"],
+    });
+    h.app.wallet.lock();
+
+    // Approving once leaves the Policy as it is.
+    h.app.store.setPolicy(before);
+    const once = waiting();
+    const { done: onceDone } = await approve(h.app, once.id, PASSWORD, "ui");
+    await onceDone;
+    expect(h.app.policy()).toEqual(before);
+  });
+
+  test("always allowing needs something to add, and a name for a new recipient", async () => {
+    const plain = submitPrepared(
+      h.app,
+      action({ policy: { ok: false, violations: ["perTxCapExceeded"] } }),
+    );
+    await expect(approve(h.app, plain.id, PASSWORD, "ui", { remember: true })).rejects.toThrow(
+      "nothing added",
+    );
+    const send = submitPrepared(
+      h.app,
+      action({
+        policy: {
+          ok: false,
+          violations: ["recipientNotSaved"],
+          additions: { chains: [], contracts: [], tokens: [], recipients: [TOKEN] },
+        },
+      }),
+    );
+    await expect(approve(h.app, send.id, PASSWORD, "ui", { remember: true })).rejects.toThrow(
+      "name the recipient",
+    );
+    const { done } = await approve(h.app, send.id, PASSWORD, "ui", {
+      remember: true,
+      recipientLabel: " Savings ",
+    });
+    await done;
+    expect(h.app.policy().recipients).toContainEqual({ address: TOKEN, label: "Savings" });
   });
 
   test("reject and expiry sweeping", () => {
