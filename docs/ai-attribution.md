@@ -4,7 +4,7 @@ This project uses AI coding tools under the direction of its human owner. The ET
 
 ## Tools
 
-- **Claude Code** (Anthropic), running Claude Opus 5.5. It is used for research, the specification, implementation and code review. Commits it wrote carry a `Claude-Session` trailer that links the working session.
+- **Claude Code** (Anthropic), running Claude Opus 5.5. It is used for research, the specification, implementation and code review.
 
 ## What was produced with AI, and how
 
