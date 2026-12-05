@@ -27,6 +27,7 @@ const EXPECTED = [
   "prepare_contract_call",
   "prepare_revoke",
   "prepare_wrap",
+  "get_positions",
   "pause_autopilot",
 ];
 

@@ -255,6 +255,10 @@ describe("Property 1: no Secret egress", () => {
     const portfolio = await api("GET", "/api/owner/portfolio");
     expect(portfolio.status).toBe(502);
     expect(portfolio.text).toContain("could not read the portfolio");
+    const positions = await api("GET", "/api/owner/positions");
+    expect(positions.status).toBe(502);
+    expect(positions.text).toContain("could not read positions");
+    await api("PUT", "/api/owner/positions/v4", { ids: ["1"] });
     await api("GET", "/api/owner/chains");
     await api("GET", "/api/owner/keystores");
   }, 60_000);

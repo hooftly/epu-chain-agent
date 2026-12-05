@@ -16,7 +16,7 @@ Some tests need the network, a local tool or a key. They are skipped unless thei
 
 | Input | Turns on |
 |---|---|
-| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script, end-to-end swaps without a Trading API key, the wallet tools end to end |
+| `ETH_MAINNET` (a mainnet RPC URL) and `anvil` on `PATH` | onchain reads on a fork, the agent tools on a fork, the demo-fork script, end-to-end swaps without a Trading API key, the wallet tools end to end, liquidity position reads |
 | the above plus `UNISWAP_API_KEY` | end-to-end swaps through the Trading API on a fork, and the canary run through a real fork swap |
 | `UNISWAP_API_KEY` alone | live Trading API checks (quotes only, nothing is sent onchain) |
 | `cast` on `PATH` | the keystore cross-check against Foundry |
@@ -45,6 +45,7 @@ cd apps/desktop/src-tauri && cargo test
 | Trading API client | `packages/uniswap/test/trading-api.test.ts`, `trading-api.live.test.ts` | recorded fixtures, retries, router-version pinning; live quotes when a key is set |
 | Direct route | `packages/uniswap/test/direct.test.ts`, `apps/daemon/test/twap-shortfall.test.ts` | path encoding, candidate paths, best-quote choice, slippage rounding; `quoteDirect` against a scripted chain (exact in and out, partly filled routes dropped, every path reverting, three kinds of RPC failure); the six swap shapes decoded through the app's decoder, with leftover WETH returned; which approvals are needed, and that the allowance reads ask about the right account, token and spender; the v3 input layout against a recorded Trading API swap; the TWAP check, including a side that cannot be valued |
 | Onchain reads | `packages/uniswap/test/onchain.test.ts`, `onchain.fork.test.ts` | price maths; pool discovery, TWAP, USD price and history on a fork |
+| Liquidity maths and positions | `packages/uniswap/test/liquidity.test.ts`, `positions.fork.test.ts`, `apps/daemon/test/positions.fork.test.ts` | tick and sqrt-price conversion against TickMath's constants, both directions round-tripped; amounts and liquidity, rounded down, with property tests; fee growth wrapping; on a fork, a v3 and a v4 position minted and read back with their amounts and range, v4 IDs the owner does not hold dropped, and fees earned by a swap through the v4 pool; v4 pools without hooks found; `get_positions`, saved v4 IDs refused unless owned, the portfolio total, v4 pools in `find_pools` and the range chart |
 | Keystore, vault, chain profiles | `packages/chain/test/*.test.ts` | Foundry keystore format (cross-checked with `cast`), vault encryption, profile validation |
 | Schemas | `packages/shared/test/schemas.test.ts` | shared request and response schemas |
 | Token confinement | `apps/daemon/test/auth.test.ts`, `tokens.test.ts` | every route against every token kind; Host and Origin checks; token expiry |
@@ -61,7 +62,7 @@ cd apps/desktop/src-tauri && cargo test
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts`, `conversations.e2e.test.ts`, `codex.test.ts` | each installed CLI with its real launch settings against a capture stub: the exact tool list, and none of the user's own instruction files. For Codex, the runtime check that subagents inherit the restrictions |
 | CLI | `apps/cli/test/cli.test.ts` | argument parsing, loopback-only daemon URL, password only from a terminal |
 | Demo script | `scripts/test/demo-fork.test.ts` | options, the RPC relay never echoes the upstream URL, a fresh app and an existing one on a real fork |
-| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting, including who quoted a swap, token amounts and portfolio shares; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork; the chain list follows RPC URLs saved or deleted in Secrets; saving an address book entry asks for the password, a send to it is labelled and confirmed, and a send to an unsaved address is marked and rejected; with ten holdings on the fork, the wallet panel lists six and a **View all 10 assets** button, which opens the Portfolio page with every row and the tracked-assets note |
+| Web UI | `apps/web/test/format.test.ts`, `apps/web/e2e/smoke.spec.ts` | display formatting, including who quoted a swap, token amounts and portfolio shares; a browser run of sign-in, chat with a scripted Harness, approval and confirmation on a fork; the chain list follows RPC URLs saved or deleted in Secrets; saving an address book entry asks for the password, a send to it is labelled and confirmed, and a send to an unsaved address is marked and rejected; with ten holdings on the fork, the wallet panel lists six and a **View all 10 assets** button, which opens the Portfolio page with every row and the tracked-assets note; a v3 position minted on the fork is listed on the Portfolio page with its range, and a v4 ID the account does not own is refused |
 | Desktop assets | `apps/daemon/test/assets.test.ts`, `scripts/test/desktop-bundle.test.ts` | the daemon run from a bundled assets folder, in an unrelated working folder: it serves the UI, loads the shipped chains and exits cleanly on SIGTERM; the bundled shim runs |
 | Desktop shell | `apps/desktop/src-tauri/src/*.rs` (`cargo test`) | listener owners read from `/proc/net/tcp` and `tcp6`, and another user's listener refused; the status probe and the daemon's status shape; an attached daemon dropped once it no longer holds the port; the login-shell `PATH`, including a shell that never finishes; AppImage variables removed; the navigation rules |
 
@@ -92,6 +93,12 @@ With the wallet tools added, on 2026-12-04:
 - with none set: 340 pass, 60 skipped, 0 fail;
 - with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 384 pass, 3 skipped (the local-model tests), 0 fail;
 - the browser tests pass on a fork (4 of 4).
+
+With liquidity position reads added, on 2026-12-04:
+
+- with none set: 349 pass, 73 skipped, 0 fail;
+- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 402 pass, 3 skipped (the local-model tests), 0 fail;
+- the browser tests pass on a fork (5 of 5).
 
 CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.
 

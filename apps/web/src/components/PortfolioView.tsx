@@ -1,23 +1,30 @@
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, type Portfolio } from "../api.ts";
+import { api, type Portfolio, type Positions } from "../api.ts";
 import { pctText, sharePct, tokenAmount, usd } from "../format.ts";
 import { type Nav, useApp, useEvents } from "../state.tsx";
+import { PositionsSection } from "./Positions.tsx";
 import { Badge, Empty, ErrorText } from "./ui.tsx";
 
 /** Every holding the portfolio read returns, with its share of the total (Req 22). */
 export function PortfolioView({ back }: { back: Nav | null }) {
   const { status, setView } = useApp();
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
+  const [positions, setPositions] = useState<Positions | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
-    api
-      .portfolio()
-      .then(setPortfolio)
+    Promise.all([
+      api.portfolio().then(setPortfolio),
+      // Positions are their own read, so a failure there leaves the holdings on screen.
+      api
+        .positions()
+        .then(setPositions)
+        .catch(() => setPositions(null)),
+    ])
       .catch(setError)
       .finally(() => setLoading(false));
   }, []);
@@ -50,6 +57,12 @@ export function PortfolioView({ back }: { back: Nav | null }) {
               {portfolio.holdings.length} {portfolio.holdings.length === 1 ? "asset" : "assets"} ·
               block {portfolio.blockNumber}
             </div>
+            {portfolio.positionsUsd ? (
+              <div className="muted small">
+                Wallet {usd(portfolio.walletUsd)} · Liquidity positions{" "}
+                {usd(portfolio.positionsUsd)}
+              </div>
+            ) : null}
           </div>
           {portfolio.holdings.length === 0 ? (
             <Empty>No balances on {portfolio.chainName}.</Empty>
@@ -111,6 +124,7 @@ export function PortfolioView({ back }: { back: Nav | null }) {
             </p>
           ) : null}
           <div className="chart-source">Prices: {portfolio.priceSource}</div>
+          {positions ? <PositionsSection data={positions} reload={load} /> : null}
         </>
       ) : !error ? (
         <div className="muted small">Loading…</div>
