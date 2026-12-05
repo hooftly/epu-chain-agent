@@ -16,7 +16,9 @@ use crate::path_env;
 use crate::ports::{self, PortUse};
 
 pub const DEFAULT_PORT: u16 = 4870;
-pub const MIN_BUN: (u64, u64, u64) = (1, 4, 4);
+/// The Bun the app ships to run the Daemon. Tauri installs this sidecar next to the app's own
+/// binary, under a name of its own so it never stands in for a `bun` the user installed.
+pub const BUN: &str = "epu-chain-bun";
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(200);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -122,26 +124,21 @@ pub fn start(assets: &Path, port: u16) -> Result<Started, StartError> {
         ));
     }
 
+    let exe = std::env::current_exe().map_err(|e| {
+        StartError::new(
+            "The app's files are incomplete",
+            format!("Finding the app's own path failed: {e}"),
+        )
+    })?;
+    let bun = sidecar(&exe);
+    check_bun(&bun)?;
+
+    // The Daemon gets the user's login PATH, where the Harness CLIs live.
     let base = path_env::scrubbed_env(std::env::vars());
     let home = path_env::home_dir(&base);
     let path = path_env::user_shell(&base)
         .and_then(|shell| path_env::login_shell_path(&shell, &base, SHELL_TIMEOUT))
         .unwrap_or_else(|| path_env::fallback_path(path_env::get(&base, "PATH"), home.as_deref()));
-    let bun =
-        path_env::find_program("bun", &path).ok_or_else(|| {
-            StartError::new(
-                "Bun is not installed",
-                format!(
-                "The app's daemon runs on Bun {}.{}.{} or later. Install it from https://bun.sh, \
-                 then open the app again. Looked in: {}.",
-                MIN_BUN.0,
-                MIN_BUN.1,
-                MIN_BUN.2,
-                path.split(':').filter(|d| !d.is_empty()).collect::<Vec<_>>().join(", ")
-            ),
-            )
-        })?;
-    check_bun(&bun, &base, &path)?;
 
     let log = log_path(&base, home.as_deref())?;
     let out = open_log(&log)?;
@@ -322,37 +319,48 @@ fn listeners(port: u16) -> Result<Vec<u32>, StartError> {
     })
 }
 
-fn check_bun(bun: &Path, base: &[(String, String)], path: &str) -> Result<(), StartError> {
+/// The app's Bun, next to the app's own binary: `/usr/bin` for the `.deb`, the mounted image's
+/// `usr/bin` for the AppImage, and the build folder for `tauri dev`.
+pub fn sidecar(exe: &Path) -> PathBuf {
+    exe.with_file_name(BUN)
+}
+
+/// The bundled Bun is there and runs on this computer (a CPU it was not built for fails here).
+fn check_bun(bun: &Path) -> Result<(), StartError> {
+    let runnable =
+        fs::metadata(bun).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if !runnable {
+        return Err(StartError::new(
+            "The app's files are incomplete",
+            format!(
+                "{} is missing or not executable. Reinstall the app.",
+                bun.display()
+            ),
+        ));
+    }
     let out = Command::new(bun)
         .arg("--version")
         .env_clear()
-        .envs(
-            base.iter()
-                .filter(|(k, _)| k != "PATH")
-                .map(|(k, v)| (k, v)),
-        )
-        .env("PATH", path)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| StartError::new("Bun could not run", format!("{}: {e}", bun.display())))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    match path_env::parse_version(&text) {
-        Some(v) if v >= MIN_BUN => Ok(()),
-        found => {
-            Err(StartError::new(
-                "Bun is too old",
-                format!(
-                "The app's daemon needs Bun {}.{}.{} or later; {} has {}. Run `bun upgrade`, then \
-                 open the app again.",
-                MIN_BUN.0,
-                MIN_BUN.1,
-                MIN_BUN.2,
+        .map_err(|e| {
+            StartError::new(
+                "The app's Bun could not run",
+                format!("{}: {e}", bun.display()),
+            )
+        })?;
+    if !out.status.success() {
+        return Err(StartError::new(
+            "The app's Bun could not run",
+            format!(
+                "{} --version failed ({}). {}",
                 bun.display(),
-                found.map_or("an unknown version".into(), |(a, b, c)| format!("{a}.{b}.{c}"))
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
             ),
-            ))
-        }
+        ));
     }
+    Ok(())
 }
 
 /// `$XDG_STATE_HOME/epu-chain-agent/desktop-daemon.log`, in a folder only this user can read.
@@ -459,11 +467,54 @@ mod tests {
 
     #[test]
     fn the_error_page_gets_title_detail_and_log() {
-        let e =
-            StartError::new("Bun is too old", "upgrade").with_log(Path::new("/nonexistent/x.log"));
+        let e = StartError::new("The app's Bun could not run", "reinstall")
+            .with_log(Path::new("/nonexistent/x.log"));
         assert_eq!(
             e.to_json(),
-            json!({ "title": "Bun is too old", "detail": "upgrade", "log": "/nonexistent/x.log", "tail": null })
+            json!({ "title": "The app's Bun could not run", "detail": "reinstall", "log": "/nonexistent/x.log", "tail": null })
         );
+    }
+
+    #[test]
+    fn the_bundled_bun_sits_next_to_the_app() {
+        assert_eq!(
+            sidecar(Path::new("/usr/bin/epu-chain-desktop")),
+            Path::new("/usr/bin/epu-chain-bun")
+        );
+        assert_eq!(
+            sidecar(Path::new("/tmp/.mount_EPU/usr/bin/epu-chain-desktop")),
+            Path::new("/tmp/.mount_EPU/usr/bin/epu-chain-bun")
+        );
+    }
+
+    #[test]
+    fn the_bundled_bun_must_be_there_and_run() {
+        let dir = std::env::temp_dir().join(format!("epu-bun-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let bun = dir.join(BUN);
+        assert_eq!(
+            check_bun(&bun).unwrap_err().title,
+            "The app's files are incomplete"
+        );
+
+        fs::write(&bun, "#!/bin/sh\necho 1.4.4\n").unwrap();
+        fs::set_permissions(&bun, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            check_bun(&bun).unwrap_err().title,
+            "The app's files are incomplete"
+        );
+
+        fs::set_permissions(&bun, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(check_bun(&bun).is_ok());
+
+        fs::write(
+            &bun,
+            "#!/bin/sh\necho 'Illegal instruction' >&2\nexit 132\n",
+        )
+        .unwrap();
+        let e = check_bun(&bun).unwrap_err();
+        assert_eq!(e.title, "The app's Bun could not run");
+        assert!(e.detail.contains("Illegal instruction"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

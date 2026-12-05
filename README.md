@@ -155,7 +155,7 @@ The desktop app shows the same UI in its own window.
 - A daemon you started from a terminal is used as is, and left running.
 - Links to other sites open in your browser.
 
-To build it you need Rust 1.85 or later and the WebKitGTK 4.1 development package (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Then run:
+To build it you need Rust 1.85 or later, `unzip` and the WebKitGTK 4.1 development package (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Then run:
 
 ```sh
 bun install --frozen-lockfile
@@ -165,7 +165,8 @@ bun run desktop:build    # or desktop:dev, to run it from source
 The `.deb` and the AppImage are written to `apps/desktop/src-tauri/target/release/bundle/`.
 
 - They include the daemon, the UI and the chain profiles.
-- They do not include Bun, Foundry or any Harness. Install those as above. The app finds them on your login shell's `PATH`, as a terminal would.
+- They include Bun 1.4.4, which runs the daemon, so the app needs no Bun of its own on your computer. The build downloads Bun's official release and checks it against the checksum Bun publishes. Bun's license ships in the app as `app/licenses/bun.md`.
+- They do not include Foundry or any Harness. Install those as above. The app finds them on your login shell's `PATH`, as a terminal would.
 - The daemon's log is `~/.local/state/epu-chain-agent/desktop-daemon.log`. If the daemon fails to start, the window shows that path.
 
 ### Connect a Harness
