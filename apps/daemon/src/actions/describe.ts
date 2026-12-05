@@ -43,6 +43,8 @@ export function actionTitle(a: PendingAction): string {
           return `remove ${s.percent ?? 100}% of ${s.version} position${id}`;
         case "collect":
           return `collect fees of ${s.version} position${id}`;
+        case "rebalance":
+          return `rebalance ${s.version} position${id} in ${pool} to ${s.priceLower}–${s.priceUpper} ${s.quote} per ${s.base}`;
       }
     }
   }

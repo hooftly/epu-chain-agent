@@ -2,9 +2,41 @@ import { EventQueue } from "../../daemon/src/harness/launch.ts";
 import type { HarnessAdapter } from "../../daemon/src/harness/types.ts";
 import { upstream } from "../../shim/src/index.ts";
 
+type Client = Awaited<ReturnType<ReturnType<typeof upstream>>>;
+type Args = Record<string, unknown>;
+
+/**
+ * Rebalance the account's first WETH/USDC v3 position to a range mostly above its price, which
+ * holds mostly WETH, so the rebalance swaps USDC for it.
+ */
+async function rebalanceArgs(client: Client): Promise<Args> {
+  const res = await client.callTool({ name: "get_positions", arguments: {} });
+  const text = (res.content as { text?: string }[])[0]?.text ?? "{}";
+  const { positions } = JSON.parse(text) as {
+    positions: { id: string; version: string; pair: string; price: number }[];
+  };
+  const p = positions.find((x) => x.version === "v3" && x.pair === "WETH/USDC");
+  if (!p) throw new Error("no WETH/USDC v3 position to rebalance");
+  return {
+    version: "v3",
+    positionId: p.id,
+    range: { min: p.price * 0.995, max: p.price * 1.06 },
+  };
+}
+
 /** Which tool a message asks for, in place of a model's choice. */
-function plan(text: string): { tool: string; args: Record<string, unknown>; reply: string } {
+function plan(text: string): {
+  tool: string;
+  args: Args | ((client: Client) => Promise<Args>);
+  reply: string;
+} {
   const t = text.toLowerCase();
+  if (t.includes("rebalance"))
+    return {
+      tool: "prepare_rebalance_position",
+      args: rebalanceArgs,
+      reply: "I prepared the rebalance. Approve or reject it in the app.",
+    };
   if (t.includes("chart"))
     return { tool: "show_chart", args: { kind: "allocation" }, reply: "Here is your allocation." };
   if (t.includes("quote"))
@@ -71,9 +103,10 @@ export function scriptedHarness(): HarnessAdapter {
           const p = plan(text);
           (async () => {
             events.push({ type: "text", delta: "Checking… " });
-            events.push({ type: "tool_use", name: `mcp__epu__${p.tool}`, input: p.args });
             const client = await connect();
-            const res = await client.callTool({ name: p.tool, arguments: p.args });
+            const args = typeof p.args === "function" ? await p.args(client) : p.args;
+            events.push({ type: "tool_use", name: `mcp__epu__${p.tool}`, input: args });
+            const res = await client.callTool({ name: p.tool, arguments: args });
             if (res.isError) {
               const first = (res.content as { text?: string }[])[0];
               events.push({ type: "text", delta: `The tool failed: ${first?.text ?? ""}` });

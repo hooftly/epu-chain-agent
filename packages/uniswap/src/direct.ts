@@ -91,6 +91,8 @@ export interface DirectQuote {
   /** Highest input the swap may take (exact output); equals amountIn for exact input. */
   maximumIn: bigint;
   hops: Hop[];
+  /** Each hop's pool price (sqrtPriceX96) after the swap, as the quoter reports it. */
+  sqrtPricesAfter: bigint[];
   /** The route in the Trading API's format, so the UI describes both the same way. */
   routeString: string;
   /** How far the swap moves the price along its route, in percent; null for a swap too small to probe. */
@@ -157,6 +159,8 @@ export interface PathQuote {
   /** amountOut for exact input, amountIn for exact output. */
   amount: bigint;
   gasEstimate: bigint;
+  /** Each hop's pool price after the swap, in swap order. */
+  sqrtPricesAfter?: readonly bigint[];
 }
 
 /** A probe quote is this fraction of the swap. */
@@ -322,7 +326,7 @@ export async function quoteDirect(
     // A minimum set from that part would let the swap leave the rest of the input unswapped.
     // (Exact output reverts in the quoter when the full amount cannot be bought.)
     if (exactIn && partlyFilled(sqrtPricesAfter)) return;
-    quotes.push({ hops: paths[k] as Hop[], amount, gasEstimate });
+    quotes.push({ hops: paths[k] as Hop[], amount, gasEstimate, sqrtPricesAfter });
   });
   const best = bestQuote(quotes, exactIn);
   if (!best) throw new AppError("UnavailableOnChain", NO_ROUTE);
@@ -356,6 +360,10 @@ export async function quoteDirect(
     minimumOut: exactIn ? minimumOutFor(amountOut, i.slippageBps) : amountOut,
     maximumIn: exactIn ? amountIn : maximumInFor(amountIn, i.slippageBps),
     hops: best.hops,
+    // The quoter lists exact output's prices in path order, which runs from the output back.
+    sqrtPricesAfter: exactIn
+      ? [...(best.sqrtPricesAfter ?? [])]
+      : [...(best.sqrtPricesAfter ?? [])].reverse(),
     routeString: routeString(best.hops),
     priceImpactPct: impact,
     gasFeeUsd: null,
