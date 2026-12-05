@@ -5,6 +5,7 @@ import type {
   Conversation,
   InferenceSource,
   Json,
+  LocalModels,
   ModelConnection,
   OpenAICompatibleEndpoint,
   PendingAction,
@@ -22,6 +23,7 @@ export type {
   ChatMessage,
   Conversation,
   InferenceSource,
+  LocalModels,
   ModelConnection,
   PendingAction,
   Policy,
@@ -179,6 +181,7 @@ export class Api {
   reject = (id: string) => this.request<PendingAction>("POST", `/api/actions/${id}/reject`);
   connections = () => this.request<ModelConnection[]>("GET", "/api/owner/connections");
   endpoints = () => this.request<OpenAICompatibleEndpoint[]>("GET", "/api/owner/endpoints");
+  localModels = () => this.request<LocalModels>("GET", "/api/owner/local-models");
   saveEndpoint = (e: OpenAICompatibleEndpoint) =>
     this.request<OpenAICompatibleEndpoint[]>("PUT", `/api/owner/endpoints/${e.sourceId}`, {
       label: e.label,

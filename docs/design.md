@@ -904,7 +904,7 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
 ### UI (`apps/web`)
 
 - **Layout:**
-  - **Left column:** conversations, plus a "New conversation" button with a Model Connection picker that shows availability reasons. Below them, links to the Portfolio page, Activity and Settings.
+  - **Left column:** conversations, plus a "New conversation" button with a Model Connection picker that shows availability reasons. When no local or OpenAI-compatible connection exists, the picker also shows the model servers found on this computer, each with an **Add** button, and a box for another address (Req 6.9). Below them, links to the Portfolio page, Activity and Settings.
   - **Center:** the chat. Tool records render as cards and charts, keyed by record ID.
   - **Right panel:**
     - wallet state (Sealed, Locked or Unlocked, with Lock and Unlock buttons);

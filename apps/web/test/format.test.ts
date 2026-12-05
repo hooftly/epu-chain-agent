@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { pctText, quotedBy, routeText, sharePct, tokenAmount } from "../src/format.ts";
+import { baseUrlFrom, pctText, quotedBy, routeText, sharePct, tokenAmount } from "../src/format.ts";
+
+describe("baseUrlFrom", () => {
+  test("adds the scheme and /v1 to a bare address, and keeps a path that is given", () => {
+    expect(baseUrlFrom(" 127.0.0.1:11434 ")).toBe("http://127.0.0.1:11434/v1");
+    expect(baseUrlFrom("http://localhost:1234/")).toBe("http://localhost:1234/v1");
+    expect(baseUrlFrom("https://models.example/api/v1/")).toBe("https://models.example/api/v1");
+    expect(baseUrlFrom("http://127.0.0.1:8080/v1")).toBe("http://127.0.0.1:8080/v1");
+  });
+  test("leaves text that is not an address for the daemon to refuse", () => {
+    expect(baseUrlFrom("not a url")).toBe("not a url");
+  });
+});
 
 describe("tokenAmount", () => {
   test("groups whole amounts and keeps at most four decimals", () => {
