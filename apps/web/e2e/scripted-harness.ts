@@ -78,12 +78,16 @@ function plan(text: string): {
 
 /**
  * A Harness without a model: each message maps to one tool, called through the daemon's MCP
- * endpoint with the session's own token, exactly as a real agent's shim would.
+ * endpoint with the session's own token, exactly as a real agent's shim would. As `omp`, it stands
+ * in for OMP and serves OpenAI-compatible sources, without calling their model.
  */
-export function scriptedHarness(): HarnessAdapter {
+export function scriptedHarness(id: "claude-code" | "omp" = "claude-code"): HarnessAdapter {
   return {
-    id: "claude-code",
-    supports: (s) => s.kind === "subscription" && s.vendor === "anthropic",
+    id,
+    supports: (s) =>
+      id === "omp"
+        ? s.kind === "openai-compatible"
+        : s.kind === "subscription" && s.vendor === "anthropic",
     status: async () => ({
       installed: true,
       version: "scripted",

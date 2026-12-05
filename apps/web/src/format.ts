@@ -133,3 +133,16 @@ export function routeText(route: string): string {
   });
   return parts.every((p) => p !== null) ? parts.join(" · ") : route;
 }
+
+/** Accept `host:port`, a URL without a path, or a full base URL; the result ends in /v1. */
+export function baseUrlFrom(input: string): string {
+  const raw = input.trim();
+  const withScheme = /^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const u = new URL(withScheme);
+    const path = u.pathname.replace(/\/+$/, "");
+    return `${u.origin}${path || "/v1"}`;
+  } catch {
+    return raw;
+  }
+}

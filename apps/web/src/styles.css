@@ -1073,6 +1073,22 @@ button:focus-visible {
   flex: 1;
   min-width: 0;
 }
+.add-local {
+  margin-top: 8px;
+}
+.add-local-link {
+  margin-top: 12px;
+}
+.local-models {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.local-models .rows,
+.local-models .local-form {
+  align-self: stretch;
+}
 .model-input {
   width: 170px;
   font-size: 12px;
