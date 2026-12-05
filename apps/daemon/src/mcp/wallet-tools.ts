@@ -32,19 +32,12 @@ import {
   resolveAddress,
   spenderName,
 } from "../actions/wallet.ts";
+import { amountArg, chainArg } from "./args.ts";
 import { defineTool, summary } from "./registry.ts";
 import { actionView } from "./views.ts";
 
-const chainArg = z
-  .string()
-  .optional()
-  .describe("Chain profile id from list_chains. Defaults to the active chain.");
 const whoArg = (what: string) =>
   z.string().min(1).max(256).describe(`${what}: an address, or an ENS name such as "vitalik.eth"`);
-const amountArg = z
-  .string()
-  .regex(/^\d+(\.\d+)?$/, { message: 'use a decimal string such as "0.5"' })
-  .describe('Amount in human units as a decimal string, e.g. "0.5"');
 
 /** An amount for display; allowances at or above Permit2's maximum read as unlimited. */
 function amountText(amount: bigint, decimals: number): string {

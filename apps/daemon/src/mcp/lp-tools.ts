@@ -7,14 +7,10 @@ import {
   prepareRemove,
 } from "../actions/liquidity.ts";
 import { submitPrepared } from "../actions/runner.ts";
+import { amountArg, chainArg } from "./args.ts";
 import { positionsView } from "./positions.ts";
 import { defineTool, summary, type Tool } from "./registry.ts";
 import { actionView } from "./views.ts";
-
-const chainArg = z
-  .string()
-  .optional()
-  .describe("Chain profile id from list_chains. Defaults to the active chain.");
 
 const getPositions = defineTool({
   name: "get_positions",
@@ -35,9 +31,6 @@ const getPositions = defineTool({
   },
 });
 
-const amountArg = z
-  .string()
-  .regex(/^\d+(\.\d+)?$/, { message: 'use a decimal string such as "0.5"' });
 const versionArg = z
   .enum(["v3", "v4"])
   .describe(

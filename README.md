@@ -262,10 +262,10 @@ The line ranges below are for this commit.
 
 **Agent tools** ([`apps/daemon/src/mcp/tools.ts`](apps/daemon/src/mcp/tools.ts))
 
-- [`find_pools` L143–L197](apps/daemon/src/mcp/tools.ts#L143-L197)
-- [`get_quote` L199–L214](apps/daemon/src/mcp/tools.ts#L199-L214)
-- [`get_price_history` L216–L244](apps/daemon/src/mcp/tools.ts#L216-L244)
-- [`prepare_swap` L339–L363](apps/daemon/src/mcp/tools.ts#L339-L363)
+- [`find_pools` L136–L190](apps/daemon/src/mcp/tools.ts#L136-L190)
+- [`get_quote` L192–L207](apps/daemon/src/mcp/tools.ts#L192-L207)
+- [`get_price_history` L209–L237](apps/daemon/src/mcp/tools.ts#L209-L237)
+- [`prepare_swap` L332–L356](apps/daemon/src/mcp/tools.ts#L332-L356)
 - [`get_positions`, `check_pool` and the liquidity prepare tools](apps/daemon/src/mcp/lp-tools.ts)
 - The wallet tools: [`apps/daemon/src/mcp/wallet-tools.ts`](apps/daemon/src/mcp/wallet-tools.ts), built by [`apps/daemon/src/actions/wallet.ts`](apps/daemon/src/actions/wallet.ts)
 
