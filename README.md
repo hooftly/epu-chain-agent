@@ -182,6 +182,8 @@ Each connection is added in **Settings → Connections**. The status line there 
 
   For a hosted endpoint, add its base URL, a label and an optional key in Settings → Connections.
 
+A subscription conversation runs the CLI's default model unless you pick another in **New conversation**: `fable`, `opus`, `sonnet` or `haiku` for Claude Code, and the models Codex lists for your account.
+
 ## Demo on a mainnet fork
 
 1. Start the daemon (above) and leave it running.

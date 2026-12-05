@@ -94,6 +94,8 @@ export function scriptedHarness(id: "claude-code" | "omp" = "claude-code"): Harn
       meetsMinimum: true,
       signedIn: true,
     }),
+    // What a subscription may pick; the scripted Harness runs no model either way.
+    models: async () => ["fable", "opus", "sonnet", "haiku"],
     async start(o) {
       const events = new EventQueue();
       const connect = upstream({
