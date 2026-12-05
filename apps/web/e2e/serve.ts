@@ -1,14 +1,14 @@
 // The daemon for the Playwright smoke test: a mainnet fork in anvil, a funded fork-only wallet,
-// the built UI, and a scripted Harness. Needs ETH_MAINNET, UNISWAP_API_KEY and anvil.
+// the built UI, and a scripted Harness. Needs ETH_MAINNET and anvil. A fork swaps through the
+// direct route, so no Trading API key is set.
 import { join } from "node:path";
 import { PASSWORD, startDaemon } from "../../daemon/test/helpers.ts";
 import { scriptedHarness } from "./scripted-harness.ts";
 
 const upstream = process.env.ETH_MAINNET;
-const apiKey = process.env.UNISWAP_API_KEY;
 const anvil = Bun.which("anvil");
-if (!upstream || !apiKey || !anvil) {
-  console.error("the smoke test needs ETH_MAINNET, UNISWAP_API_KEY and anvil");
+if (!upstream || !anvil) {
+  console.error("the smoke test needs ETH_MAINNET and anvil");
   process.exit(1);
 }
 const port = Number(process.env.EPU_E2E_PORT ?? 4987);
@@ -45,7 +45,6 @@ const { address } = await h.app.wallet.setup({
 await h.app.wallet.login(PASSWORD);
 await h.app.wallet.vault().set("rpc.mainnet-fork", forkUrl);
 await h.app.wallet.vault().set("rpc.mainnet", upstream);
-await h.app.wallet.vault().set("uniswap.tradingApiKey", apiKey);
 await h.app.activate("mainnet-fork", "ui");
 await rpc("anvil_setBalance", [address, "0x8AC7230489E80000"]); // 10 ETH
 // The browser signs in itself.

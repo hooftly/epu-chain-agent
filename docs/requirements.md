@@ -197,7 +197,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 1. THE Daemon SHALL provide a portfolio Tool. It SHALL return the active account's native and ERC-20 balances on a chain, with USD values and a total. It SHALL name the assets it counts.
 2. Every valuation SHALL state its price source and block number.
 3. THE Daemon SHALL provide a swap quote Tool that uses the Uniswap Trading API with the user's API key.
-4. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE swap quote Tool SHALL quote onchain through the Chain Profile's Uniswap v3 quoter. It SHALL consider every v3 pool for the pair and routes through the wrapped native token. Uniswap v4 pools are deferred.
+4. *(Should)* WHEN no Trading API key is configured, the Trading API does not support the chain, or the chain is a fork, THE swap quote Tool SHALL quote onchain through the Chain Profile's Uniswap v3 quoter. It SHALL consider every v3 pool for the pair and routes through the wrapped native token. Uniswap v4 pools are deferred.
 5. THE Daemon SHALL provide token lookup by symbol or address, and pool lookup for a token pair.
 6. THE Daemon SHALL provide price history for a token pair over a selectable window.
 7. *(Should)* THE Daemon SHALL list the account's Uniswap v3 and v4 liquidity positions with their range, in-range status, amounts, fees and value, as Requirement 24 describes.
@@ -221,7 +221,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 4. A Pending Action SHALL expire after a set time, and SHALL NOT be signed after it expires.
 5. Prepare Tools SHALL NOT sign or broadcast.
 6. A Pending Action SHALL settle entirely onchain in the transactions it contains. Prepare Tools SHALL NOT create off-chain orders, such as signed intents that a third party fills later.
-7. *(Should)* WHEN no Trading API key is configured, or the Trading API does not support the chain, THE prepare-swap Tool SHALL build the swap itself from the onchain quote (10.4). It SHALL use only the Universal Router commands and approvals the decoder already accepts, and the swap SHALL pass the same simulation and Policy checks as one from the Trading API.
+7. *(Should)* WHEN no Trading API key is configured, the Trading API does not support the chain, or the chain is a fork, THE prepare-swap Tool SHALL build the swap itself from the onchain quote (10.4). It SHALL use only the Universal Router commands and approvals the decoder already accepts, and the swap SHALL pass the same simulation and Policy checks as one from the Trading API.
 8. IF an onchain quote returns more than 5% less value than it takes, valued at the 30-minute TWAP, or either side cannot be valued at the TWAP, THEN THE Daemon SHALL refuse to quote or prepare it, because the pool may be thin or pushed off price.
 9. Every quote and Pending Action SHALL say whether its route came from the Trading API or from the Daemon's own onchain quote.
 
@@ -429,8 +429,8 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
    - collect a position's fees.
    THE Daemon SHALL build these transactions itself. On v3, the native asset is used as the wrapped native token.
 6. A liquidity action SHALL pay the position NFT, every withdrawal and every fee claim only to the active account. THE Policy SHALL refuse any other recipient, even with the owner's approval.
-7. Minimum amounts SHALL follow the Policy's maximum slippage. THE Daemon SHALL refuse to open or add to a position while the pool's price is more than 2% from the 30-minute TWAP of the pair's deepest v3 pool, or when the pair has no v3 pool to check against.
-8. Opening, adding to, removing and collecting from positions SHALL NOT count toward the per-transaction and daily caps. Autopilot MAY approve them within the rest of the Policy.
+7. Minimum amounts SHALL follow the Policy's maximum slippage. Before opening or adding to a position, THE Daemon SHALL quote the pair both ways for the deposit's value, from the source a swap would use, and SHALL refuse the deposit when the pool's price is further from the middle of those quotes than the pool's fee plus the Policy's maximum slippage, or when the pair cannot be quoted. THE Daemon SHALL provide a read tool that makes the same check for a pool and deposit size without preparing anything, and reports the pool's price, the market price, the band, the pool's reserves and liquidity, and the deposit's share of the pool.
+8. Opening, adding to, removing and collecting from positions SHALL NOT count toward the per-transaction and daily caps. Autopilot MAY approve them within the rest of the Policy. THE Policy SHALL have an Autopilot deposit limit, by default $1,000 in 24 hours: Autopilot SHALL NOT sign an opening or addition that would take the deposits signed in the last 24 hours, the owner's included, above it, or one that cannot be valued. Such a deposit SHALL wait for the owner, who MAY approve it. Raising the limit is a Loosening Change. Removing and collecting SHALL NOT be limited.
 9. THE position managers SHALL be allowed contracts. Settings SHALL let the owner allow or remove each of the Chain Profile's Uniswap contracts; allowing one is a Loosening Change.
 10. *(Should)* THE Daemon SHALL provide a Prepare Tool that rebalances a position: remove it, swap to the ratio the new range needs, and open the new range, shown and approved as one action. Nothing SHALL rebalance on its own.
 11. v2 pools and v4 pools with hooks SHALL NOT be used for liquidity actions. A v4 position in a pool with hooks SHALL be listed but not changed.

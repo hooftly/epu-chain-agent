@@ -28,6 +28,11 @@ const EXPECTED = [
   "prepare_revoke",
   "prepare_wrap",
   "get_positions",
+  "check_pool",
+  "prepare_open_position",
+  "prepare_add_liquidity",
+  "prepare_remove_liquidity",
+  "prepare_collect_fees",
   "pause_autopilot",
 ];
 
@@ -41,6 +46,10 @@ describe("Property 3: no tool can approve or sign", () => {
       "prepare_contract_call",
       "prepare_revoke",
       "prepare_wrap",
+      "prepare_open_position",
+      "prepare_add_liquidity",
+      "prepare_remove_liquidity",
+      "prepare_collect_fees",
     ]);
     expect(TOOLS.filter((t) => t.tier === "tighten").map((t) => t.name)).toEqual([
       "pause_autopilot",

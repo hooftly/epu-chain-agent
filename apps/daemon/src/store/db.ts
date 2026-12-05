@@ -467,4 +467,17 @@ export class Store {
       .get(since);
     return row?.total ?? 0;
   }
+
+  /**
+   * USD value of liquidity deposits broadcast since `since`, for the Autopilot deposit limit:
+   * the `depositUsd` of each deposit's last submitted step, counted as `spentSince` counts.
+   */
+  depositedSince(since: number): number {
+    const row = this.db
+      .query<{ total: number | null }, [number]>(
+        "SELECT sum(json_extract(detail, '$.depositUsd')) AS total FROM activity WHERE type = 'action.submitted' AND at >= ?",
+      )
+      .get(since);
+    return row?.total ?? 0;
+  }
 }

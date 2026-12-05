@@ -100,6 +100,8 @@ export interface ChainView {
   explorer: string;
   nativeSymbol: string;
   router: { version: string; address: string };
+  /** The profile's Uniswap contracts, which the Policy may allow. */
+  contracts?: { name: string; address: string }[];
   active: boolean;
   rpcSet: boolean;
 }

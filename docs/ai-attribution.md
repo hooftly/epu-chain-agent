@@ -49,3 +49,4 @@ The specification follows these decisions by the project owner, in order:
 11. Let users without a Trading API key swap too: use the Trading API when a key is set, and otherwise quote Uniswap pools onchain and build the swap in the app.
 12. Show the whole portfolio on its own page, linked from the left column, and make the wallet panel say when it lists only some holdings, with a button to that page.
 13. Give the agent wallet tools with `cast`'s abilities: reads, sends, wraps, revokes and contract calls. Sends may go to other addresses; Autopilot sends only to an address book the owner keeps. A contract call always waits for the owner.
+14. Let the agent manage Uniswap liquidity positions on v3 and v4. The app builds the transactions itself, and deposits into positions do not count toward the spending caps.

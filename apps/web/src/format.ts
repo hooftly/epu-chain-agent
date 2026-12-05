@@ -102,6 +102,8 @@ export const VIOLATIONS: Record<string, string> = {
   outputBelowMinimum: "The simulated output is below the quoted minimum.",
   perTxCapExceeded: "Above your per-transaction limit.",
   dailyCapExceeded: "Above your daily limit.",
+  depositLimitExceeded:
+    "Above what Autopilot may deposit into liquidity in a day, so it waits for you.",
   valuationUnavailable: "No reliable price to value this against your limits.",
   expired: "The action has expired.",
   foreignApproval: "The simulation shows an approval to an unknown spender.",
@@ -115,9 +117,7 @@ export const SAFETY: ReadonlySet<string> = SAFETY_VIOLATIONS;
 
 /** Who routed a swap, for the approval card. Actions stored before the field existed came from the API. */
 export function quotedBy(source: "tradingApi" | "direct" | undefined): string {
-  return source === "direct"
-    ? "This app, from Uniswap v3 pools onchain (no Trading API key)"
-    : "Uniswap Trading API";
+  return source === "direct" ? "This app, from Uniswap v3 pools onchain" : "Uniswap Trading API";
 }
 
 /**

@@ -332,18 +332,26 @@ function tx(profile: ChainProfile, from: Address, to: Address, data: Hex, value 
  * from the chain: a reset to zero when an allowance to Permit2 is set but too small (USDT and
  * similar tokens refuse to change a non-zero allowance), an unlimited approval of Permit2 as the
  * Trading API's check_approval gives, and a Permit2 allowance to the router for exactly `amount`
- * when the current one is smaller or ends before the router deadline.
+ * when the current one is smaller or ends before the router deadline. `spender` replaces the
+ * router, as the v4 PositionManager does when it takes a position's tokens through Permit2.
  */
 export async function directApprovals(
   client: PublicClient,
   profile: ChainProfile,
-  i: { account: Address; token: Address; amount: bigint; deadline: bigint; now: bigint },
+  i: {
+    account: Address;
+    token: Address;
+    amount: bigint;
+    deadline: bigint;
+    now: bigint;
+    spender?: Address;
+  },
 ): Promise<TxRequest[]> {
   if (isNative(i.token)) return [];
   if (i.amount > MAX_UINT160)
     throw new AppError("BadRequest", "the amount is too large for Permit2");
   const permit2 = profile.uniswap.permit2;
-  const router = profile.uniswap.universalRouter.address;
+  const router = i.spender ?? profile.uniswap.universalRouter.address;
   const [toPermit2, [permitted, expiration]] = await Promise.all([
     client.readContract({
       address: i.token,

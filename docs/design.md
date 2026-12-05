@@ -230,7 +230,7 @@ The Daemon binds `127.0.0.1:4870` by default (configurable) (Req 1.1). It reject
 | `POST /api/actions/:id/reject` | none | no | rejects one action | 12.2 |
 | `GET/PUT /api/owner/secrets/:name` | owner token | – | write-only; GET returns `{set: true, hint: "…a1f"}` | 3.4 |
 | `GET/POST /api/owner/keystores` | owner token | – | list, create, import key, import from the Foundry directory | 4 |
-| `GET/PUT /api/owner/chains` | owner token | adding a chain is loosening | Chain Profiles | 2 |
+| `GET/PUT /api/owner/chains` | owner token | adding a chain is loosening | Chain Profiles, each with the Uniswap contracts Settings can allow | 2, 24.9 |
 | `GET/POST /api/owner/conversations` | owner token | – | list and create (with a Model Connection) | 6.7, 9.4 |
 | `POST /api/owner/conversations/:id/messages` | owner token | – | sends user text to the Harness | 9 |
 | `POST /api/owner/conversations/:id/interrupt` | owner token | – | interrupts the Harness turn | 9 |
@@ -423,7 +423,7 @@ A contract call is decoded with `decodeContractCall`, from the signature stored 
 6. Build the steps in order: `cancel?`, `approval?`, `permitTransaction?`, `swap`.
 7. Simulate the steps as a bundle and store the Pending Action.
 
-**Building a swap without a key** (the direct route, Req 11.7). The Trading API is used when a key is set and the profile's `uniswap.tradingApi` is true; otherwise the Daemon routes the swap itself:
+**Building a swap without a key** (the direct route, Req 11.7). The Trading API is used when a key is set, the profile's `uniswap.tradingApi` is true and the profile is not a fork; otherwise the Daemon routes the swap itself. A fork always uses the direct route because the Trading API routes against live mainnet, and a fork drifts from mainnet as soon as anything trades on it: a route through a pool whose state has changed, or a hooked pool that depends on time, can revert on the fork though it would fill on mainnet.
 1. Resolve the tokens and the slippage as above. Native ETH swaps through the wrapped native token.
 2. `quoteDirect` picks the path with the most output (exact input) or the least input (exact output). QuoterV2 does not revert when an exact-input swap runs out of liquidity; it quotes the part that fills, and a minimum set from that part would let the swap leave the rest unswapped. So a route where any hop's price ends at the swap's price limit (TickMath's bound, one step in) is dropped. The quoter calls go to Multicall3's `aggregate3` in one `eth_call`, not through viem's multicall, which reads some RPC errors as reverts. If every path reverts, no v3 route can fill the amount (`UnavailableOnChain`). If the call itself fails, the error says the RPC did not answer (`UpstreamError`) and leaves out the RPC's own error text, which can carry its URL. A fork profile's RPC timeout is 60 seconds instead of 10, since a fresh fork loads the state a large quote touches from its upstream. `minimumOut` is `amountOut × (1 − slippage)`, rounded up; `maximumIn` is `amountIn × (1 + slippage)`, rounded down.
 3. Value both sides at the 30-minute TWAP. If the output is worth more than 5% less than the input, refuse (Req 11.8). If either side cannot be valued (no TWAP, or the read failed), refuse too: the Policy values only the input, so a missing output value would leave the output unchecked.
@@ -487,6 +487,60 @@ v4 `PositionInfo` is packed: the subscriber flag in the low 8 bits, `tickLower` 
 
 **Valuing positions.** Amounts and fees are valued like holdings, at Uniswap v3 spot prices against the reference stablecoin at the same block. The portfolio total adds the positions' value to the wallet's.
 
+### Liquidity actions (`packages/uniswap/src/lp.ts`, `apps/daemon/src/actions/liquidity.ts`; Req 24.5–24.9, 24.11)
+
+```ts
+// lp.ts — calldata for the two position managers. Every call pays only `recipient`/`owner`.
+export function v3MintData(p): Hex;      // NonfungiblePositionManager.mint, value 0 (paid in the wrapped native token)
+export function v3IncreaseData(p): Hex;  // increaseLiquidity
+export function v3RemoveData(p): Hex;    // collect alone when liquidity is 0, else multicall [decreaseLiquidity, collect]
+export function v4MintData(p): { data: Hex; value: bigint };      // modifyLiquidities: MINT_POSITION, SETTLE_PAIR[, SWEEP]
+export function v4IncreaseData(p): { data: Hex; value: bigint };  // INCREASE_LIQUIDITY, CLOSE_CURRENCY ×2[, SWEEP]
+export function v4RemoveData(p): Hex;    // DECREASE_LIQUIDITY, TAKE_PAIR; liquidity 0 collects fees only
+export function v3Approvals(c, p, i): Promise<TxRequest[]>;   // exact ERC-20 approval to the v3 position manager, reset to 0 first if one is set
+
+// liquidity.ts (Daemon)
+export type RangeRequest = { min: number; max: number } | { percent: number } | "full";
+export function prepareOpen(app, { tokenA, tokenB, version, feePct?, range, amountA?, amountB? }, sessionId);
+export function prepareAdd(app, { version, positionId, token, amount }, sessionId);
+export function prepareRemove(app, { version, positionId, percent: number | null }, sessionId);  // null: collect only
+```
+
+**Decoding.** `decodeStep` gives a `liquidity` step for a call to either position manager, and only for these exact shapes. Anything else is a plain contract call, which the liquidity Policy refuses.
+- v3: `mint`, `increaseLiquidity`, `collect`, or a `multicall` of `decreaseLiquidity` then `collect` on the same token ID, with no value.
+- v4: `modifyLiquidities` with one of three action lists:
+  - `MINT_POSITION, SETTLE_PAIR`, plus `SWEEP` of the native asset to the account when paying it;
+  - `INCREASE_LIQUIDITY, CLOSE_CURRENCY, CLOSE_CURRENCY`, plus the same `SWEEP`;
+  - `DECREASE_LIQUIDITY, TAKE_PAIR`.
+- The encoding must be canonical and `hookData` empty.
+- The step records the op, the version, the manager, the token ID, the pair, the hooks, the liquidity, every address paid (`recipients`) and the value.
+
+**Sizing a deposit.** The pool is the v3 or hookless v4 pool for the pair at the fee asked. Otherwise it is the v3 pool holding the most of both tokens (`deepestByReserves`, the largest product of its two balances; in-range liquidity is not used, since a narrow position at the current price inflates it cheaply), or the v4 pool with the most liquidity.
+- Minimum and maximum prices are prices of `tokenA` in `tokenB`. A percentage is taken either side of the current price. The range is rounded to the pool's tick spacing, and is at least one spacing wide.
+- With one amount, the other is what the range needs at the current price.
+- On v4, the liquidity is the smallest that both amounts afford anywhere in the slippage band. The maximum amounts are what that liquidity could cost anywhere in the band (`sqrtPriceBounds` and `maxAmountsForLiquidity`), so v4 deposits have maximums and no minimums.
+- On v3, the desired amounts are the given ones. The minimums are what the deposit takes at the edges of the band (`minAmountsForDesired`).
+- A withdrawal's minimums are `minAmountsForLiquidity` at the edges of the band.
+- The balance is checked first. Too little WETH for a v3 deposit suggests `prepare_wrap`.
+
+**The market check** (`checkMarket`). A deposit is traded against at the pool's price, so a pool that is stale or pushed off price would sell the deposit at the wrong price as soon as arbitrage reaches it. Slippage cannot catch this: it bounds how far the price moves after it is read, not whether it was right.
+- Before opening or adding, the pair is quoted both ways for the deposit's whole value, from the source a swap would use (`marketQuote`: the Trading API on mainnet with a key, the direct route otherwise and always on a fork).
+- The market price is the middle (geometric mean) of the price selling token0 fetches and the price buying it costs.
+- The pool's price must be within the pool's fee plus the Policy's maximum slippage of it. A pool sits off the market by about its fee before arbitrage pays, and a deposit may be off by no more than a swap may slip.
+- Otherwise, or when the pair cannot be quoted, the request is refused with both prices. The card shows the market price, the band and who quoted it.
+- **Why the middle.** Requiring the pool between the two quotes fails whenever a thin pool lags the market: it offers a better price one way for a small amount, and the quotes cross. A pushed pool pulls one quote with it, so the middle moves half as far as the pool, and a push of up to twice the tolerance can pass. The Autopilot deposit limit bounds what that can cost. Quoting the whole value means a push must hold at least that much to carry the quote.
+- **A pool pushed far enough** to fill one quote for the deposit's whole value at its own price drags the middle with it, so every pool for the pair, the honest ones too, is refused until arbitrage closes the gap. This fails safe. On a fork nothing arbitrages, so the fork test checks the deep pool before pushing the thin one.
+- **One pool, no independent price.** When a pair trades in one pool only, both quotes come from that pool, so the check cannot tell whether it is on price; slippage and the deposit limit are then the only bounds.
+- `check_pool` runs the same check for a pool and a deposit size without preparing anything, so the agent can pick a fee tier or explain a refusal before proposing.
+- A price moved after preparing is bounded by the slippage band, as before.
+- The card also shows the deposit's share of the pool's liquidity at the current price.
+
+**Positions changed.** `ownedPosition` refuses a position the account does not own, a closed one, and a v4 position in a pool with hooks. Removing 100% leaves an empty position, which then counts as closed.
+
+**Approvals.** A v3 deposit approves the v3 position manager for exactly the desired amount of each token. A v4 deposit uses the swap's Permit2 path with the v4 PositionManager as the Permit2 spender. The native asset needs none. The simulation's expected spenders follow the action: the v3 position manager for an ERC-20 approval in a v3 action, and the v4 PositionManager for a Permit2 approval in a v4 action.
+
+**Minted IDs.** After a v4 mint confirms, `execute` reads the PositionManager's `Transfer(0, account, id)` log and saves the ID under `positions.v4.<profileId>.<account>`.
+
 ### Simulation (`apps/daemon/src/actions/simulate.ts`)
 
 ```ts
@@ -502,7 +556,7 @@ export function simulateBundle(c: Client, from: Address, steps: TxRequest[]): Pr
 // validation: false; deltas from ERC-20 Transfer logs and the synthetic ETH transfer logs.
 ```
 
-**Approvals the simulation reports.** These are ERC-20 `Approval` and Permit2 `Approval` logs from the account, and `ApprovalForAll(account, operator, true)`. An approval of zero is a revoke and is never foreign. The expected spenders are Permit2 for an ERC-20 approval and the pinned router for a Permit2 approval. Any other spender, and any NFT operator approval, is listed in `foreignApprovals`.
+**Approvals the simulation reports.** These are ERC-20 `Approval` and Permit2 `Approval` logs from the account, and `ApprovalForAll(account, operator, true)`. An approval of zero is a revoke and is never foreign. The expected spenders are Permit2 for an ERC-20 approval and the pinned router for a Permit2 approval; a liquidity action expects its position manager instead (see Liquidity actions). Any other spender, and any NFT operator approval, is listed in `foreignApprovals`.
 
 ### Policy engine (`packages/policy`, pure, no I/O)
 
@@ -513,9 +567,10 @@ export interface Policy {
   paused: boolean;
   allowedChains: string[];                         // profile ids
   allowedTokens: Record<string, Address[]>;        // per profile id
-  allowedContracts: Record<string, Address[]>;     // defaults: router, Permit2, wrappedNative
+  allowedContracts: Record<string, Address[]>;     // defaults: router, Permit2, wrappedNative, position managers
   perTxCapUsd: number;
   dailyCapUsd: number;
+  autopilotDepositDailyUsd: number;                // liquidity deposits Autopilot may sign a day; default 1000
   maxSlippageBps: number;
   autoLockMinutes: number | null;
   recipients: { address: Address; label: string }[];  // the Address Book; [] when unset
@@ -525,7 +580,9 @@ export type Intent =                                // what the action claims to
   | { kind: "wrap" | "unwrap"; amount: bigint }
   | { kind: "send"; token: Address; recipient: Address; amount: bigint }
   | { kind: "call"; target: Address; value: bigint }
-  | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" };
+  | { kind: "revoke"; token: Address; spender: Address; via: "erc20" | "permit2" }
+  | { kind: "liquidity"; op: "open" | "add" | "remove" | "collect"; version: "v3" | "v4"; manager: Address;
+      tokenId: bigint | null; token0: Address; token1: Address; amount0Max: bigint; amount1Max: bigint };
 export interface PolicyStep { to: Address; decoded: DecodedStep }  // the transaction's real target, checked against its kind
 export interface PolicyInput {
   policy: Policy; profile: ChainProfile; account: Address; now: number;
@@ -533,11 +590,14 @@ export interface PolicyInput {
   sim: SimResult;
   outflowUsdTwap: number | null;                   // value counted toward the caps; null → TWAP unavailable
   spentLast24hUsd: number;
+  depositUsd?: number | null;                      // a liquidity deposit's quoted value; missing or null → unvalued
+  depositedLast24hUsd?: number;                    // deposits submitted in the last 24 hours
+  positionOwner?: Address | null;                  // ownerOf(tokenId) for a liquidity action; null → unreadable
 }
 export type Violation =
   | "chainNotAllowed" | "contractNotAllowed" | "tokenNotAllowed" | "unexpectedSpender"
   | "simulationFailed" | "unexpectedOutflow" | "outputBelowMinimum" | "perTxCapExceeded"
-  | "dailyCapExceeded" | "valuationUnavailable" | "expired" | "foreignApproval"
+  | "dailyCapExceeded" | "depositLimitExceeded" | "valuationUnavailable" | "expired" | "foreignApproval"
   | "unexpectedRecipient" | "recipientNotSaved" | "ownerApprovalOnly";
 export function evaluate(i: PolicyInput): { ok: boolean; violations: Violation[] };
 export function isTightening(prev: Policy, next: Policy): boolean;
@@ -565,6 +625,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 | send | one `nativeTransfer` to `recipient`, or one `erc20Transfer` of `token` to `recipient`, for `amount` | `token`, up to `amount` | `amount` at the TWAP |
 | call | one `contractCall` to `target` carrying `value` | any token | every outflow at the TWAP; unvalued if any outflow has no TWAP |
 | revoke | one `erc20Approve(spender, 0)` on `token`, or one `permit2Approve(token, spender, 0, …)` | none | nothing |
+| liquidity | approvals of the pair's tokens to the expected spender (open and add only), then one `liquidity` step on the profile's position manager for `version` | open, add: `token0` up to `amount0Max`, `token1` up to `amount1Max`; remove, collect: none | nothing |
 
 - A step that does not match its intent's target, token or amount gives `contractNotAllowed`. A transfer to anyone but `recipient` gives `unexpectedRecipient`. Both are safety violations.
 - A send's token must be allowed. A send to an address that is not in the Address Book gives `recipientNotSaved`.
@@ -572,6 +633,13 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 - A call always gives `ownerApprovalOnly`, so Autopilot never signs one. Its target need not be in `allowedContracts`, since the owner approves it by hand. A call that grants an approval is still blocked by `foreignApproval`.
 - What the owner approves for a call is its simulated balance changes. Before signing, `worseThanApproved` compares the fresh simulation with the approved one: no token may leave in a larger amount, or arrive in a smaller one, beyond the Policy's maximum slippage, and no NFT may leave that was not shown. Otherwise the call is refused and must be prepared again.
 - A send or call target need not be in `allowedContracts`. Tokens are governed by `allowedTokens`.
+- A liquidity action's manager must be the profile's position manager for its version and be in `allowedContracts`. Its one `liquidity` step must match the intent's op, token ID and pair, with no hooks. An ERC-20 approval may go only to the v3 position manager or to Permit2, and a Permit2 approval only to the v4 PositionManager, each for one of the pair's tokens and only when opening or adding. Anything else gives `contractNotAllowed` or `unexpectedSpender`.
+- Every address a liquidity step pays must be the account, and for an existing position `positionOwner` must be the account; otherwise `unexpectedRecipient`. Anyone may add to a v3 position, so this keeps an agent from depositing into someone else's. The owner is read again in the check before signing, and a failed read counts as another owner.
+- Both tokens of a liquidity action must be allowed. It counts nothing toward the caps, because the liquidity stays the account's; Autopilot may sign it within the rest of the Policy.
+- An ERC-20 approval to the v3 position manager, and a Permit2 approval to the v4 PositionManager, may each cover at most the deposit's maximum of that token (or reset to zero). The ETH a liquidity step sends may be at most the deposit's native maximum, and nothing when removing or collecting. Otherwise `contractNotAllowed`. The ERC-20 approval to Permit2 itself stays unlimited, as for swaps.
+- **The Autopilot deposit limit.** A deposit is not spending, but one into a pool priced wrongly loses part of its value to arbitrage, and Autopilot could repeat it. So `depositUsd + depositedLast24hUsd` above `autopilotDepositDailyUsd` gives `depositLimitExceeded`, and an unvalued deposit `valuationUnavailable`. Neither is a safety violation, so the deposit waits for the owner, who may approve it. Removing and collecting are never limited.
+  - `depositUsd` is the value of the deposit's maximum amounts, each quoted into the reference stablecoin from the source a swap would use (`depositValueUsd`), so no pool TWAP is involved.
+  - Each deposit's value is logged with its last submitted step, and `depositedSince` adds them up. Every deposit counts, the owner's too, as for spending, so the limit errs toward asking.
 
 **Known limits of the wallet tools.**
 - Gas is not capped or counted toward the caps. Autopilot signs only sends, wraps, unwraps and revokes of allowed tokens and recipients, so an agent cannot point it at a contract of its choosing.
@@ -650,9 +718,10 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `get_portfolio` | read | `{ chain? }` | balances, spot USD, total, block, price source, the assets counted (`tracked`) | 10.1–10.2 |
 | `find_token` | read | `{ query, chain? }` | matches from profile tokens, or `symbol()` and `decimals()` for an address | 10.5 |
 | `find_pools` | read | `{ tokenA, tokenB, chain? }` | v3 pools with fee and liquidity; v4 pools without hooks with fee, tick spacing, liquidity and pool ID | 10.5, 24.3 |
-| `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key | 10.3–10.4, 11.9 |
+| `get_quote` | read | `{ tokenIn, tokenOut, amount, side }` | quote summary with its source: the Trading API, or the direct route without a key or on a fork | 10.3–10.4, 11.9 |
 | `get_price_history` | read | `{ base, quote?, window: "1h"\|"24h"\|"7d"\|"30d" }` | 48 samples `{ block, timestamp, price }`, pool, source | 10.6 |
 | `get_positions` | read | `{ chain?, v4Ids? }` | v3 and v4 positions: pair, fee, price range, in range or not, amounts, uncollected fees, USD value, block; closed positions counted | 10.7, 24.1–24.2 |
+| `check_pool` | read | as `prepare_open_position`, with `range` optional (5% either side) | the pool and its price, the market price and band for the deposit's value and who quoted it, whether the pool is within it, the v3 pool's reserves, its liquidity, and the deposit's range, amounts and share of the pool; nothing is prepared | 24.7 |
 | `show_chart` | read | `{ kind: "allocation"\|"price_history"\|"quote_breakdown"\|"position_range", params }` | ChartSpec computed by the Daemon | 15 |
 | `get_pending_action` | read | `{ id }` | status, summary, violations, tx hashes | 11, 12 |
 | `list_activity` | read | `{ limit? }` | recent entries | 16 |
@@ -666,6 +735,10 @@ The MCP server registers only the `read`, `prepare` and `tighten` tiers.
 | `prepare_contract_call` | prepare | `{ to, signature?, args?, data?, value? }` | Pending Action id and summary; always waits for the owner | 23.2, 23.6–23.7 |
 | `prepare_revoke` | prepare | `{ token, spender, via? }` | Pending Action id and summary | 23.2, 23.8 |
 | `prepare_wrap` | prepare | `{ direction: "wrap"\|"unwrap", amount }` | Pending Action id and summary | 11, 23.8 |
+| `prepare_open_position` | prepare | `{ tokenA, tokenB, version, feePct?, range, amountA?, amountB? }`; `range` is `{ min, max }`, `{ percent }` or `"full"` | Pending Action id and summary: pool, ticks, prices, amounts with maximums and minimums, the market price checked against, the deposit's share of the pool | 24.5–24.8 |
+| `prepare_add_liquidity` | prepare | `{ version, positionId, token, amount }` | Pending Action id and summary | 24.5–24.8 |
+| `prepare_remove_liquidity` | prepare | `{ version, positionId, percent }` | Pending Action id and summary, with fees collected | 24.5–24.8 |
+| `prepare_collect_fees` | prepare | `{ version, positionId }` | Pending Action id and summary | 24.5–24.8 |
 | `pause_autopilot` | tighten | `{ reason }` | new status | 13.4 |
 
 ```ts
@@ -819,7 +892,7 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - Chains;
   - Secrets (write-only fields);
   - Keystores (create, import key, import from Foundry);
-  - Policy (loosening asks for the password inline), including the Address Book: add an address with a label (a Loosening Change) or remove one;
+  - Policy (loosening asks for the password inline), including the Address Book: add an address with a label (a Loosening Change) or remove one; and, for each allowed chain, the Chain Profile's Uniswap contracts (Universal Router, Permit2, the wrapped native token, both position managers) as checkboxes, where allowing one is a Loosening Change (Req 24.9);
   - Connections (OpenAI-compatible sources, Anthropic key).
 - **Activity view:** filterable by type.
 - **Portfolio page** (Req 22). It reads `GET /api/owner/portfolio`, the same read as the panel, and reloads when an action is confirmed. A **Positions** section (Req 24.4) lists each liquidity position with its pair, fee, a range bar marking the current price, an in-range or out-of-range badge, amounts, fees and value; the total adds them. An input saves a v4 position ID the App did not mint.
@@ -829,8 +902,9 @@ The shim is a stdio MCP server built with the MCP SDK. It forwards `tools/list` 
   - A note naming the tracked assets (`tracked` in the portfolio read): the native asset and the Chain Profile's tokens. Other tokens in the wallet are not counted, and the note says so.
   - It opens in the main area. A **Back** button returns to the view it was opened from.
 - **Approval card:**
-  - a title for its kind: a swap, a wrap or unwrap, a send with its recipient's Address Book label or a "not saved" mark and a contract mark, a contract call with its function, or a revoke;
-  - each decoded step in plain words;
+  - a title for its kind: a swap, a wrap or unwrap, a send with its recipient's Address Book label or a "not saved" mark and a contract mark, a contract call with its function, a revoke, or a liquidity action with its pool;
+  - for a liquidity action, the range bar, the deposit or withdrawal with its maximums and minimums, fees collected, the market price the pool was checked against and the deposit's share of the pool, that it pays only the account, and that it counts nothing toward the caps;
+  - each decoded step in plain words, naming the Chain Profile's contracts;
   - the simulated deltas;
   - the router address and version;
   - expiry countdown;
@@ -910,7 +984,7 @@ When `EPU_CHAIN_ASSETS_DIR` names such a folder, the Daemon reads all five from 
    - Otherwise the script signs in with the wallet password. If the active Keystore is not fork-only, it asks before creating `demo-fork` with the same password, or before switching to an existing fork-only Keystore. Saying no stops the script with nothing changed. The owner can switch back in Settings → Keystores.
 3. **Point the App at the fork.**
    - Store the fork's loopback URL as `rpc.mainnet-fork`.
-   - If the Trading API key is not set, offer a hidden prompt for it; it can be skipped.
+   - If the Trading API key is not set, offer a hidden prompt for it; it can be skipped. Mainnet swaps use it; the fork always swaps through the direct route.
    - Fund the account with `anvil_setBalance` (10 ETH, or `--eth N`).
    - Activate `mainnet-fork`.
 4. **Print the next steps.** These are the App's URL, the funded address and a few prompts to try. Nothing secret is printed.
@@ -1038,10 +1112,10 @@ The test runner is `bun test`. Property tests use `fast-check`.
 | Onchain reads | `packages/uniswap/test/onchain.fork.test.ts` | Anvil fork, gated on the RPC | 10.1, 10.6, P14 |
 | Keystore and vault | `packages/chain/test/keystore.test.ts` | unit + `cast` cross-check | P11, 3.1 |
 | Token confinement | `apps/daemon/test/auth.test.ts` | route matrix | P2, P3 |
-| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, the password and the private key. Then run owner routes, every tool, approve error paths, both relays against upstreams that echo the key, and a launch of every Harness for every source kind (a fake binary in `test/fixtures` that records its arguments, environment and visible files and calls the relay). Scan every response, record, log line, launch and file on disk. With a mainnet RPC and Trading API key, a real fork swap runs through a canary-keyed RPC URL and Trading API key and is scanned too | P1 |
+| Secret egress | `apps/daemon/test/canary.test.ts` | seed canary Secrets, the password and the private key. Then run owner routes, every tool, approve error paths, both relays against upstreams that echo the key, and a launch of every Harness for every source kind (a fake binary in `test/fixtures` that records its arguments, environment and visible files and calls the relay). Scan every response, record, log line, launch and file on disk. With a mainnet RPC, a real fork swap runs through a canary-keyed RPC URL and is scanned too. A canary Trading API key is saved, and the run fails if any request reaches the Trading API, since a fork swaps through the direct route | P1 |
 | Relay | `apps/daemon/test/relay.test.ts` | stub upstream | P12 |
 | Sign gate | `apps/daemon/test/execute.test.ts` | state matrix | P4, P9, P10 |
-| End-to-end swap | `apps/daemon/test/swap.fork.test.ts` | Anvil fork + Trading API key: ETH→USDC and USDC→ETH (approval steps) | 11, 12 |
+| End-to-end swap | `apps/daemon/test/swap.fork.test.ts` | Anvil fork with a Trading API key saved: ETH→USDC and USDC→ETH (approval steps) through the direct route, the key never used or logged | 11, 12 |
 | Direct route | `packages/uniswap/test/direct.test.ts`, `apps/daemon/test/direct.fork.test.ts` | path and command encoding for every swap shape, each accepted by the decoder; on an Anvil fork without a key, exact-in and exact-out swaps both ways confirm onchain, and an off-price quote is refused | 10.4, 11.7–11.9 |
 | Harness adapters | `apps/daemon/test/harness/*.test.ts` | fake binaries replay recorded JSONL | 6, 7 |
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts` (Claude Code), `harness/conversations.e2e.test.ts` (OMP), `harness/codex.test.ts` (Codex, plus the runtime check) | runs each installed Harness with the real launch settings against a capture stub; asserts the tool list is exactly the `epu` tools plus the known extras, and that no canary text from the user's real instruction files appears; skipped when a Harness is missing | 7.4–7.6, 14.5, P1 |
