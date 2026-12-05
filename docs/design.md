@@ -682,7 +682,7 @@ export function isTightening(prev: Policy, next: Policy): boolean;
 
 In Autopilot, any violation falls back to Ask (Req 12.3).
 
-**Approve once or always (Req 12.7).** An action whose only blockers are the owner's own lists waits for the owner instead of being refused. Its card names what the Policy leaves out, from `additions`, and offers two buttons:
+**Approve once or always (Req 12.7).** An action whose only blockers are the owner's own lists waits for the owner instead of being refused. Its card (`ApprovalCard`) names what the Policy leaves out, from `additions`, and offers two buttons:
 - **Approve once** approves it as any other action, and leaves the Policy unchanged.
 - **Always allow** asks for the password and calls the approve route with `remember: true`. A new recipient also needs a name for the Address Book.
   - The daemon checks the password, or unlocks with it for this one signature, and reads the action again.
