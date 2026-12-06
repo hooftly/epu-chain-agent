@@ -58,7 +58,7 @@ cd apps/desktop/src-tauri && cargo test
 | UI serving | `apps/daemon/test/static.test.ts` | strict content security policy; paths never leave the UI folder |
 | Model relay | `apps/daemon/test/relay.test.ts` | path allowlist; a token confined to its own provider; redirects refused; keys redacted from upstream errors; logs without bodies |
 | Secret egress (canary) | `apps/daemon/test/canary.test.ts` | marked secrets, password and private key run through every owner route, every tool, both relays and a launch of every Harness for every source. Logs, activity, files on disk and Harness output are scanned for them. With fork inputs set, a real swap is included |
-| Harness adapters | `apps/daemon/test/harness/adapters.test.ts`, `codex.test.ts`, `conversation-routes.test.ts` | launch arguments, environment and event parsing, with fake binaries |
+| Harness adapters | `apps/daemon/test/harness/adapters.test.ts`, `codex.test.ts`, `conversation-routes.test.ts`, `action-note.test.ts` | launch arguments, environment and event parsing, with fake binaries; the proposal status note: changed proposals before waiting ones, by ID, kind and status only; the store's selection for one conversation, without expired waiting proposals or a bare preparation; through a recording Harness, each change told once in the next message, waiting proposals every time, none on the first message or once nothing changed, and the owner's words stored as written |
 | Local model servers | `apps/daemon/test/harness/local-models.test.ts` | against stub servers: only a server that lists models is offered, and every port looked at is reported; a saved endpoint is matched to the server at the same address however it is spelled, and its connection lists the server's models; OMP's state is reported, or none when the build has no OMP; the route needs the owner |
 | Harness lockdown | `apps/daemon/test/harness/lockdown.test.ts`, `conversations.e2e.test.ts`, `codex.test.ts` | each installed CLI with its real launch settings against a capture stub: the exact tool list, and none of the user's own instruction files. For Codex, the runtime check that subagents inherit the restrictions |
 | CLI | `apps/cli/test/cli.test.ts` | argument parsing, loopback-only daemon URL, password only from a terminal |
@@ -117,6 +117,12 @@ With pool volume, fees and the deposit fee estimate added, on 2026-12-05:
 
 - with none set: 409 pass, 85 skipped, 0 fail;
 - with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 472 pass, 3 skipped (the local-model tests), 0 fail;
+- the browser tests pass on a fork (10 of 10), with no key.
+
+With the Bun bundled in the desktop app and the proposal status note added, on 2026-12-05:
+
+- with none set: 419 pass, 85 skipped, 0 fail;
+- with `ETH_MAINNET`, `UNISWAP_API_KEY` and `anvil` set: 482 pass, 3 skipped (the local-model tests), 0 fail;
 - the browser tests pass on a fork (10 of 10), with no key.
 
 CI runs `check`, `typecheck` and `test` without any inputs on every pull request. A second job builds the desktop shell and runs `cargo fmt --check`, `clippy` and `cargo test`.

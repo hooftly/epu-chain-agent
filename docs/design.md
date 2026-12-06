@@ -886,6 +886,12 @@ export interface HarnessRun {
 - **Codex** runs one process per turn and continues with `exec resume <thread id>`.
 - **OMP** keeps one process per conversation and is driven with RPC `prompt` and `abort` commands.
 
+**Proposal status (Req 9.6).** The owner approves or rejects a proposal in the app, and nothing tells the agent. Without help, an agent repeats the status it last saw, for example that a removal it proposed still waits when the owner approved it minutes ago. So each owner message reaches the Harness with a note ahead of it (`harness/action-note.ts`):
+- It lists the conversation's Pending Actions with any logged event other than their preparation since the owner's previous message, then those still awaiting approval and not yet expired (`Store.actionUpdates`). Each change is told once, in the first message after it.
+- Each line is the action's ID, kind and status in words, such as `- pa_… (liquidity): confirmed onchain`. Nothing else goes in: titles and summaries can carry token names, which a token's creator chooses.
+- The note opens by saying it comes from the app, not the owner, and that `get_pending_action` has the details. The agent instructions say never to report a proposal's status from memory.
+- The first message of a conversation gets no note. The owner's message is stored and shown as written; only the Harness gets the note.
+
 **Connection status (Req 6.8).** A connection is listed as unavailable when:
 - the Harness is not installed;
 - its version is below the tested minimum;
