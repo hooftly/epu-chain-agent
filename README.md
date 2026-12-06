@@ -305,6 +305,7 @@ cd apps/desktop/src-tauri && cargo test
 - [Testing](docs/testing.md)
 - [AI attribution](docs/ai-attribution.md)
 - [Uniswap developer feedback](FEEDBACK.md)
+- [llms.txt](llms.txt): a short guide to the project and its key files, for AI agents
 
 ## License
 
