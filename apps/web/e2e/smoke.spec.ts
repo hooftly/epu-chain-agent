@@ -722,3 +722,51 @@ test("a model server on this computer is found, added in one click and runs a co
   if (shots)
     await page.screenshot({ path: `${shots}/19-local-model-settings.png`, fullPage: true });
 });
+
+test("Codex is signed in from the app with its own sign-in, then can be started", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("Keystore password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+
+  // Settings offers the same button.
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: /Settings/ })
+    .click();
+  await page.getByRole("tab", { name: "Connections" }).click();
+  const listed = page.getByRole("listitem").filter({ hasText: "ChatGPT subscription · Codex" });
+  await expect(listed).toContainText("Not signed in");
+  await expect(listed.getByRole("button", { name: "Sign in to Codex" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New conversation" }).click();
+  const dialog = page.getByRole("dialog");
+  const codex = dialog.getByRole("listitem").filter({ hasText: "ChatGPT subscription · Codex" });
+  await expect(codex.getByRole("button", { name: "Start" })).toBeDisabled();
+  // The row is not dimmed as a whole, so its sign-in controls do not look disabled.
+  await expect(codex).toHaveCSS("opacity", "1");
+  await expect(codex.getByRole("button", { name: "Sign in to Codex" })).toBeEnabled();
+  await codex.getByRole("button", { name: "Sign in to Codex" }).click();
+
+  // The link Codex printed opens in the system browser.
+  const open = codex.getByRole("link", { name: "Open the Codex sign-in page" });
+  await expect(open).toHaveCSS("opacity", "1");
+  await expect(open).toHaveAttribute("href", /^https:\/\/auth\.openai\.com\/oauth\/authorize\?/);
+  await expect(open).toHaveAttribute("target", "_blank");
+  if (shots) await page.screenshot({ path: `${shots}/20-codex-sign-in.png` });
+
+  // A one-time code, for a browser on another device.
+  await codex.getByRole("button", { name: "Use a one-time code instead" }).click();
+  await expect(codex.getByText("ABCD-12345")).toBeVisible();
+  await expect(codex.getByRole("link", { name: "auth.openai.com/codex/device" })).toHaveAttribute(
+    "href",
+    "https://auth.openai.com/codex/device",
+  );
+  if (shots) await page.screenshot({ path: `${shots}/21-codex-sign-in-code.png` });
+
+  // The stand-in finishes as if the owner entered the code; the connection opens by itself.
+  await expect(codex.getByRole("button", { name: "Start" })).toBeEnabled({ timeout: 15_000 });
+  await expect(codex).not.toContainText("Not signed in");
+});

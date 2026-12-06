@@ -50,6 +50,22 @@ export const HarnessStatus = z.object({
 });
 export type HarnessStatus = z.output<typeof HarnessStatus>;
 
+/**
+ * How the owner finishes a CLI sign-in started from the app (Req 7.8): in a browser on this
+ * computer, or by entering a one-time code on the vendor's page from any device.
+ */
+export const SignInMethod = z.enum(["browser", "device"]);
+export type SignInMethod = z.output<typeof SignInMethod>;
+export const SignInRequest = z.object({ method: SignInMethod });
+
+/** A sign-in the app started with the CLI's own login command. */
+export type SignInState =
+  | { state: "none" }
+  /** The CLI printed its sign-in link (and, for `device`, a one-time code) and is waiting. */
+  | { state: "waiting"; method: SignInMethod; url: string; code?: string; expiresAt: number }
+  | { state: "done" }
+  | { state: "failed"; reason: string };
+
 export const ConnectionUnavailableReason = z.enum([
   "notInstalled",
   "belowMinimumVersion",
@@ -100,6 +116,8 @@ export const ModelConnection = z.object({
   reason: ConnectionUnavailableReason.optional(),
   status: HarnessStatus.optional(),
   models: z.array(z.string()).optional(),
+  /** Not signed in, and the owner can start the CLI's own sign-in from the app (Req 7.8). */
+  canSignIn: z.boolean().optional(),
 });
 export type ModelConnection = z.output<typeof ModelConnection>;
 
