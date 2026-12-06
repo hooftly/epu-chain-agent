@@ -745,10 +745,14 @@ test("Codex is signed in from the app with its own sign-in, then can be started"
   const dialog = page.getByRole("dialog");
   const codex = dialog.getByRole("listitem").filter({ hasText: "ChatGPT subscription · Codex" });
   await expect(codex.getByRole("button", { name: "Start" })).toBeDisabled();
+  // The row is not dimmed as a whole, so its sign-in controls do not look disabled.
+  await expect(codex).toHaveCSS("opacity", "1");
+  await expect(codex.getByRole("button", { name: "Sign in to Codex" })).toBeEnabled();
   await codex.getByRole("button", { name: "Sign in to Codex" }).click();
 
   // The link Codex printed opens in the system browser.
   const open = codex.getByRole("link", { name: "Open the Codex sign-in page" });
+  await expect(open).toHaveCSS("opacity", "1");
   await expect(open).toHaveAttribute("href", /^https:\/\/auth\.openai\.com\/oauth\/authorize\?/);
   await expect(open).toHaveAttribute("target", "_blank");
   if (shots) await page.screenshot({ path: `${shots}/20-codex-sign-in.png` });

@@ -113,7 +113,7 @@ function NewConversation({ open, onClose }: { open: boolean; onClose: () => void
                 <CircleSlash size={16} className="muted" />
               )}
               <div>
-                <div>{c.label}</div>
+                <div className="conn-label">{c.label}</div>
                 {c.available ? (
                   <div className="muted small">
                     {c.status?.version ? `${c.harness} ${c.status.version}` : c.harness}
