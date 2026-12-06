@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppEvent } from "../../src/app.ts";
-import { codexAdapter, codexLaunch, parseCodexLine } from "../../src/harness/codex.ts";
+import { codexAdapter, codexLaunch, codexModels, parseCodexLine } from "../../src/harness/codex.ts";
 import { checkCodexLockdown, judge } from "../../src/harness/codex-check.ts";
+import type { StartOptions } from "../../src/harness/types.ts";
 import { type Harness, PASSWORD, startDaemon } from "../helpers.ts";
 import { type ModelStub, type StubTurn, startModelStub } from "./model-stub.ts";
 
@@ -42,6 +43,91 @@ describe("Codex launch and parsing", () => {
     expect(again.args.at(-2)).toBe("thread-1");
   });
 
+  test("a chosen model is named on the first turn and every resumed turn", () => {
+    const o = {
+      sessionDir: "/s",
+      instructions: "rules",
+      source: { kind: "subscription" as const, vendor: "openai" as const, model: "gpt-6.2-sol" },
+    };
+    const home = { codexHome: "/ch", userHome: "/uh" };
+    for (const spec of [codexLaunch(o, home), codexLaunch(o, home, "thread-1")]) {
+      expect(spec.args[spec.args.indexOf("-m") + 1]).toBe("gpt-6.2-sol");
+      expect(spec.args.at(-1)).toBe("-");
+    }
+    const plain = { ...o, source: { kind: "subscription" as const, vendor: "openai" as const } };
+    expect(codexLaunch(plain, home).args).not.toContain("-m");
+    expect(codexLaunch(plain, home, "thread-1").args).not.toContain("-m");
+  });
+
+  test("the model catalog lists visible models best first, and nothing that is not a name", () => {
+    const catalog = JSON.stringify({
+      models: [
+        { slug: "gpt-b", visibility: "list", priority: 2 },
+        { slug: "gpt-hidden", visibility: "hide", priority: 0 },
+        { slug: "gpt-a", visibility: "list", priority: 1 },
+        { slug: "--yolo", visibility: "list", priority: 0 },
+        { slug: "gpt-a", visibility: "list", priority: 3 },
+        { visibility: "list", priority: 0 },
+        { slug: "gpt-c", visibility: "list" },
+      ],
+    });
+    expect(codexModels(catalog)).toEqual(["gpt-a", "gpt-b", "gpt-c"]);
+    expect(codexModels("not json")).toEqual([]);
+    expect(codexModels('{"models":{}}')).toEqual([]);
+  });
+
+  test("listed models are checked in the background; one that fails is dropped and refused", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "epu-codex-fake-"));
+    try {
+      const fake = join(dir, "codex");
+      const catalog = JSON.stringify({
+        models: [
+          { slug: "gpt-good", visibility: "list", priority: 1 },
+          { slug: "gpt-bad", visibility: "list", priority: 2 },
+        ],
+      });
+      await writeFile(
+        fake,
+        `#!/bin/sh\ncase "$1" in\n  --version) echo "codex-cli 0.173.0" ;;\n  debug) echo '${catalog}' ;;\n  *) exit 0 ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      const checked: (string | undefined)[] = [];
+      const adapter = codexAdapter({
+        command: fake,
+        codexHome: join(dir, "ch"),
+        userHome: join(dir, "uh"),
+        check: async (_version, model) => {
+          checked.push(model);
+          await Bun.sleep(20);
+          return model === "gpt-bad"
+            ? { ok: false, why: "/root was offered apply_patch" }
+            : { ok: true };
+        },
+      });
+      // Listed at once, while the checks run.
+      expect(await adapter.models?.()).toEqual(["gpt-good", "gpt-bad"]);
+      for (let i = 0; i < 100 && checked.length < 2; i++) await Bun.sleep(10);
+      await Bun.sleep(50);
+      expect(checked).toEqual(["gpt-good", "gpt-bad"]);
+      expect(await adapter.models?.()).toEqual(["gpt-good"]);
+      const o = {
+        sessionDir: join(dir, "s"),
+        stateDir: join(dir, "st"),
+        source: { kind: "subscription", vendor: "openai", model: "gpt-bad" },
+        instructions: "rules",
+        mcp: { command: "/bun", args: [], env: {} },
+        secrets: [],
+      } as StartOptions;
+      await expect(adapter.start(o)).rejects.toThrow(
+        "Codex is disabled with gpt-bad: its subagents or tools are not restricted (/root was offered apply_patch)",
+      );
+      // Each model is checked once per version.
+      expect(checked.filter((m) => m === "gpt-bad").length).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("JSONL events map to text, tool calls, turn ends and errors", () => {
     const st = { spoke: false, ended: false } as Parameters<typeof parseCodexLine>[1];
     const feed = (o: unknown) => parseCodexLine(JSON.stringify(o), st);
@@ -71,11 +157,23 @@ describe("Codex launch and parsing", () => {
     expect(parseCodexLine("not json", st)).toEqual([]);
   });
 
-  test("the lockdown judge requires a restricted subagent", () => {
-    const ok = { agent: "/root", sandbox: "read-only", tools: ["functions/exec"] };
+  test("the lockdown judge requires a restricted subagent wherever one can be started", () => {
+    const ok = {
+      agent: "/root",
+      sandbox: "read-only",
+      tools: ["functions/exec", "collaboration/spawn_agent"],
+    };
     const sub = { agent: "/root/x", sandbox: "read-only", tools: ["functions/exec"] };
     expect(judge([ok, sub])).toEqual({ ok: true });
-    expect(judge([ok]).ok).toBe(false);
+    expect(judge([ok])).toEqual({ ok: false, why: "the subagent made no request" });
+    expect(judge([])).toEqual({ ok: false, why: "no request from the main agent" });
+    // A model offered no way to start a subagent has none to check.
+    expect(judge([{ ...ok, tools: ["functions/exec", "functions/wait"] }])).toEqual({ ok: true });
+    // A tool outside the allowed set is named, before a missing subagent.
+    expect(judge([{ ...ok, tools: ["request_user_input", "apply_patch"] }])).toEqual({
+      ok: false,
+      why: "/root was offered request_user_input, apply_patch",
+    });
     expect(judge([ok, { ...sub, tools: ["functions/exec_command"] }])).toEqual({
       ok: false,
       why: "/root/x was offered functions/exec_command",
@@ -90,6 +188,8 @@ describe.skipIf(!codex)("the installed Codex", () => {
     const dir = await mkdtemp(join(tmpdir(), "epu-codex-check-"));
     try {
       expect(await checkCodexLockdown({}, dir)).toEqual({ ok: true });
+      // A model the owner picks is checked by its own name.
+      expect(await checkCodexLockdown({}, dir, undefined, "gpt-6.2-sol")).toEqual({ ok: true });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -153,9 +253,6 @@ describe.skipIf(!codex)("a conversation through Codex", () => {
             "model_providers.stub.request_max_retries=0",
             "-c",
             "model_providers.stub.stream_max_retries=0",
-            // Bundled model metadata, so Codex offers the same tools as for a subscription.
-            "-m",
-            "gpt-6.2-sol",
           ],
         }),
       ],
@@ -183,7 +280,12 @@ describe.skipIf(!codex)("a conversation through Codex", () => {
   };
 
   test("a tool call runs through the daemon, and the next turn resumes the thread", async () => {
-    const c = h.conversations.create({ kind: "subscription", vendor: "openai" });
+    // A model from the bundled catalog, so Codex offers the same tools as for a subscription.
+    const c = h.conversations.create({
+      kind: "subscription",
+      vendor: "openai",
+      model: "gpt-6.2-sol",
+    });
     expect(c.harness).toBe("codex");
     await h.conversations.send(c.id, "Please use get_status now.");
     await waitTurns(c.id, 1);
@@ -201,6 +303,8 @@ describe.skipIf(!codex)("a conversation through Codex", () => {
     // The resumed request carries the earlier turn.
     const last = stub.turns.at(-1);
     expect(JSON.stringify(last?.body)).toContain("Please use get_status now.");
+    // Every request, the resumed turn's included, asks for the conversation's model.
+    expect(new Set(stub.turns.map((s) => s.body.model))).toEqual(new Set(["gpt-6.2-sol"]));
   }, 180_000);
 
   test("Codex gets the App's instructions and the daemon's tools, and none of the user's files", () => {

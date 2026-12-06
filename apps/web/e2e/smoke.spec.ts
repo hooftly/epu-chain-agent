@@ -119,11 +119,12 @@ test("sign in, chat, see a quote and a chart, approve a swap on the fork, see it
   await expect(page.getByText("Locked", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "New conversation" }).click();
-  await page
-    .getByRole("listitem")
-    .filter({ hasText: "Claude subscription" })
-    .getByRole("button", { name: "Start" })
-    .click();
+  const claude = page.getByRole("listitem").filter({ hasText: "Claude subscription" });
+  // A subscription runs the CLI's default model unless the owner picks one.
+  await expect(claude.getByLabel("Model")).toHaveValue("");
+  await claude.getByLabel("Model").selectOption("opus");
+  await claude.getByRole("button", { name: "Start" }).click();
+  await expect(page.locator(".chat-head")).toContainText("claude-code · opus");
   await shot("2-new-conversation");
 
   const composer = page.getByPlaceholder("Message the agent");

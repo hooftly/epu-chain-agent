@@ -71,6 +71,7 @@ export function claudeCodeLaunch(o: StartOptions, opts: ClaudeCodeOptions = {}):
     env.ANTHROPIC_API_KEY = o.relay.token;
   } else {
     env.HOME = opts.userHome ?? homedir();
+    if (o.source.kind === "subscription" && o.source.model) args.push("--model", o.source.model);
   }
   if (o.resumeId) args.push("--resume", o.resumeId);
   return {
@@ -126,6 +127,12 @@ export function parseClaudeLine(line: string, onSession: (id: string) => void): 
   }
 }
 
+/**
+ * The model aliases Claude Code resolves to the latest model of each family (`claude --help`). A
+ * subscription plan decides which of them it may use; Claude Code reports a refusal.
+ */
+export const CLAUDE_CODE_MODELS = ["fable", "opus", "sonnet", "haiku"] as const;
+
 export function claudeCodeAdapter(opts: ClaudeCodeOptions = {}): HarnessAdapter {
   const command = opts.command ?? "claude";
   return {
@@ -150,6 +157,7 @@ export function claudeCodeAdapter(opts: ClaudeCodeOptions = {}): HarnessAdapter 
       }
       return { installed: true, version, meetsMinimum, signedIn };
     },
+    models: async () => [...CLAUDE_CODE_MODELS],
     async start(o: StartOptions): Promise<HarnessRun> {
       const spec = claudeCodeLaunch(o, opts);
       await writeLaunchFiles(spec, o.secrets);
