@@ -53,7 +53,8 @@ The owner ran the app throughout the build. These problems were found that way, 
 - The wallet panel showed only some holdings, with no sign that others were missing. This led to the Portfolio page and the "View all" button.
 - Nothing in the app showed how to connect a local model, although a local model was the main target. This led to finding model servers on the same computer and adding one in one click.
 - A liquidity position the owner asked for was refused because the v4 position manager was not in the allowed contracts, and the only fix was in Settings. This led to Approve once / Always allow on the approval card.
-- Codex was signed in on the owner's computer, but the app listed it as not signed in and pointed to a terminal command the desktop app does not include. The app keeps a Codex home of its own on purpose, so this led to the **Sign in to Codex** button.
+- A local model said two liquidity removals were still waiting for approval after the owner had approved them and they had confirmed. It answered from what it remembered. This led to the status of each proposal being sent to the agent with the owner's next message.
+- Codex was signed in on the owner's computer, but the app listed it as not signed in and pointed to a terminal command the desktop app does not include. The app keeps a Codex home of its own on purpose, so this led to the **Sign in to Codex** button. The first version dimmed the whole row, so the working sign-in button looked disabled; only the row's name and icon are dimmed now.
 
 ## Owner direction (summarized)
 
@@ -78,3 +79,10 @@ The specification and the work since follow these decisions by the project owner
 17. Review the whole codebase for unused code and code smells, and remove what the review finds.
 18. Make local models usable from the app: find model servers running on the same computer, and add one in one click.
 19. When an action is blocked only because the policy's lists leave something out, let the owner approve it once or always allow it. Always allow saves the setting.
+20. Size v4 deposits the way v3 deposits are sized, from the amounts at the current price, so a deposit uses close to the amount asked for.
+21. Show each pool's swaps, volume and fees over the last day when the agent looks for pools, and estimate a deposit's share of the fees.
+22. Ship the Bun the daemon runs on inside the desktop packages.
+23. Give the agent the current status of its proposals with the owner's next message, and never let it report a status from memory.
+24. Let the owner pick the model for a Claude or ChatGPT subscription conversation.
+25. Start Codex's sign-in from a button in the app instead of a terminal command.
+26. License the project under MIT.
