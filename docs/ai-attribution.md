@@ -53,6 +53,7 @@ The owner ran the app throughout the build. These problems were found that way, 
 - The wallet panel showed only some holdings, with no sign that others were missing. This led to the Portfolio page and the "View all" button.
 - Nothing in the app showed how to connect a local model, although a local model was the main target. This led to finding model servers on the same computer and adding one in one click.
 - A liquidity position the owner asked for was refused because the v4 position manager was not in the allowed contracts, and the only fix was in Settings. This led to Approve once / Always allow on the approval card.
+- Codex was signed in on the owner's computer, but the app listed it as not signed in and pointed to a terminal command the desktop app does not include. The app keeps a Codex home of its own on purpose, so this led to the **Sign in to Codex** button.
 
 ## Owner direction (summarized)
 

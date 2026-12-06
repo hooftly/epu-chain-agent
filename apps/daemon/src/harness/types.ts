@@ -1,4 +1,5 @@
 import type { HarnessId, HarnessStatus, InferenceSource } from "@epu-chain/shared";
+import type { SignIn } from "./sign-in.ts";
 
 /** What a Harness reports while it works on a turn. */
 export type HarnessEvent =
@@ -41,4 +42,6 @@ export interface HarnessAdapter {
   start(o: StartOptions): Promise<HarnessRun>;
   /** Models a subscription conversation may pick; empty when the CLI cannot say. */
   models?(): Promise<string[]>;
+  /** The CLI's own sign-in, when the owner can start it from the app (Req 7.8). */
+  signIn?: SignIn;
 }

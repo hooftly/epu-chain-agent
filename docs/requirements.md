@@ -158,6 +158,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 5. THE App SHALL make no model calls of its own. Conversation titles SHALL come from the first user message, and chart captions SHALL come from templates. WHERE a Harness offers options to turn off its own side calls, such as title generation, THE App SHALL turn them off.
 6. THE App SHALL start each Harness in a dedicated working directory that holds only the App's tool configuration, agent instructions and that Harness's own session data.
 7. THE App's name, logo and UI SHALL NOT present it as made or endorsed by any Harness vendor. Plain statements such as "runs Claude Code" are allowed.
+8. WHERE a Subscription's CLI can be signed in for the App without a terminal, THE UI SHALL offer a button that runs the CLI's own login command and shows only what the user needs to finish it: the link the CLI prints on the vendor's sign-in host and, for a code flow, the one-time code. THE Daemon SHALL stop that sign-in when the user cancels it, after 15 minutes, or when the Daemon stops.
 
 ### Requirement 8: Model relay
 

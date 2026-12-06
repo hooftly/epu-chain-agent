@@ -13,6 +13,7 @@ import { api, type Conversation, type InferenceSource, type ModelConnection } fr
 import { ago } from "../format.ts";
 import { portfolioFrom, useApp, useEvents } from "../state.tsx";
 import { LocalModelSetup } from "./LocalModels.tsx";
+import { SignInButton } from "./SignIn.tsx";
 import { Badge, Button, Empty, ErrorText, Modal } from "./ui.tsx";
 
 export const REASONS: Record<string, string> = {
@@ -25,11 +26,33 @@ export const REASONS: Record<string, string> = {
   lockdownFailed: "This Codex version can't be restricted to the app's tools, so it is off",
 };
 
-/** Why a connection is unavailable, with the sign-in step for Codex. */
-export function reasonText(c: { harness: string; reason?: string }): string {
-  if (c.harness === "codex" && c.reason === "notSignedIn")
-    return "Not signed in; run `epu-chain login codex` in a terminal";
+/** Why a connection is unavailable. One the app can sign in shows a button instead of a step. */
+export function reasonText(c: { reason?: string; canSignIn?: boolean }): string {
+  if (c.canSignIn) return "Not signed in";
   return REASONS[c.reason ?? ""] ?? c.reason ?? "";
+}
+
+/** The CLI behind a connection, by name, for its sign-in button. */
+export const HARNESS_NAMES: Record<string, string> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  omp: "OMP",
+};
+
+/** The reason a connection is unavailable, and its sign-in button when the app can start one. */
+export function Unavailable({ c, onSignedIn }: { c: ModelConnection; onSignedIn: () => void }) {
+  return (
+    <>
+      <div className="muted small">{reasonText(c)}</div>
+      {c.canSignIn ? (
+        <SignInButton
+          harness={c.harness}
+          name={HARNESS_NAMES[c.harness] ?? c.harness}
+          onDone={onSignedIn}
+        />
+      ) : null}
+    </>
+  );
 }
 
 function NewConversation({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -90,14 +113,14 @@ function NewConversation({ open, onClose }: { open: boolean; onClose: () => void
                 <CircleSlash size={16} className="muted" />
               )}
               <div>
-                <div>{c.label}</div>
-                <div className="muted small">
-                  {c.available
-                    ? c.status?.version
-                      ? `${c.harness} ${c.status.version}`
-                      : c.harness
-                    : reasonText(c)}
-                </div>
+                <div className="conn-label">{c.label}</div>
+                {c.available ? (
+                  <div className="muted small">
+                    {c.status?.version ? `${c.harness} ${c.status.version}` : c.harness}
+                  </div>
+                ) : (
+                  <Unavailable c={c} onSignedIn={load} />
+                )}
               </div>
             </div>
             {c.available && c.source.kind === "anthropic-api" ? (
