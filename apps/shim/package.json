@@ -1,6 +1,7 @@
 {
   "name": "@epu-chain/shim",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
