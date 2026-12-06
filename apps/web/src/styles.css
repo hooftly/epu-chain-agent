@@ -535,6 +535,10 @@ button:focus-visible {
   max-width: 880px;
   width: 100%;
 }
+/* A page of wide rows, such as Activity, uses the whole column. */
+.page.page-wide {
+  max-width: none;
+}
 .page-head {
   display: flex;
   align-items: center;
@@ -863,6 +867,10 @@ button:focus-visible {
 }
 .activity td {
   padding: 8px 6px;
+}
+/* The detail takes the room the one-line columns leave. */
+.activity td.activity-detail {
+  width: 100%;
 }
 
 .kv {
