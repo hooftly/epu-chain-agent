@@ -3,6 +3,7 @@ name = "epu-chain-desktop"
 version = "0.1.0"
 description = "Desktop window for EPU Chain Agent: runs the local daemon and shows its UI"
 edition = "2021"
+license = "MIT"
 rust-version = "1.85"
 publish = false
 
