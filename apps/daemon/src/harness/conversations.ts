@@ -382,6 +382,15 @@ export class Conversations {
   }
 
   /** Every way to run a conversation, with whether it works now and why not (Req 6.8). */
+  /** What a subscription conversation may pick besides the CLI's default; never fails the list. */
+  async #subscriptionModels(h: HarnessId): Promise<string[]> {
+    try {
+      return (await this.adapter(h).models?.()) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
   async connections(): Promise<ModelConnection[]> {
     const out: ModelConnection[] = [];
     const has = (h: HarnessId) => this.#o.adapters.some((a) => a.id === h);
@@ -405,7 +414,7 @@ export class Conversations {
         source: sub,
         status,
         available: !reason,
-        ...(reason ? { reason } : {}),
+        ...(reason ? { reason } : { models: await this.#subscriptionModels("claude-code") }),
       });
       const api: InferenceSource = { kind: "anthropic-api", model: DEFAULT_ANTHROPIC_MODEL };
       const key = vault?.get("anthropic.apiKey");
@@ -436,7 +445,7 @@ export class Conversations {
         source: sub,
         status,
         available: !reason,
-        ...(reason ? { reason } : {}),
+        ...(reason ? { reason } : { models: await this.#subscriptionModels("codex") }),
       });
     }
     if (has("omp")) {
