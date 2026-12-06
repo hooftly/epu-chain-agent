@@ -1,6 +1,7 @@
 {
   "name": "@epu-chain/uniswap",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
