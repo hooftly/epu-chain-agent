@@ -1,9 +1,12 @@
 #!/usr/bin/env bun
 // Build the folder the Desktop App runs the Daemon from (EPU_CHAIN_ASSETS_DIR): the Daemon and the
-// MCP shim bundled for Bun, the web UI build, the shipped Chain Profiles and the agent instructions.
+// MCP shim bundled for Bun, the web UI build, the shipped Chain Profiles, the agent instructions
+// and the license of the Bun the app ships. Run as a script, it also places that Bun's binary
+// (desktop-bun.ts).
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { placeBun } from "./desktop-bun.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 export const DEFAULT_OUT = join(ROOT, "apps/desktop/src-tauri/resources/app");
@@ -62,6 +65,8 @@ export async function bundleAssets(outDir: string, opts: BundleOptions = {}): Pr
     join(outDir, "instructions.md"),
     await readFile(join(ROOT, "apps/daemon/src/harness/instructions.md")),
   );
+  await mkdir(join(outDir, "licenses"));
+  await cp(join(ROOT, "apps/desktop/licenses/bun.md"), join(outDir, "licenses", "bun.md"));
   await writeFile(join(outDir, MARKER), "epu-chain-agent desktop assets\n");
 }
 
@@ -70,6 +75,7 @@ if (import.meta.main) {
   try {
     await bundleAssets(out);
     console.log(`desktop assets written to ${out}`);
+    console.log(`Bun for the desktop app written to ${await placeBun()}`);
   } catch (e) {
     console.error(`desktop-bundle: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
