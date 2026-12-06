@@ -308,4 +308,4 @@ cd apps/desktop/src-tauri && cargo test
 
 ## License
 
-To be chosen before submission.
+[MIT](LICENSE). The desktop packages also ship Bun, under its own license, included in them as `licenses/bun.md`.
