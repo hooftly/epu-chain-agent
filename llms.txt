@@ -1,0 +1,70 @@
+# EPU Chain Agent
+
+> A chat-driven Uniswap and portfolio app for EVM chains, built for ETHGlobal Agentic Markets (From Scratch, Uniswap track). An unmodified agent CLI (Claude Code, Codex CLI, or OMP with any OpenAI-compatible or local model) answers through the app's onchain tools and prepares Uniswap swaps and liquidity actions. A local daemon decodes, simulates and policy-checks every transaction. Only the owner, or Autopilot within the owner's limits, can approve signing, and keys never reach the agent.
+
+Repository: https://github.com/hooftly/epu-chain-agent (public, MIT license). The app has been exercised on a local fork of Ethereum mainnet, not with real funds.
+
+Key facts:
+
+- Uniswap is used three ways:
+  - the Trading API: `/quote`, `/swap` and `/check_approval`, with permits sent as onchain `Permit2.approve` transactions rather than typed-data signatures;
+  - a direct route for users without an API key: QuoterV2 quotes, and Universal Router 2.1 calldata built by the app;
+  - v3 and v4 liquidity positions, read and managed onchain: open, add, remove, collect fees and rebalance.
+- The agent is treated as untrusted. No agent tool approves or signs. Before each signature the daemon reloads the action, re-decodes and re-simulates its steps, and re-checks the policy.
+- The app signs without the owner only calls on a decoder allowlist, each in its canonical ABI encoding: the pinned router's `execute`, `Permit2.approve`, ERC-20 `approve` and `transfer`, WETH wrap and unwrap, the liquidity calls, and plain ETH payments. Any other contract call always waits for the owner.
+- Approval modes:
+  - Ask every time.
+  - Autopilot: signs within per-transaction and daily USD caps and a daily liquidity-deposit limit, while the wallet is unlocked, and sends only to saved addresses. An agent can pause Autopilot but cannot resume it or change the limits.
+- RPC URLs and API keys sit in a vault encrypted with the wallet password. The private key is a Foundry keystore, decrypted into memory only while unlocked.
+- Each agent CLI runs without its own shell, web or browser tools and cannot write files. Tests check the exact tool list against each installed CLI.
+- Agent tools (MCP):
+  - reads: get_status, list_chains, get_balance, get_portfolio, get_allowances, get_transaction, read_contract, resolve_name, find_token, find_pools, check_pool, get_quote, get_price_history, show_chart, get_positions, get_pending_action, list_activity;
+  - proposals: prepare_swap, prepare_send, prepare_wrap, prepare_revoke, prepare_contract_call, prepare_open_position, prepare_add_liquidity, prepare_remove_liquidity, prepare_collect_fees, prepare_rebalance_position;
+  - safety: pause_autopilot.
+- Stack:
+  - a Bun and TypeScript daemon serving the MCP tools, the owner API and a model relay on 127.0.0.1;
+  - a React web UI;
+  - a Tauri 2 desktop app for Linux;
+  - a CLI.
+
+## Submission
+
+- [README](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/README.md): what the app does, the architecture, which agent CLI serves each inference source, the security model, setup, the fork demo, and the exact files and lines where Uniswap is integrated
+- [Uniswap developer feedback](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/FEEDBACK.md): notes on the Trading API, the Universal Router and the docs, written as the integration landed
+- [License](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/LICENSE): MIT
+- [AI attribution](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/docs/ai-attribution.md): where and how AI tools were used, where the owner changed the design, and problems the owner found by using the app
+- [Requirements](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/docs/requirements.md): user stories and acceptance criteria
+- [Design](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/docs/design.md): architecture, sequence diagrams and the correctness properties the tests check
+- [Implementation plan](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/docs/tasks.md): the task list the build followed
+- [Testing](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/docs/testing.md): what each test suite covers, the last recorded run, and manual checklists
+
+## Uniswap integration
+
+- [Trading API client](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/uniswap/src/trading-api.ts): `/quote`, `/swap` and `/check_approval`; refuses an answer built for a router version other than the pinned one
+- [Direct route](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/uniswap/src/direct.ts): QuoterV2 quotes over v3 paths in one Multicall3 call, and the Universal Router `execute` call, without an API key
+- [Calldata decoder](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/uniswap/src/decode.ts): the allowlist of calls the app will sign, with strict ABI decoding
+- [Onchain reads](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/uniswap/src/onchain.ts): pool discovery, spot prices, USD values and price history from pools
+- [Liquidity math](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/uniswap/src/liquidity.ts): TickMath ports and the conversions between liquidity and token amounts
+- [Positions](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/uniswap/src/positions.ts): v3 and v4 positions with their ranges, amounts and uncollected fees
+- [Position manager calls](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/uniswap/src/lp.ts): open, add, remove and collect on the v3 position manager and the v4 PositionManager
+- [Liquidity actions](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/actions/liquidity.ts): ranges, deposit sizing, the market check before a deposit, and rebalancing
+- [Pool activity](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/uniswap/src/activity.ts): a pool's swaps, volume and fees over the last day
+- [Pinned contracts](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/chains/mainnet.json): Universal Router 2.1.2, Permit2, and the v3 and v4 factory, quoter, state-view and position-manager addresses
+
+## Signing and policy
+
+- [Prepare](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/actions/prepare.ts): quote, build the steps, and gather the policy inputs
+- [Simulate](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/actions/simulate.ts): every step simulated together with `eth_simulateV1`, and the balance changes read from the logs
+- [Execute](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/actions/execute.ts): re-decode, re-simulate and re-check before each signature
+- [Sign gate](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/actions/gate.ts): the conditions every signature must meet
+- [Policy engine](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/packages/policy/src/evaluate.ts): caps, allowlists, slippage, recipients and the liquidity rules
+- [Agent tools](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/mcp/tools.ts): the MCP tools the agent can call
+- [Agent instructions](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/harness/instructions.md): the prompt the app gives every agent CLI
+
+## Optional
+
+- [CI workflow](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/.github/workflows/ci.yml): on every pull request and every push to main, lint, type checks and the tests that need no network, then the desktop shell's build, Clippy and Rust tests. Fork and live-API tests run locally; docs/testing.md records them.
+- [Fork demo script](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/scripts/demo-fork.ts): starts an Anvil fork of mainnet with a funded, fork-only account
+- [Liquidity tools](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/mcp/lp-tools.ts): get_positions, check_pool and the liquidity proposals
+- [Wallet tools](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/daemon/src/mcp/wallet-tools.ts): balances, contract reads, transactions, ENS names, allowances, sends, wraps, revokes and contract calls
+- [Desktop app](https://raw.githubusercontent.com/hooftly/epu-chain-agent/main/apps/desktop/src-tauri/src/main.rs): the window, and starting and stopping the daemon

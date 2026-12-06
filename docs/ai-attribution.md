@@ -27,7 +27,7 @@ Claude Code researched the platforms and protocols, wrote the specification from
 | Desktop app | `apps/desktop`, `scripts/desktop-bundle.ts`, `apps/daemon/src/assets.ts` | Written by Claude Code. The icon is Lucide's wallet glyph (ISC license), the one the web UI already uses. |
 | Tests | every `test/` and `e2e/` folder | Written by Claude Code, including the canary, lockdown and fork tests. |
 | Code review | whole repository | Separate Claude Code sessions reviewed several branches, and confirmed findings were fixed on those branches. At the owner's request, Claude Code also reviewed the whole codebase for unused code and code smells, which led to two cleanup pull requests. |
-| Project docs | `README.md`, `FEEDBACK.md`, `docs/testing.md`, this file | Written by Claude Code. |
+| Project docs | `README.md`, `FEEDBACK.md`, `llms.txt`, `docs/testing.md`, this file | Written by Claude Code. |
 
 Local review notes and probe scripts are kept out of the repository.
 
@@ -86,3 +86,4 @@ The specification and the work since follow these decisions by the project owner
 24. Let the owner pick the model for a Claude or ChatGPT subscription conversation.
 25. Start Codex's sign-in from a button in the app instead of a terminal command.
 26. License the project under MIT.
+27. Add an `llms.txt`, since agents screen the entries before a judge sees them.
