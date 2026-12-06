@@ -18,6 +18,7 @@ import type { App } from "../app.ts";
 import { ANTHROPIC_API, type Upstream } from "../relay/relay.ts";
 import { actionNote } from "./action-note.ts";
 import { freshDir, privateDir } from "./launch.ts";
+import type { SignIn } from "./sign-in.ts";
 import type { HarnessAdapter, HarnessEvent, HarnessRun } from "./types.ts";
 
 const id = (prefix: string) => `${prefix}_${randomBytes(9).toString("base64url")}`;
@@ -186,7 +187,15 @@ export class Conversations {
   }
 
   async stopAll(): Promise<void> {
+    for (const a of this.#o.adapters) a.signIn?.cancel();
     await Promise.all([...this.#running.keys()].map((k) => this.stop(k)));
+  }
+
+  /** A Harness's own sign-in, for the owner to start from the app (Req 7.8). */
+  signIn(harness: HarnessId): SignIn {
+    const s = this.adapter(harness).signIn;
+    if (!s) throw new AppError("BadRequest", `${harness} cannot be signed in from the app`);
+    return s;
   }
 
   #saveMessage(conversationId: string, role: "user" | "assistant", text: string, at: number) {
@@ -446,6 +455,7 @@ export class Conversations {
         status,
         available: !reason,
         ...(reason ? { reason } : { models: await this.#subscriptionModels("codex") }),
+        ...(reason === "notSignedIn" && this.adapter("codex").signIn ? { canSignIn: true } : {}),
       });
     }
     if (has("omp")) {

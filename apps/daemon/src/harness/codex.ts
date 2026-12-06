@@ -11,6 +11,7 @@ import {
   versionAtLeast,
   writeLaunchFiles,
 } from "./launch.ts";
+import { cliSignIn, parseCodexLogin } from "./sign-in.ts";
 import type { HarnessAdapter, HarnessEvent, HarnessRun, StartOptions } from "./types.ts";
 
 export const CODEX_MIN_VERSION = "0.173.0";
@@ -290,8 +291,19 @@ export function codexAdapter(opts: CodexOptions & { check?: LockdownCheck }): Ha
   // The catalog changes rarely; ask Codex at most every ten minutes.
   let catalog: { at: number; models: string[] } | null = null;
 
+  // Codex's own login, in the App's Codex home. The Daemon's environment has no display, so Codex
+  // prints its link instead of opening a browser, and the UI shows it.
+  const signIn = cliSignIn({
+    name: "Codex",
+    command: (method) => [command, "login", ...(method === "device" ? ["--device-auth"] : [])],
+    env,
+    parse: parseCodexLogin,
+    prepare: () => Promise.all([privateDir(opts.codexHome), privateDir(opts.userHome)]),
+  });
+
   return {
     id: "codex",
+    signIn,
     supports: (s: InferenceSource) => s.kind === "subscription" && s.vendor === "openai",
     async status(): Promise<HarnessStatus> {
       const v = await version();

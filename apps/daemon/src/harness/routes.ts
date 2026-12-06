@@ -1,8 +1,10 @@
 import {
   AppError,
   ConversationCreateRequest,
+  HarnessId,
   MessageSendRequest,
   OpenAICompatibleEndpoint,
+  SignInRequest,
   toJson,
 } from "@epu-chain/shared";
 import { z } from "zod";
@@ -56,6 +58,11 @@ export function eventStream(app: App, signal: AbortSignal): Response {
 }
 
 export function conversationRoutes(app: App, conversations: Conversations): Route[] {
+  const signIn = (harness: string | undefined) => {
+    const h = HarnessId.safeParse(harness);
+    if (!h.success) throw new AppError("BadRequest", "unknown harness");
+    return conversations.signIn(h.data);
+  };
   return [
     {
       method: "GET",
@@ -68,6 +75,34 @@ export function conversationRoutes(app: App, conversations: Conversations): Rout
       path: "/api/owner/connections",
       auth: "owner",
       handler: async () => json(await conversations.connections()),
+    },
+    // A Harness's own sign-in (Req 7.8): the UI starts it, shows where to finish it, and asks how
+    // it went until the CLI is done.
+    {
+      method: "GET",
+      path: "/api/owner/sign-in/:harness",
+      auth: "owner",
+      handler: ({ params }) => json(signIn(params.harness).state()),
+    },
+    {
+      method: "POST",
+      path: "/api/owner/sign-in/:harness",
+      auth: "owner",
+      handler: async ({ req, params }) => {
+        const s = signIn(params.harness);
+        const { method } = await readJson(req, SignInRequest);
+        return json(await s.start(method));
+      },
+    },
+    {
+      method: "DELETE",
+      path: "/api/owner/sign-in/:harness",
+      auth: "owner",
+      handler: ({ params }) => {
+        const s = signIn(params.harness);
+        s.cancel();
+        return json(s.state());
+      },
     },
     {
       method: "GET",
