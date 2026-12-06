@@ -305,7 +305,7 @@ Priority tags follow the requirements. **Must** builds the demo, **Should** come
   - [ ] 14.4 Implement the Codex adapter in `src/harness/codex.ts`
     - Details:
       - App-owned `CODEX_HOME` and `HOME`.
-      - "Sign in to Codex" runs `codex login` with that `CODEX_HOME` in a terminal the user controls.
+      - "Sign in to Codex" runs `codex login` with that `CODEX_HOME`: from the App's button, which shows the link and one-time code Codex prints (Req 7.8), or from `epu-chain login codex` in a terminal.
       - Run `exec --json` per turn with the verified `--disable` set, read-only sandbox and `-c mcp_servers.epu.*`, continuing with `exec resume`.
       - `AGENTS.md` in the session folder.
       - Map JSONL events.
