@@ -186,6 +186,7 @@ The project is an ETHGlobal Agentic Markets entry on the From Scratch path.
 3. THE UI SHALL render Tool results as structured cards or charts, built from the Daemon's own record of each call, so that results look the same with every Harness.
 4. THE App SHALL keep conversation history locally, across restarts.
 5. WHEN a Tool produces a figure such as a balance, price or quote, THE UI SHALL display the Tool's figure, not the model's restatement of it.
+6. WHEN the owner sends a message, THE Daemon SHALL put ahead of it, for the Harness only, the status of the conversation's Pending Actions that changed since the owner's previous message and of those still awaiting approval. The note SHALL carry only action IDs, kinds and statuses. The conversation SHALL keep and show the owner's message as written.
 
 ### Requirement 10: Read Tools
 
