@@ -69,7 +69,7 @@ export function ActivityView() {
   const explorer = chains.find((c) => c.active && !c.fork)?.explorer;
 
   return (
-    <div className="page">
+    <div className="page page-wide">
       <h2>Activity</h2>
       <div className="chips">
         {GROUPS.map((g) => (
@@ -95,15 +95,15 @@ export function ActivityView() {
           {entries.map((e) => (
             <tr key={e.id ?? `${e.at}-${e.type}`}>
               <td className="muted small nowrap">{new Date(e.at).toLocaleString()}</td>
-              <td>
+              <td className="nowrap">
                 <Badge tone={TONE[e.type] ?? "neutral"}>{e.type}</Badge>
               </td>
-              <td className="muted small">{e.source}</td>
-              <td className="small">
+              <td className="muted small nowrap">{e.source}</td>
+              <td className="small activity-detail">
                 {detailText(e)}
                 {e.usdOut !== null ? ` · ${usd(e.usdOut)}` : ""}
               </td>
-              <td className="small mono">
+              <td className="small mono nowrap">
                 {e.txHash ? (
                   explorer ? (
                     <a href={`${explorer}/tx/${e.txHash}`} target="_blank" rel="noreferrer">

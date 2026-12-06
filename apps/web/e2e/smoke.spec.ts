@@ -170,6 +170,31 @@ test("sign in, chat, see a quote and a chart, approve a swap on the fork, see it
   // The confirmed swap shows in the portfolio.
   await expect(page.locator("aside .holdings").getByText("USDC")).toBeVisible({ timeout: 15_000 });
   await shot("7-activity");
+  // On a wide window the table uses the whole column, and only the detail column wraps.
+  await page.setViewportSize({ width: 2048, height: 1039 });
+  const table = page.locator("table.activity");
+  const [tableBox, columnBox] = [
+    await table.boundingBox(),
+    await page.locator("main").boundingBox(),
+  ];
+  expect(tableBox?.width ?? 0).toBeGreaterThan((columnBox?.width ?? 0) - 80);
+  const wrapped = await table.locator("td:not(:nth-child(4))").evaluateAll((cells) =>
+    cells
+      .filter((c) => {
+        // A text node laid out over more than one line has a rectangle for each line.
+        const range = c.ownerDocument.createRange();
+        const walk = c.ownerDocument.createTreeWalker(c, 4 /* NodeFilter.SHOW_TEXT */);
+        for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+          range.selectNodeContents(t);
+          if (range.getClientRects().length > 1) return true;
+        }
+        return false;
+      })
+      .map((c) => c.textContent ?? ""),
+  );
+  expect(wrapped).toEqual([]);
+  await shot("7-activity-wide");
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page
     .getByRole("navigation")
     .getByRole("button", { name: /Settings/ })
