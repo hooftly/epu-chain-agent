@@ -1079,7 +1079,10 @@ button:focus-visible {
   padding: 10px 0;
   border-bottom: 1px solid var(--surface-2);
 }
-.connections li.unavailable {
+/* Only what describes an unavailable connection is dimmed. Its controls, such as a sign-in button,
+   still work and keep their full colour; a Start that cannot be used has its own disabled look. */
+.connections li.unavailable .conn-main > svg,
+.connections li.unavailable .conn-label {
   opacity: 0.75;
 }
 .conn-main {
