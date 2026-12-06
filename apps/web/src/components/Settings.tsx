@@ -12,7 +12,7 @@ import {
 import { short } from "../format.ts";
 import { useApp } from "../state.tsx";
 import { LocalModelSetup } from "./LocalModels.tsx";
-import { reasonText } from "./Sidebar.tsx";
+import { Unavailable } from "./Sidebar.tsx";
 import { Badge, Button, Empty, ErrorText, Field, PasswordForm } from "./ui.tsx";
 
 function secretLabel(name: string): string {
@@ -630,17 +630,20 @@ function Connections() {
               )}
               <div>
                 <div>{c.label}</div>
-                <div className="muted small">
-                  {c.available ? (c.status?.version ?? "ready") : reasonText(c)}
-                </div>
+                {c.available ? (
+                  <div className="muted small">{c.status?.version ?? "ready"}</div>
+                ) : (
+                  <Unavailable c={c} onSignedIn={load} />
+                )}
               </div>
             </div>
           </li>
         ))}
       </ul>
       <p className="muted small">
-        Claude and ChatGPT subscriptions use your own signed-in CLI. The app never reads their
-        credentials.
+        Claude and ChatGPT subscriptions use your own signed-in CLI, and the app never reads their
+        credentials. Codex keeps a sign-in just for this app, so your own Codex settings never reach
+        the agent.
       </p>
 
       <h4>Anthropic API key</h4>

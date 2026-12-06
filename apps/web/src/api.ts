@@ -3,6 +3,7 @@ import type {
   ChartSpec,
   ChatMessage,
   Conversation,
+  HarnessId,
   InferenceSource,
   Json,
   LocalModels,
@@ -13,6 +14,8 @@ import type {
   PortfolioView,
   PositionsView,
   PositionView as SharedPositionView,
+  SignInMethod,
+  SignInState,
   StatusResponse,
   ToolRecord,
 } from "@epu-chain/shared";
@@ -27,6 +30,7 @@ export type {
   ModelConnection,
   PendingAction,
   Policy,
+  SignInState,
   StatusResponse,
   ToolRecord,
 };
@@ -186,6 +190,12 @@ export class Api {
   connections = () => this.request<ModelConnection[]>("GET", "/api/owner/connections");
   endpoints = () => this.request<OpenAICompatibleEndpoint[]>("GET", "/api/owner/endpoints");
   localModels = () => this.request<LocalModels>("GET", "/api/owner/local-models");
+  signInState = (harness: HarnessId) =>
+    this.request<SignInState>("GET", `/api/owner/sign-in/${harness}`);
+  startSignIn = (harness: HarnessId, method: SignInMethod) =>
+    this.request<SignInState>("POST", `/api/owner/sign-in/${harness}`, { method });
+  cancelSignIn = (harness: HarnessId) =>
+    this.request<SignInState>("DELETE", `/api/owner/sign-in/${harness}`);
   saveEndpoint = (e: OpenAICompatibleEndpoint) =>
     this.request<OpenAICompatibleEndpoint[]>("PUT", `/api/owner/endpoints/${e.sourceId}`, {
       label: e.label,
