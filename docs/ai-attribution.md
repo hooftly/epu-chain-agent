@@ -1,6 +1,11 @@
 # AI Attribution
 
-This project uses AI coding tools under the direction of its human owner. The ETHGlobal rules ask entrants to say where AI was used; this page is kept current as work lands.
+Note from Hooftly:  We live in a brand new age.  One can design, plan and execute things in days that used to take teams weeks.  This hackathon is about "Agentic Markets" and using agents to trade and interact onchain but the guidelines here state that using AI can get you disqualified.  I want to be clear...  I did not hand chisel a single line of syntax in this repo. In fact I never hand chisel any syntax anymore.  That age has been left behind.  This does not mean that the project was entirely built by AI...  What does that even meann in todays world?  Are we expected to hand write code and docs just because?  
+
+Below is an attribution written by the AI itself.  We all know Claude won't lie for you.  I started by Planning with the AI and giving it a set of directives.  I have created my own Skills for spec building and project delivery that are used for this process.  The sepc docs created and used by this process are in the repo. This process took about 6 hours of back and forth and explaining where its assumptions were wrong and how we should be doing things. Once this spec is done the initial build becomes automated and I review every PR manually and with AI.  Only I can merge or approve PRs.
+
+
+The ETHGlobal rules ask entrants to say where AI was used; this page is kept current as work lands.
 
 ## Tools
 
