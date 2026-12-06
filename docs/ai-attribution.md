@@ -60,6 +60,7 @@ The owner ran the app throughout the build. These problems were found that way, 
 - A liquidity position the owner asked for was refused because the v4 position manager was not in the allowed contracts, and the only fix was in Settings. This led to Approve once / Always allow on the approval card.
 - A local model said two liquidity removals were still waiting for approval after the owner had approved them and they had confirmed. It answered from what it remembered. This led to the status of each proposal being sent to the agent with the owner's next message.
 - Codex was signed in on the owner's computer, but the app listed it as not signed in and pointed to a terminal command the desktop app does not include. The app keeps a Codex home of its own on purpose, so this led to the **Sign in to Codex** button. The first version dimmed the whole row, so the working sign-in button looked disabled; only the row's name and icon are dimmed now.
+- On a wide window, Activity filled less than half of the middle column and broke short words such as "daemon" over several lines. It now uses the whole column, and only the detail column wraps.
 
 ## Owner direction (summarized)
 
