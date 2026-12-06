@@ -233,6 +233,7 @@ The Daemon binds `127.0.0.1:4870` by default (configurable) (Req 1.1). It reject
 | `GET/PUT /api/owner/chains` | owner token | adding a chain is loosening | Chain Profiles, each with the Uniswap contracts Settings can allow | 2, 24.9 |
 | `GET/POST /api/owner/conversations` | owner token | – | list and create (with a Model Connection) | 6.7, 9.4 |
 | `GET /api/owner/local-models` | owner token | – | model servers answering at their usual ports on 127.0.0.1, and OMP's state | 6.9 |
+| `GET/POST/DELETE /api/owner/sign-in/:harness` | owner token | – | a Harness's own sign-in: start it (`browser` or `device`), read how it is going, or cancel it. Only Codex has one | 7.8 |
 | `POST /api/owner/conversations/:id/messages` | owner token | – | sends user text to the Harness | 9 |
 | `POST /api/owner/conversations/:id/interrupt` | owner token | – | interrupts the Harness turn | 9 |
 | `GET /api/owner/events` | owner token | – | SSE (`fetch` stream) of chat deltas, tool records, actions, activity | 9.1 |
@@ -862,7 +863,7 @@ export interface HarnessRun {
 **What each setting is for:**
 - **Codex homes.**
   - A Codex home owned by the App is the only way found to stop Codex loading the user's global `AGENTS.md`. Neither `--ignore-user-config` nor `project_doc_max_bytes=0` stopped it.
-  - The user signs in once with Codex's own flow: `epu-chain login codex` runs `codex login` with that `CODEX_HOME` in the user's terminal. The App never touches the resulting credential file (Req 7.2). Sign-in is read from `codex login status`.
+  - The user signs in once with Codex's own flow, in that `CODEX_HOME`: with **Sign in to Codex** in the App (Req 7.8, below), or with `epu-chain login codex` in a terminal. The App never touches the resulting credential file (Req 7.2). Sign-in is read from `codex login status`. A sign-in in the user's own `~/.codex` is not used, because that home also holds the user's instructions, settings and MCP servers.
 - **Codex turns.** `exec resume` has no `--sandbox` or `-C`, so the read-only sandbox is set with `-c sandbox_mode="read-only"` on every turn and the process runs in the session folder. The prompt goes on stdin (`-`), not in the arguments. `view_image` is not a 0.173.0 feature flag, so it is not passed.
 - **Codex tool names.** Codex offers MCP servers to the model as a deferred `mcp__epu` namespace, called from its `exec` tool as `tools.mcp__epu__<tool>`. The `AGENTS.md` written for Codex adds that sentence and the tool names to the App instructions.
 - **OMP flags.**
@@ -898,6 +899,13 @@ export interface HarnessRun {
 - **Claude Code** offers the aliases `fable`, `opus`, `sonnet` and `haiku`, which it resolves to the latest model of each family. The plan decides which of them it may use, and Claude Code reports a refusal in the chat. The pick is passed as `--model`.
 - **Codex** offers what `codex debug models` lists as visible, best first. That is its model catalog, which it refreshes for the signed-in account, and the list is kept for ten minutes. Once listed, each model gets the lockdown check in the background, one at a time; a model that fails is left out of the list, and a start waits for its model's check. The pick is passed as `-m` on the first turn and on every `exec resume`, since a resumed turn otherwise takes the default. If the catalog cannot be read, only the default is offered.
 - A model name must start with a letter or digit and hold only letters, digits and `._:/[]-`, so it can never be read as an option of the CLI. The chat header shows the model next to the Harness.
+
+**Codex sign-in from the App (Req 7.8).** A Codex connection that is not signed in shows **Sign in to Codex** in **New conversation** and in Settings → Connections.
+- The Daemon runs `codex login`, or `codex login --device-auth` for a one-time code, with the App's Codex homes and the Daemon's minimal environment. That environment has no display, so Codex prints its sign-in link instead of opening a browser.
+- The Daemon passes on only the first link Codex prints on `https://auth.openai.com` and, for the code flow, the one-time code on the line after the one that names it. It reads complete lines only, with colour codes removed. No other link is passed on; if Codex shows none within 20 seconds, the sign-in fails.
+- The UI shows the link, and the desktop app opens it in the system browser. The browser flow returns to Codex's own login server on `127.0.0.1:1455`, so it needs a browser on the same computer. The one-time code works from any device.
+- The UI asks every 2 seconds how the sign-in is going. Codex writes its credentials into its home and exits; the connection list then reads `codex login status` again and the connection opens.
+- One sign-in runs at a time. Starting another, cancelling, 15 minutes passing or the Daemon stopping ends it with SIGTERM, which Codex's npm launcher passes on to the native binary. On Codex 0.173.0, switching flows or cancelling closed port 1455 and left no Codex process.
 
 **Connection status (Req 6.8).** A connection is listed as unavailable when:
 - the Harness is not installed;

@@ -39,7 +39,7 @@ A chat-driven Uniswap and portfolio app for EVM chains. Ask in plain language, a
 |---|---|---|
 | Claude subscription (Pro, Max, Team) | [Claude Code](https://github.com/anthropics/claude-code) 2.1.336+ | Claude Code's own sign-in; the app never sees the credentials |
 | Anthropic API key | Claude Code 2.1.336+ | Through the app's loopback relay, which adds the key |
-| ChatGPT subscription | [Codex CLI](https://github.com/openai/codex) 0.173.0+ | Codex's own sign-in (`epu-chain login codex`); subagents are checked at runtime to inherit the restrictions |
+| ChatGPT subscription | [Codex CLI](https://github.com/openai/codex) 0.173.0+ | Codex's own sign-in, started from **Sign in to Codex** in the app; subagents are checked at runtime to inherit the restrictions |
 | Any OpenAI-compatible endpoint, including a local model | [OMP](https://github.com/can1357/oh-my-pi) 19.4.1+ | Through the app's loopback relay, which adds the key if there is one |
 
 ## Architecture
@@ -175,7 +175,7 @@ Each connection is added in **Settings → Connections**. The status line there 
 
 - **Claude subscription.** Install Claude Code and run `claude` once to sign in. The app uses that sign-in as is.
 - **Anthropic API key.** Add the key in Settings → Connections. It goes into the vault, and Claude Code reaches Anthropic through the relay.
-- **ChatGPT subscription.** Install Codex CLI, then run `bun run epu-chain login codex`, or add `--device-auth` on a headless machine. This signs Codex in to the app's own Codex home, separate from your personal one. Before offering the connection, the app checks once per Codex version that subagents inherit the restrictions. If the check fails, the connection is disabled. Each model you can pick is checked the same way, and one that fails is not offered.
+- **ChatGPT subscription.** Install Codex CLI, then click **Sign in to Codex** in New conversation or in Settings → Connections. The app runs Codex's own sign-in and shows the link it prints: finish in your browser, or pick **Use a one-time code instead** to sign in from another device. From a terminal, `bun run epu-chain login codex` does the same (add `--device-auth` on a headless machine). Either way, Codex signs in to the app's own Codex home, separate from your personal one, so your own Codex settings and instructions never reach the agent. Before offering the connection, the app checks once per Codex version that subagents inherit the restrictions. If the check fails, the connection is disabled. Each model you can pick is checked the same way, and one that fails is not offered.
 - **OpenAI-compatible or local model.** Install OMP.
 
   For a local model, start it with Ollama, LM Studio, llama.cpp, vLLM, Jan, KoboldCpp or any other OpenAI-compatible server on this computer. Then open **New conversation**. The app looks for model servers at their usual ports on 127.0.0.1 and lists each one it finds with an **Add** button. For a server on another port, type its address, such as `127.0.0.1:18080`, in the box below the list. It was tested with Inkling 2 Mini.
